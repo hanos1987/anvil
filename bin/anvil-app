@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Launches the Anvil desktop window (Electron) from the repo this script is in.
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+exec "$REPO/node_modules/electron/dist/electron" "$REPO/app/main.js" "$@"

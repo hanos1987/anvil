@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+'use strict';
+// Fill unset env from the local settings file first, so everything below reads it.
+require('../server/local').applyEnv();
+// Claude hook relay: reads one hook payload from stdin and forwards it to the Anvil backend.
+// It always exits 0 and prints nothing, so a hook can never block or change Claude.
+
+const EVENT = process.argv[2] || '';
+
+function finish() {
+  process.exit(0);
+}
+
+// Never wait longer than this, whatever happens.
+setTimeout(finish, 3000).unref();
+
+function readStdin() {
+  return new Promise((resolve) => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on('end', () => resolve(data));
+    process.stdin.on('error', () => resolve(data));
+  });
+}
+
+async function main() {
+  const agentId = process.env.ANVIL_AGENT_ID;
+  if (!agentId) return;
+  const raw = await readStdin();
+  let payload = {};
+  try {
+    payload = JSON.parse(raw) || {};
+  } catch (e) {
+    payload = {};
+  }
+  const base = (process.env.ANVIL_URL || '').replace(/\/$/, '');
+  await fetch(`${base}/hook`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${process.env.ANVIL_TOKEN || ''}`,
+    },
+    body: JSON.stringify({
+      event: EVENT || payload.hook_event_name || '',
+      payload: { ...payload, anvilAgentId: agentId },
+    }),
+    signal: AbortSignal.timeout(2000),
+  });
+}
+
+main().catch(() => {}).finally(finish);

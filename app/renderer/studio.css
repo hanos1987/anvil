@@ -1,0 +1,165 @@
+/* Anvil renderer styles for the Studio modes (studio.js): the mode switcher in the top bar and the Studio workspace (#studio)
+   that takes #main's place in every mode but Home. Every colour is a token from app.css, so the dark theme follows. The Project
+   Manager chat beside the workspace is docChat's panel, styled in doc.css. */
+
+/* ---- the switcher: a segmented row on a desktop, one <select> on a phone ------------------------ */
+.mode-switch { position: relative; display: flex; align-items: center; flex: none; }
+.mode-tabs { display: flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--well); }
+.mode-tab, .studios-btn { height: 1.35rem; padding: 0 .6rem; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-size: .7rem; font-weight: 600; white-space: nowrap; }
+.mode-tab:hover, .studios-btn:hover { color: var(--text); }
+.mode-tab[aria-selected="true"], .studios-btn.on, .studios-btn[aria-expanded="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow-card); }
+.mode-tab:focus-visible, .studios-btn:focus-visible, .studios-item:focus-visible { outline-offset: 0; }
+/* The Studios chevron, the same small chevron as the select. */
+.studios-btn { display: inline-flex; align-items: center; gap: 5px; }
+.studios-btn::after { content: ""; width: 4px; height: 4px; margin-top: -2px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); transition: transform .15s; }
+.studios-btn[aria-expanded="true"]::after { margin-top: 2px; transform: rotate(-135deg); }
+/* The dropdown: a small card under the bar's pill, with one row per mode. The item that is on is checked. */
+.studios-menu { position: absolute; top: calc(100% + 6px); left: 0; z-index: 70; display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 4px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--card); box-shadow: var(--shadow-card); }
+.studios-menu.hidden { display: none; }
+.studios-item { display: flex; align-items: center; justify-content: space-between; height: 1.8rem; padding: 0 .7rem; border: 0; border-radius: 8px; background: transparent; color: var(--dim); font-size: .78rem; font-weight: 600; text-align: left; white-space: nowrap; }
+.studios-item:hover { background: var(--panel-2); color: var(--text); }
+.studios-item[aria-checked="true"] { background: var(--panel-2); color: var(--text); }
+.studios-item[aria-checked="true"]::after { content: ""; width: 5px; height: 5px; border-radius: 999px; background: var(--text); }
+.studios-item:focus-visible { outline: 2px solid var(--line-2); outline-offset: -2px; }
+/* The select looks like a pill, with the same small chevron as select.input. */
+.mode-select { display: none; appearance: none; height: 2rem; padding: 0 28px 0 12px; border: 1px solid var(--line-2); border-radius: 999px; font-weight: 600; color: var(--text);
+  background-color: var(--panel); background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+.mode-select option { background: var(--panel-2); }
+
+/* ---- the workspace: a row, the work column and docChat's panel beside it ----------------------- */
+.studio { display: flex; flex: 1; min-width: 0; min-height: 0; }
+.studio-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
+.studio-work { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; }
+/* The toolbar row is as tall as the chat's head, so the two line up. Tools for a mode go in .studio-tools in later steps. */
+.studio-toolbar { flex: none; display: flex; align-items: center; gap: 12px; min-height: 2.9rem; padding: 6px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.studio-mode-name { flex: none; font-weight: 700; font-size: .9rem; }
+.studio-tools { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.studio-panes { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.studio-left { flex: none; display: flex; flex-direction: column; width: 230px; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); }
+.studio-left-tabs { flex: none; display: flex; gap: 2px; margin: 10px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); }
+.studio-left-tab { flex: 1; padding: 4px 6px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.studio-left-tab:hover { color: var(--text); }
+.studio-left-tab[aria-selected="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow-card); }
+.studio-left-panel { flex: 1; min-height: 0; overflow: auto; padding: 4px 14px 14px; color: var(--faint); font-size: .78rem; }
+/* The center holds the mode's work; for now a plain card that says when the mode comes. */
+.studio-center { flex: 1; min-width: 0; min-height: 0; display: grid; place-items: center; padding: 24px; overflow: auto; }
+.studio-card { max-width: 420px; padding: 22px 28px; border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-card); text-align: center; }
+.studio-card-title { margin: 0 0 6px; font-size: 1rem; font-weight: 700; }
+.studio-card-text { margin: 0; color: var(--dim); font-size: .85rem; }
+/* The Media strip along the bottom of the work column: a header that folds it, and its body. */
+.studio-media { flex: none; border-top: 1px solid var(--line); background: var(--panel); }
+.studio-media-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 2.2rem; padding: 6px 16px; border: 0; background: transparent; color: var(--dim); font-size: .78rem; font-weight: 700; text-align: left; }
+.studio-media-head:hover { color: var(--text); }
+.studio-media-chev { width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform .15s; }
+.studio-media-head[aria-expanded="true"] .studio-media-chev { transform: rotate(45deg); }
+.studio-media-body { height: 120px; padding: 4px 16px 14px; overflow: auto; color: var(--faint); font-size: .78rem; }
+/* The drawer's copy of the select shows on a phone only (see below). */
+.drawer-mode { display: none; }
+/* The chat's Show all chat toggle is for a doc's scoped chat; beside the workspace the chat is never scoped. */
+.studio .doc-chat-all { display: none; }
+
+/* ---- a phone (820 px and less, docchat.js's breakpoint) ------------------------------------- */
+@media (max-width: 820px) {
+  /* The phone's top bar has no switcher at all, so it is the same bar as before the modes (the usage strip keeps its width and the
+     pills their room). The mode is picked from the select at the top of the drawer (the menu button). */
+  .mode-switch { display: none; }
+  .mode-select { display: block; height: 2rem; font-size: max(16px, 1rem); }
+  .drawer-mode { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  /* The left pane is a row of its tabs over the center; its panel comes back with the tools in later steps. */
+  .studio-panes { flex-direction: column; }
+  .studio-left { width: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .studio-left-panel { display: none; }
+  .studio-center { padding: 16px; }
+  /* The PM's round button sits at the bottom right (docChat's narrow rail), over the strip's right end. */
+  .studio-media-head { padding-right: 84px; min-height: 3.2rem; }
+}
+
+/* ---- Web mode (studio-web.js) ------------------------------------------------------------- */
+/* The toolbar's tools: small groups of pill buttons. A pressed one (the tool or the width on) is filled. */
+.studio-tool-group { flex: none; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 999px; background: var(--well); }
+.studio-tool { height: 1.6rem; padding: 0 .7rem; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-size: .74rem; font-weight: 600; white-space: nowrap; }
+.studio-tool:hover:not(:disabled) { color: var(--text); }
+.studio-tool[aria-pressed="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow-card); }
+.studio-tool:disabled { opacity: .4; cursor: default; }
+/* A built mode's center fills the space instead of holding a card in the middle. */
+#studio[data-mode="web"] .studio-center { display: flex; flex-direction: column; place-items: stretch; padding: 0; overflow: hidden; }
+.web-work { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.web-head { flex: none; display: flex; align-items: center; gap: 12px; min-height: 2.6rem; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.web-tabs { flex: none; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--well); }
+.web-tab { padding: 3px 10px; border: 0; border-radius: 7px; background: transparent; color: var(--dim); font-size: .74rem; font-weight: 600; }
+.web-tab:hover { color: var(--text); }
+.web-tab[aria-selected="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow-card); }
+/* The selection bar: what is selected in the preview, and a button that clears it. */
+.web-selbar { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 2px 4px 2px 10px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel-2); font-size: .76rem; }
+.web-sel-label { flex: none; color: var(--faint); font-weight: 600; }
+.web-sel-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: .72rem; }
+.web-sel-clear { flex: none; width: 1.5rem; height: 1.5rem; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-size: 1rem; line-height: 1; }
+.web-sel-clear:hover { background: var(--card); color: var(--text); }
+.web-pane { flex: 1; min-height: 0; min-width: 0; }
+/* The preview: the page on a white stage, as wide as the width picked (centered when narrower than the space). */
+.web-preview { display: flex; justify-content: center; overflow: auto; padding: 12px; background: var(--well); }
+.web-stage { flex: none; width: 100%; max-width: 100%; height: 100%; min-height: 0; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; background: #fff; box-shadow: var(--shadow-card); }
+.studio-frame { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+/* The flow: boxes placed where the workspace keeps them, with the arrows drawn under them. */
+.web-flow { overflow: auto; background: var(--well); }
+.web-flow-canvas { position: relative; min-width: 100%; min-height: 100%; }
+.web-flow-svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+.web-flow-link { stroke: var(--dim); stroke-width: 1.5; }
+.web-flow-head { fill: var(--dim); }
+.web-flow-boxes { position: relative; }
+.web-flow-box { position: absolute; padding: 8px 10px; min-height: 70px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-card); font-size: .78rem; }
+.web-flow-title { font-weight: 700; }
+.web-flow-kind { color: var(--faint); font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
+.web-flow-notes { color: var(--dim); margin-top: 3px; }
+/* The code: the page's HTML in a plain text box, with Reload and Apply under it. */
+.web-code { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.web-code-text { flex: 1; min-height: 0; width: 100%; resize: none; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--panel-2); color: var(--text); font-family: var(--mono); font-size: .76rem; line-height: 1.45; white-space: pre; tab-size: 2; }
+.web-code-bar { flex: none; display: flex; justify-content: flex-end; gap: 8px; }
+.web-empty { margin: 8px 0; color: var(--faint); font-size: .78rem; }
+/* The left pane: the outline's rows (a click selects), the history and the commands. */
+.web-outline { display: flex; flex-direction: column; color: var(--text); }
+.web-outline-row { display: block; width: 100%; padding: 3px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--dim); font-family: var(--mono); font-size: .7rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.web-outline-row:hover { background: var(--card); color: var(--text); }
+.web-outline-row.selected { background: var(--card); color: var(--text); box-shadow: inset 2px 0 0 var(--text); }
+.web-outline-more { padding: 3px 6px; color: var(--faint); font-size: .7rem; }
+.web-history { margin: 0; padding: 0; list-style: none; }
+.web-history-row { display: flex; flex-direction: column; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.web-history-label { color: var(--text); }
+.web-history-by { color: var(--faint); font-size: .7rem; }
+.web-cmd-intro { margin: 4px 0 8px; }
+.web-cmds { margin: 0; padding: 0; list-style: none; }
+.web-cmd { display: flex; flex-direction: column; gap: 1px; padding: 4px 0; border-bottom: 1px solid var(--line); }
+.web-cmd code { color: var(--text); font-family: var(--mono); font-size: .7rem; }
+/* The left pane can be closed (the PM's ui_set_pane). */
+.studio-panes.left-closed .studio-left { display: none; }
+/* The Media strip: Upload, + Link, and the assets in a row; an asset is dragged onto the preview to place it. */
+.web-media-bar { display: flex; gap: 6px; margin-bottom: 8px; }
+.web-media-bar .studio-tool { border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
+.web-link-row { display: flex; gap: 6px; margin-bottom: 8px; }
+.web-link-row .input { min-height: 2rem; padding: 4px 10px; font-size: .8rem; }
+.web-link-row .studio-tool { height: 2rem; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--text); }
+.web-assets { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+.web-asset { position: relative; flex: none; display: flex; flex-direction: column; gap: 2px; width: 104px; padding: 6px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--card); color: var(--text); cursor: grab; }
+.web-asset-img { width: 100%; height: 52px; object-fit: cover; border-radius: 6px; background: var(--well); }
+.web-asset-kind { display: grid; place-items: center; height: 52px; border-radius: 6px; background: var(--well); color: var(--faint); font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; }
+.web-asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .72rem; }
+.web-asset-id { color: var(--faint); font-size: .66rem; }
+.web-asset-x { position: absolute; top: 2px; right: 2px; width: 1.3rem; height: 1.3rem; border: 0; border-radius: 999px; background: var(--panel); color: var(--dim); line-height: 1; opacity: 0; }
+.web-asset:hover .web-asset-x, .web-asset-x:focus-visible { opacity: 1; }
+#studio[data-mode="web"] .studio-media-body { height: auto; max-height: 190px; }
+
+@media (max-width: 820px) {
+  /* The tools scroll sideways in one row; the left pane folds to its tabs (a tap opens the panel over the center), and the
+     preview takes the rest of the screen. */
+  .studio-toolbar { gap: 8px; padding: 6px 10px; }
+  .studio-tools { overflow-x: auto; scrollbar-width: none; }
+  .studio-tools::-webkit-scrollbar { display: none; }
+  .studio-tool { height: 2rem; }
+  .studio-left { position: relative; }
+  .studio-left.open .studio-left-panel { display: block; position: absolute; z-index: 5; top: 100%; left: 0; right: 0; max-height: 45vh; border-bottom: 1px solid var(--line); background: var(--panel); box-shadow: var(--shadow-card); }
+  .web-head { flex-wrap: wrap; padding: 6px 10px; }
+  .web-preview { padding: 0; }
+  .web-stage { border: 0; border-radius: 0; box-shadow: none; }
+  .web-asset-x { opacity: 1; }
+}

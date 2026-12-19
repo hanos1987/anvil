@@ -1,0 +1,21 @@
+[Unit]
+Description=Anvil backend (projects, agents, Project Manager, voice)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@ANVIL_USER@
+@RUNTIME_DIR@
+WorkingDirectory=@REPO@
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=C.UTF-8 LC_ALL=C.UTF-8 COLORTERM=truecolor
+ExecStart=@NODE@ server/index.js
+Restart=always
+RestartSec=2
+# Only the main process gets signals on restart, so tmux agents and headless claude runs keep going.
+KillMode=process
+Nice=0
+
+[Install]
+WantedBy=multi-user.target

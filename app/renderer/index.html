@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Anvil</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:* http://localhost:*; font-src 'self'; media-src 'self' blob: data: http://127.0.0.1:* http://localhost:*; frame-src http: https:; connect-src ws://127.0.0.1:* ws://localhost:*">
+  <!-- Libraries loaded only when a view needs them (lazy.js): the terminal's sheet and scripts, and the document editor. -->
+  <link rel="anvil-lazy" data-name="xterm-css" data-label="the terminal" href="../../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="anvil-lazy" data-name="xterm" data-label="the terminal" href="../../node_modules/@xterm/xterm/lib/xterm.js">
+  <link rel="anvil-lazy" data-name="xterm-fit" data-label="the terminal" href="../../node_modules/@xterm/addon-fit/lib/addon-fit.js">
+  <link rel="anvil-lazy" data-name="doc-editor" data-label="the document editor" href="doc-editor.js">
+  <link rel="anvil-lazy" data-name="image-pixels" data-label="the pixel tools" href="imagepixels.js">
+  <link rel="anvil-lazy" data-name="image-engine" data-label="the image engine" href="imageengine.js">
+  <link rel="anvil-lazy" data-name="image-code-lib" data-label="the code renderer" href="imagecode-lib.js">
+  <link rel="anvil-lazy" data-name="image-code" data-label="the code renderer" href="imagecode.js">
+  <link rel="anvil-lazy" data-name="image-edit" data-label="the image editor" href="imageedit.js">
+  <link rel="anvil-lazy" data-name="three" data-label="the 3D viewport" href="three-bundle.js">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="links.css">
+  <link rel="stylesheet" href="chat.css">
+  <link rel="stylesheet" href="doc.css">
+  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="studio-image.css">
+  <link rel="stylesheet" href="studio-3d.css">
+  <link rel="stylesheet" href="studio-game.css">
+  <link rel="stylesheet" href="iterations.css">
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <header id="topbar">
+    <div class="top-left">
+      <button id="btn-menu" class="icon-btn" type="button" aria-controls="drawer" aria-expanded="false" title="Projects and agents" aria-label="Projects and agents"></button>
+      <img id="wordmark" class="wordmark" src="wordmark.svg" alt="Anvil">
+      <div id="mode-switch" class="mode-switch">
+        <div id="mode-tabs" class="mode-tabs" role="tablist" aria-label="Mode">
+          <button class="mode-tab" type="button" role="tab" data-mode="home" aria-selected="true" tabindex="0">Home</button>
+          <button class="mode-tab" type="button" role="tab" data-mode="game" aria-selected="false" tabindex="-1">Game Studio</button>
+          <button id="studios-btn" class="studios-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studios-menu">Studios</button>
+        </div>
+        <!-- The Studios group (studio.js): Doc, Web, Image, 3D, Views, App and CAD. Each is a .mode-tab[data-mode] in this menu. -->
+        <div id="studios-menu" class="studios-menu hidden" role="menu" aria-label="Studios">
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="doc" tabindex="-1">Doc</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="web" tabindex="-1">Web</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="image" tabindex="-1">Image</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="3d" tabindex="-1">3D</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="views" tabindex="-1">Views</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="app" tabindex="-1">App</button>
+          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="cad" tabindex="-1">CAD</button>
+        </div>
+      </div>
+      <button id="attention-pill" class="pill-btn attention-pill hidden" type="button" title="Jump to the first reply that needs you"><svg class="pill-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg><span id="attention-count"></span><span id="attention-word" class="pill-word"></span></button>
+      <button id="unread-pill" class="pill-btn unread-pill hidden" type="button" title="Unread messages"><span class="pill-dot" aria-hidden="true"></span><span id="unread-count"></span><span class="pill-word">unread</span><span class="pill-more">· list</span></button>
+      <button id="unread-allread" class="ghost-btn hidden" type="button" aria-label="Mark all read" title="Mark all read"></button>
+      <button id="pins-pill" class="pill-btn pins-pill hidden" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pins-menu" title="Pinned messages"><svg class="pill-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24z"/></svg><span id="pins-count"></span><span class="pill-word">pinned</span></button>
+    </div>
+    <div id="usage-strip" class="usage-strip" role="status" aria-label="AI usage"></div>
+  </header>
+  <div id="usage-detail" class="usage-detail hidden"></div>
+  <div id="pins-menu" class="pins-menu hidden" role="dialog" aria-label="Pinned messages" tabindex="-1"></div>
+  <div id="unread-menu" class="pins-menu unread-menu hidden" role="dialog" aria-label="Unread messages" tabindex="-1"></div>
+  <div id="app">
+    <div id="drawer" class="drawer" role="dialog" aria-label="Projects and agents" aria-hidden="true">
+      <div class="drawer-mode">
+        <label class="side-title" for="drawer-mode-select">Mode</label>
+        <select id="drawer-mode-select" class="mode-select">
+        <option value="home">Home</option>
+        <option value="game">Game Studio</option>
+        <optgroup label="Studios">
+        <option value="doc">Doc</option>
+        <option value="web">Web</option>
+        <option value="image">Image</option>
+        <option value="3d">3D</option>
+        <option value="views">Views</option>
+        <option value="app">App</option>
+        <option value="cad">CAD</option>
+        </optgroup>
+        </select>
+      </div>
+      <aside id="sidebar">
+        <div class="side-head">
+          <span class="side-title">Projects</span>
+          <button id="btn-sort" class="sort-btn" type="button" title="Switch between most recently worked on and A to Z"></button>
+          <button id="btn-add-project" class="icon-btn" title="New project or add a folder" aria-label="Add project"></button>
+        </div>
+        <div id="project-list" class="scroll"></div>
+        <div id="archived" class="archived hidden">
+          <button id="archived-toggle" class="archived-toggle" type="button" aria-expanded="false"></button>
+          <div id="archived-list" class="archived-list hidden"></div>
+        </div>
+        <div class="side-foot">
+          <button id="btn-settings" class="btn ghost" type="button" title="Settings">Settings</button>
+        </div>
+      </aside>
+
+      <aside id="right">
+        <section id="todo-panel" class="todo-panel hidden" aria-label="To do">
+          <div class="side-head todo-head">
+            <span class="side-title" id="todo-title">To do</span>
+            <button id="todo-showdone" class="toggle-btn tiny" type="button" aria-pressed="false">Show done</button>
+          </div>
+          <div id="todo-list" class="todo-list"></div>
+          <form id="todo-form" class="todo-form">
+            <input id="todo-input" class="input" type="text" placeholder="Add a to do" autocomplete="off" aria-label="Add a to do">
+            <button class="btn small primary" type="submit">Add</button>
+          </form>
+        </section>
+        <section id="doc-panel" class="doc-panel" aria-labelledby="docs-title">
+          <div class="side-head">
+            <span class="side-title" id="docs-title">Documents</span>
+            <button id="btn-new-doc" class="btn small primary" type="button">+ Document</button>
+          </div>
+          <div id="doc-list" class="doc-list"></div>
+        </section>
+        <div class="side-head">
+          <span class="side-title" id="agents-title">Agents</span>
+          <button id="btn-new-agent" class="btn small primary">+ Agent</button>
+        </div>
+        <div id="agent-list" class="scroll"></div>
+      </aside>
+    </div>
+
+    <main id="main">
+      <div id="tabbar" role="tablist">
+        <button id="btn-new-tab" class="icon-btn tab-new" type="button" title="New tab" aria-label="New tab" aria-haspopup="menu" aria-expanded="false" aria-controls="newtab-menu"></button>
+        <button id="agents-working" class="agents-working" type="button" aria-expanded="false" aria-controls="agents-working-list"></button>
+      </div>
+      <div id="newtab-menu" class="newtab-menu hidden" role="menu" aria-label="New tab"></div>
+      <div id="agents-working-list" class="working-list hidden" role="list" aria-label="Agents working"></div>
+      <div id="views"></div>
+    </main>
+
+    <section id="studio" class="studio hidden" aria-label="Studio">
+      <!-- The Views mode (iterations.js): the viewer fills the workspace, with no chat and no left pane. -->
+      <div id="studio-views" class="studio-views"></div>
+      <div id="studio-body" class="studio-body">
+        <div class="studio-work">
+          <div class="studio-toolbar">
+            <span id="studio-mode-name" class="studio-mode-name"></span>
+            <div id="studio-tools" class="studio-tools"></div>
+          </div>
+          <div class="studio-panes">
+            <aside class="studio-left" aria-label="Workspace">
+              <div class="studio-left-tabs" role="tablist" aria-label="Workspace">
+                <button class="studio-left-tab" type="button" role="tab" data-pane="page" aria-selected="true">Page</button>
+                <button class="studio-left-tab" type="button" role="tab" data-pane="history" aria-selected="false">History</button>
+                <button class="studio-left-tab" type="button" role="tab" data-pane="commands" aria-selected="false">Commands</button>
+              </div>
+              <div id="studio-left-panel" class="studio-left-panel" role="tabpanel">Nothing here yet.</div>
+            </aside>
+            <div class="studio-center">
+              <div class="studio-card">
+                <h2 id="studio-card-title" class="studio-card-title"></h2>
+                <p id="studio-card-text" class="studio-card-text"></p>
+              </div>
+              <!-- Game Studio mode (studio-game.js): the stage bar, the Blockout doc, the right pane of game projects and its PM slot. -->
+              <div id="game-work" class="game-work hidden"></div>
+              <!-- Web mode (studio-web.js): Preview, Flow and Code. The preview is sandboxed to scripts only (its own opaque origin). -->
+              <div id="web-work" class="web-work hidden">
+                <div class="web-head">
+                  <div class="web-tabs" role="tablist" aria-label="Web view">
+                    <button class="web-tab" type="button" role="tab" data-view="preview" aria-selected="true">Preview</button>
+                    <button class="web-tab" type="button" role="tab" data-view="flow" aria-selected="false">Flow</button>
+                    <button class="web-tab" type="button" role="tab" data-view="code" aria-selected="false">Code</button>
+                  </div>
+                  <div id="web-selbar" class="web-selbar hidden" role="status">
+                    <span class="web-sel-label">Selected</span>
+                    <span id="web-sel-text" class="web-sel-text"></span>
+                    <button id="web-sel-clear" class="web-sel-clear" type="button" aria-label="Clear the selection" title="Clear the selection">×</button>
+                  </div>
+                </div>
+                <div id="web-preview" class="web-pane web-preview">
+                  <div id="web-stage" class="web-stage">
+                    <iframe id="studio-frame" class="studio-frame" sandbox="allow-scripts" title="Page preview" referrerpolicy="no-referrer"></iframe>
+                  </div>
+                </div>
+                <div id="web-flow" class="web-pane web-flow hidden">
+                  <div class="web-flow-canvas"><svg id="web-flow-svg" class="web-flow-svg" aria-hidden="true"></svg><div id="web-flow-boxes" class="web-flow-boxes"></div></div>
+                </div>
+                <div id="web-code" class="web-pane web-code hidden">
+                  <textarea id="web-code-text" class="web-code-text" spellcheck="false" aria-label="The page's HTML"></textarea>
+                  <div class="web-code-bar">
+                    <button id="web-code-reload" class="btn" type="button">Reload</button>
+                    <button id="web-code-apply" class="btn primary" type="button">Apply</button>
+                  </div>
+                </div>
+              </div>
+              <!-- Image mode (studio-image.js): imageedit.js builds the menus, tools, canvas and layers in here when it first loads. -->
+              <div id="image-work" class="image-work hidden"></div>
+              <!-- 3D mode (studio-3d.js): the viewport (three.js adds its canvas) and the bar saying what is selected. -->
+              <div id="three-work" class="three-work hidden">
+                <div id="three-viewport" class="three-viewport">
+                  <p id="three-msg" class="three-msg">Loading the 3D viewport…</p>
+                  <p id="three-progress" class="three-progress hidden" role="status"></p>
+                  <div class="three-crosshair" aria-hidden="true"></div>
+                  <div class="three-hud">
+                    <div id="three-paused" class="three-paused"></div>
+                    <div id="three-look" class="three-look"></div>
+                    <div>WASD move · mouse look · Space jump · Shift run · T talk to the PM about what you're looking at · Esc pause · Q leave play</div>
+                  </div>
+                </div>
+                <div id="three-selbar" class="three-selbar" role="status">
+                  <span id="three-sel-text" class="three-sel-text"></span>
+                  <button id="three-dup" class="three-sel-btn hidden" type="button">Duplicate</button>
+                  <button id="three-col" class="three-sel-btn hidden" type="button">Collision off</button>
+                  <button id="three-del" class="three-sel-btn hidden" type="button">Delete</button>
+                  <button id="three-sel-clear" class="web-sel-clear hidden" type="button" aria-label="Clear the selection" title="Clear the selection">×</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <section class="studio-media" aria-label="Media">
+            <button id="studio-media-head" class="studio-media-head" type="button" aria-expanded="false" aria-controls="studio-media-body"><span class="studio-media-chev" aria-hidden="true"></span>Media</button>
+            <div id="studio-media-body" class="studio-media-body hidden">Pictures and links for this workspace will show here.</div>
+          </section>
+        </div>
+      </div>
+    </section>
+  </div>
+  <div id="drawer-backdrop" class="drawer-backdrop hidden" aria-hidden="true"></div>
+
+  <div id="down" class="overlay hidden" role="alert">
+    <div class="down-card">
+      <img src="../icon.png" alt="" class="down-logo">
+      <h1 id="down-title">Anvil server isn't running</h1>
+      <p id="down-text">Start it with:</p>
+      <code id="down-cmd" class="cmd">sudo systemctl start anvil</code>
+      <p class="down-retry" id="down-retry">Retrying every 3 seconds...</p>
+      <button id="btn-retry" class="btn primary">Retry now</button>
+    </div>
+  </div>
+
+  <div id="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script src="web-bridge.js"></script>
+  <script src="link-rules.js"></script>
+  <script src="util.js"></script>
+  <script src="owner-role.js"></script>
+  <script src="lazy.js"></script>
+  <script src="links.js"></script>
+  <script src="api.js"></script>
+  <script src="build-watch.js"></script>
+  <script src="settings.js"></script>
+  <script src="voice.js"></script>
+  <script src="viewer.js"></script>
+  <script src="images.js"></script>
+  <script src="files.js"></script>
+  <script src="media.js"></script>
+  <script src="pm.js"></script>
+  <script src="ppm.js"></script>
+  <script src="unread.js"></script>
+  <script src="pins.js"></script>
+  <script src="terminals.js"></script>
+  <script src="webstream.js"></script>
+  <script src="webtab.js"></script>
+  <script src="doc-tree.js"></script>
+  <script src="docs.js"></script>
+  <script src="guest-share.js"></script>
+  <script src="docview.js"></script>
+  <script src="gallery.js"></script>
+  <script src="doclinks.js"></script>
+  <script src="docchat.js"></script>
+  <script src="studio.js"></script>
+  <script src="studio-common.js"></script>
+  <script src="studio-web.js"></script>
+  <script src="studio-image.js"></script>
+  <script src="studio-3d-land.js"></script>
+  <script src="studio-3d.js"></script>
+  <script src="studio-game.js"></script>
+  <script src="iterations.js"></script>
+  <script src="docmenu.js"></script>
+  <script src="todos.js"></script>
+  <script src="agents.js"></script>
+  <script src="tabs.js"></script>
+  <script src="working.js"></script>
+  <script src="drawer.js"></script>
+  <script src="usage.js"></script>
+  <script src="desktop-switch.js"></script>
+  <script src="setup.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

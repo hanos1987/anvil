@@ -1,0 +1,17 @@
+/* Anvil renderer: the link popup, the links in agent messages and the agent cards that hold them. Loaded after app.css. */
+
+/* The popup at a link: a panel like the other pop-ups, above the page and under the toasts. Its place is set in links.js. */
+.link-pop { position: fixed; z-index: 75; top: 0; left: 0; width: max-content; max-width: min(340px, 92vw); display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 14px; box-shadow: var(--pop); font-size: .85rem; line-height: 1.4; }
+/* The address: one line, cut with an ellipsis; the full address shows on hover. */
+.link-pop-url { font-family: var(--mono); font-size: .75rem; color: var(--dim); min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The two ways to open it, one above the other, each as wide as the panel. */
+.link-pop .btn { width: 100%; }
+.link-pop-check { display: flex; align-items: center; gap: 8px; color: var(--dim); cursor: pointer; }
+
+/* A link in a chat message or a card: underlined like the other links, in the colour of the text around it. */
+.md-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.agent-msg .md-link { color: inherit; }
+
+/* The agent card is a div now (see agents.js), so it gets the pointer and the focus ring a button had. */
+.agent-card { cursor: pointer; }
+.agent-card:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }

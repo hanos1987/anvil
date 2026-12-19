@@ -1,0 +1,52 @@
+/* The live Iteration Viewer (iterations.js): the Views mode in the Studio switcher, and the pop-out page (iterations.html). */
+.studio-views { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.studio[data-mode="views"] > .studio-body { display: none; }
+.studio:not([data-mode="views"]) > .studio-views { display: none; }
+
+.iter { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; padding: 10px 14px; background: var(--bg); color: var(--text); }
+.iter-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: .85rem; }
+.iter-pick { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+.iter-select, .iter-latest, .iter-popout { padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; }
+.iter-select { min-width: 160px; }
+.iter-latest, .iter-popout { cursor: pointer; }
+.iter-latest[hidden] { display: none; }
+.iter-counter { font-weight: 700; font-variant-numeric: tabular-nums; }
+.iter-note { margin-left: auto; color: var(--dim); font-size: .78rem; }
+
+.iter-pair { flex: 1; min-height: 0; position: relative; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.iter-half { margin: 0; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow: hidden; }
+.iter-half[hidden] { display: none; }
+.iter-zoom { position: relative; flex: 1; min-height: 0; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.iter-zoom:disabled { cursor: default; }
+.iter-zoom img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.iter-zoom img[hidden], .iter-empty[hidden] { display: none; }
+.iter-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; text-align: center; color: var(--dim); font-size: .95rem; }
+.iter-half figcaption { flex: none; display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 6px 10px; border-top: 1px solid var(--line); font-size: .78rem; color: var(--dim); }
+.iter-cap-title { flex: none; font-size: .66rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.iter-cap-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.iter-cap-time { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
+.iter-msg { position: absolute; inset: 0; margin: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: var(--dim); }
+.iter-msg[hidden] { display: none; }
+
+.iter-strip { flex: none; height: 104px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 8px 2px; overflow-x: auto; }
+.iter-strip[hidden] { display: none; }
+.iter-thumb { position: relative; flex: none; height: 84px; padding: 0; border: 2px solid transparent; border-radius: 8px; background: var(--panel); cursor: pointer; overflow: hidden; }
+.iter-thumb.on { border-color: var(--text); }
+.iter-thumb img { display: block; height: 100%; width: auto; }
+.iter-thumb-n { position: absolute; left: 4px; bottom: 4px; padding: 0 5px; border-radius: 6px; background: rgba(0, 0, 0, .6); color: #fff; font-size: .7rem; font-variant-numeric: tabular-nums; }
+
+.iter-full { position: fixed; inset: 0; z-index: 900; overflow: auto; background: rgba(0, 0, 0, .88); cursor: zoom-out; }
+.iter-full[hidden] { display: none; }
+.iter-full-box { display: flex; min-width: 100%; min-height: 100%; }
+.iter-full-box img { display: block; margin: auto; max-width: none; }
+
+/* The pop-out page: the viewer fills the window. */
+body.iter-page { margin: 0; height: 100vh; overflow: hidden; }
+body.iter-page .iter-page-root { display: flex; height: 100%; }
+
+/* A narrow phone: the reference above the latest iteration. */
+@media (max-width: 820px) {
+  .iter { padding: 8px; }
+  .iter-pair { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .iter-note { margin-left: 0; }
+}

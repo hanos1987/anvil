@@ -1,0 +1,1289 @@
+#!/usr/bin/env node
+'use strict';
+// Fill unset env from the local settings file first, so everything below reads it.
+require('../server/local').applyEnv();
+// Anvil MCP server: gives the Project Manager its Anvil tools (projects, agents, files, and desktop control).
+// claude starts it over stdio (see <home>/mcp.json). Each tool calls the Anvil backend over HTTP,
+// using ANVIL_URL and ANVIL_TOKEN from the environment. stdout is the MCP channel, so never print to it.
+
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
+const { ListToolsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+const { z } = require('zod');
+// The models the PM may run on: the same list the backend checks (PUT /api/pm/model), so the tool and the backend never differ.
+const { PM_MODELS } = require('../server/settings');
+const { formatRead } = require('../server/agent-read');
+// The main PM's shared memory folder, read and written here on this machine (no backend call).
+const memory = require('../server/pm-memory');
+const { ownerName } = require('../server/local');
+const { LEGACY_SAID_KEY } = require('../server/roles');
+
+const BASE_URL = (process.env.ANVIL_URL || 'http://127.0.0.1:11460').replace(/\/$/, '');
+const TOKEN = process.env.ANVIL_TOKEN || '';
+const TIMEOUT_MS = 60000;
+// A secret box waits for the owner for up to ten minutes (server/secretbox.js), so its wait call gets a little longer than that.
+const SECRET_WAIT_MS = 11 * 60 * 1000;
+// A project PM can take up to ten minutes to answer a question (server/ppm.js), so ask_project_pm waits a little longer.
+const ASK_WAIT_MS = 11 * 60 * 1000;
+
+const enc = encodeURIComponent;
+
+/**
+ * Call the Anvil backend. Returns the parsed JSON body (or null).
+ * Throws an Error whose message is the backend's own "error" text when the call fails. timeoutMs replaces the default
+ * TIMEOUT_MS for a call that is expected to take longer.
+ */
+async function api(method, route, body, timeoutMs = TIMEOUT_MS) {
+  const headers = { Authorization: `Bearer ${TOKEN}` };
+  const init = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+  let res;
+  try {
+    res = await fetch(BASE_URL + route, init);
+  } catch (err) {
+    const why = err.cause ? err.cause.code || err.cause.message : err.message;
+    throw new Error(`Anvil server is not reachable (${why})`);
+  }
+  const raw = await res.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    data = null;
+  }
+  if (!res.ok) throw new Error((data && data.error) || `Anvil returned HTTP ${res.status}`);
+  return data;
+}
+
+/** First non-empty line of a text, trimmed and cut to a readable length. */
+function firstLine(text, max = 160) {
+  const line = String(text || '').split('\n').map((s) => s.trim()).find(Boolean) || '';
+  return line.length > max ? `${line.slice(0, max - 3)}...` : line;
+}
+
+/** Size for people: "1.2 GB", "340 KB", "0 B". */
+function humanSize(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes)) return 'size unknown';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i += 1;
+  }
+  return i === 0 ? `${n} B` : `${n.toFixed(1)} ${units[i]}`;
+}
+
+/** Days idle for people: "today", "1 day", "3 days". */
+function idleText(days) {
+  if (typeof days !== 'number') return 'idle unknown';
+  if (days === 0) return 'today';
+  return `${days} day${days === 1 ? '' : 's'}`;
+}
+
+/** Count with the right word: "1 to-do", "2 to-dos". */
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/** One line per to-do: P<id>, title, added date, and the state when it is not open. */
+function todoLine(t) {
+  const state = t.state && t.state !== 'open' ? `, ${t.state}` : '';
+  return `- P${t.id}: ${t.title} (added ${t.added || 'unknown'}${state})`;
+}
+
+/** One line per agent: name, id, project, mode, status and a short note. */
+function agentLine(a) {
+  const note = firstLine(a.attention || a.lastMessage);
+  // The owner chat: its title, and "(guessed)" when the migration only guessed it and nobody has confirmed it.
+  const chat = a.chatTitle ? `, chat: ${a.chatTitle}${a.chatConfirmed === false ? ' (guessed)' : ''}` : '';
+  return `- ${a.name} [${a.id}] in ${a.projectName}, ${a.mode}, ${a.status}${chat}${note ? `: ${note}` : ''}`;
+}
+
+// Schema-lite mode (ANVIL_SCHEMA_LITE=1, set for the local model's runner): what tools/list shows drops the counts and patterns
+// llama-server's grammar cannot take (one nested minItems/maxItems fails the whole request with HTTP 500). The limits move into
+// the description text. Calls still check the full zod schemas, so the limits still hold.
+const LITE_DROP = new Set(['minItems', 'maxItems', 'minLength', 'maxLength', 'pattern', 'uniqueItems', 'minProperties', 'maxProperties']);
+// Keys whose value maps names to schemas (a property may be called "pattern"; that name is kept).
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs']);
+// Keys whose value is data, not a schema: left exactly as they are.
+const DATA_KEYS = new Set(['enum', 'const', 'default', 'examples']);
+
+/** "2 to 2000 items", "exactly 2 items", "at most 30 characters": the limit in words, for the description. */
+function liteRange(noun, min, max) {
+  if (min !== undefined && max !== undefined) return min === max ? `exactly ${min} ${noun}` : `${min} to ${max} ${noun}`;
+  return max !== undefined ? `at most ${max} ${noun}` : `at least ${min} ${noun}`;
+}
+
+/** A JSON schema with the LITE_DROP keys removed at every level, and their limits written into its description. */
+function liteSchema(node) {
+  if (Array.isArray(node)) return node.map(liteSchema);
+  if (node === null || typeof node !== 'object') return node;
+  const out = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (LITE_DROP.has(key)) continue;
+    if (SCHEMA_MAPS.has(key) && value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      out[key] = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, liteSchema(sub)]));
+    } else {
+      out[key] = DATA_KEYS.has(key) ? value : liteSchema(value);
+    }
+  }
+  const hints = [];
+  if (node.minItems !== undefined || node.maxItems !== undefined) hints.push(liteRange('items', node.minItems, node.maxItems));
+  if (node.minLength !== undefined || node.maxLength !== undefined) hints.push(liteRange('characters', node.minLength, node.maxLength));
+  if (hints.length) out.description = `${out.description ? `${out.description} ` : ''}(${hints.join('; ')})`;
+  return out;
+}
+
+/** Wraps the server's tools/list answer so every tool's inputSchema is the lite one. The SDK registers that handler on first use. */
+function liteToolList(mcp) {
+  const setHandler = mcp.server.setRequestHandler.bind(mcp.server);
+  mcp.server.setRequestHandler = (schema, handler) => {
+    if (schema !== ListToolsRequestSchema) return setHandler(schema, handler);
+    return setHandler(schema, async (request, extra) => {
+      const list = await handler(request, extra);
+      return { ...list, tools: list.tools.map((t) => ({ ...t, inputSchema: liteSchema(t.inputSchema) })) };
+    });
+  };
+}
+
+const server = new McpServer({ name: 'anvil', version: '0.1.0' });
+if (process.env.ANVIL_SCHEMA_LITE === '1') liteToolList(server);
+
+// The runtimes whose MCP calls are gated here (they have no PreToolUse hook). agy is not in the list: see docs/usage-failover.md.
+const GATED_RUNTIMES = ['opencode', 'codex'];
+
+/**
+ * Ask the backend's tool gate (GET /api/pm/gate, the same check the PM's PreToolUse hook makes) before one tool
+ * call. It runs only when ANVIL_PM_RUNTIME is 'opencode' or 'codex' (bin/anvil-mcp-codex.js sets it): under claude the PreToolUse hook (bin/anvil-pm-gate)
+ * already asks about every call, and it runs even without this MCP's own request, so asking twice would only
+ * double the traffic (and tests count calls). Under other runtimes without a hook system it is the only gate, so
+ * it keeps the guest-turn lock working. It fails closed: an unreachable or unclear backend refuses the call.
+ */
+async function gateCheck(name, args) {
+  if (!GATED_RUNTIMES.includes(process.env.ANVIL_PM_RUNTIME)) return { allow: true };
+  if (!TOKEN) return { allow: false, reason: 'Anvil is not reachable from this session' };
+  const bg = !!(args && typeof args === 'object' && args.run_in_background === true);
+  try {
+    const query = `tool=${encodeURIComponent(`mcp__anvil__${name}`)}${bg ? '&bg=1' : ''}`;
+    const res = await fetch(`${BASE_URL}/api/pm/gate?${query}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return { allow: false, reason: `Anvil refused the check (HTTP ${res.status})` };
+    const data = await res.json();
+    if (data && data.allow === true) return { allow: true };
+    return { allow: false, reason: (data && data.reason) || 'this tool is not allowed right now' };
+  } catch {
+    return { allow: false, reason: 'Anvil could not be reached to check this tool' };
+  }
+}
+
+// Which tools this server offers. ANVIL_PM_ROLE=project means a project PM: it gets only the project set below.
+// Anything else is the main PM: every tool except the project-only ones, plus ask_project_pm and project_state
+// when ANVIL_PM_PROJECTS is 1.
+const PROJECT_PM = process.env.ANVIL_PM_ROLE === 'project';
+const PROJECTS_ON = process.env.ANVIL_PM_PROJECTS === '1';
+// The game project this server works on, when a project PM's session starts it with ANVIL_GAME (see the game_* tools below).
+const GAME = String(process.env.ANVIL_GAME || '').trim();
+const PROJECT_TOOLS = new Set([
+  'start_agent', 'stop_agent', 'send_to_agent', 'list_agents', 'read_agent', 'set_agent_effort', 'set_agent_chat',
+  'show_image', 'send_file', 'needs_attention', 'pin_message', 'report_up', 'set_state_card',
+]);
+const PROJECT_ONLY = new Set(['report_up', 'set_state_card']);
+const MAIN_ONLY = new Set(['ask_project_pm', 'project_state']);
+
+/** True when this server's profile offers the tool. Every doc_* tool is in the project set; the studio_* tools are the main PM's only. */
+function offered(name) {
+  // The game_* tools: the main PM's, and a project PM's only when ANVIL_GAME names its game (game_new is the main PM's).
+  if (name.startsWith('game_')) return name === 'game_new' ? !GAME && !PROJECT_PM : GAME !== '' || !PROJECT_PM;
+  if (PROJECT_PM) return PROJECT_TOOLS.has(name) || name.startsWith('doc_');
+  if (name.startsWith('studio_')) return true;
+  if (name.startsWith('memory_')) return true; // the main PM only: the project PM set above has none of them
+  if (PROJECT_ONLY.has(name)) return false;
+  if (MAIN_ONLY.has(name)) return PROJECTS_ON;
+  return true;
+}
+
+// The most one picture a tool may hand to the PM, as bytes before base64 (the server holds them to 1.5 MB; this is the last check).
+const MAX_PICTURE_BYTES = 1536 * 1024;
+const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+
+/**
+ * The content blocks for a handler's answer. A string is one text block. An object { text, images } is the text and then each
+ * picture as an image block ({ type: 'image', data: base64, mimeType }), so the PM sees it. A picture that is not a PNG, JPEG
+ * or WebP, is not base64 or is over MAX_PICTURE_BYTES is left out and named in the text, so a bad answer never floods the chat.
+ */
+function contentOf(out) {
+  if (out === null || typeof out !== 'object') return [{ type: 'text', text: String(out) }];
+  const blocks = [];
+  const notes = [];
+  for (const im of Array.isArray(out.images) ? out.images : []) {
+    const mime = im && (im.mimeType || im.mime);
+    const data = im && im.data;
+    const bytes = typeof data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(data) ? Math.floor((data.length * 3) / 4) : -1;
+    if (!PICTURE_TYPES.includes(mime) || bytes < 0) notes.push(`(a picture was left out: it is not a PNG, JPEG or WebP)`);
+    else if (bytes > MAX_PICTURE_BYTES) notes.push(`(a picture was left out: it is over ${MAX_PICTURE_BYTES / 1024} KB)`);
+    else blocks.push({ type: 'image', data, mimeType: mime });
+  }
+  const text = [String(out.text || ''), ...notes].filter(Boolean).join('\n') || 'Done.';
+  return [{ type: 'text', text }, ...blocks];
+}
+
+/**
+ * Register one tool, if this server's profile offers it (see offered). The handler returns the text to show, or
+ * { text, images } to show pictures too (see contentOf); any thrown error becomes an isError result carrying the message.
+ * Every call is gated first (gateCheck).
+ */
+function tool(name, description, inputSchema, handler) {
+  if (!offered(name)) return;
+  server.registerTool(name, { description, inputSchema }, async (args) => {
+    try {
+      const gate = await gateCheck(name, args);
+      if (gate.allow !== true) {
+        return { content: [{ type: 'text', text: `Refused: ${gate.reason}` }], isError: true };
+      }
+      return { content: contentOf(await handler(args || {})) };
+    } catch (err) {
+      return { content: [{ type: 'text', text: err.message }], isError: true };
+    }
+  });
+}
+
+tool("list_projects", `List ${ownerName()}'s projects: summary, days idle, size, open to-dos, notes behind, agents, archived.`, {}, async () => {
+  const projects = await api('GET', '/api/projects');
+  if (!projects.length) return 'No projects.';
+  return projects
+    .map((p) => {
+      const facts = [
+        `idle ${idleText(p.daysIdle)}`,
+        humanSize(p.sizeBytes),
+        plural(p.agents, 'agent', 'agents'),
+        plural(p.todos || 0, 'to-do', 'to-dos'),
+        `${p.notesBehind || 0} notes behind`,
+      ];
+      if (p.archived) facts.push('archived');
+      return `- ${p.name} [${p.path}]: ${p.summary || 'no summary yet'}\n  ${facts.join(', ')}`;
+    })
+    .join('\n');
+});
+
+tool(
+  'project_brief',
+  "Read a project's summary (PROJECT.md or README), its recent commits, idle time, open to-dos and notes status.",
+  { project: z.string().describe('Project name or path (required)') },
+  async ({ project }) => {
+    const data = await api('GET', `/api/projects/brief?project=${enc(project)}`);
+    const name = (data.project && data.project.name) || project;
+    const facts = [
+      `Idle ${idleText(data.daysIdle)}`,
+      humanSize(data.project && data.project.sizeBytes),
+      plural(data.todos ? data.todos.length : 0, 'open to-do', 'open to-dos'),
+      `${data.notesBehind || 0} notes behind`,
+    ];
+    const lines = [`Project ${name}`, facts.join(', ')];
+    if (data.notesWarning) lines.push(data.notesWarning);
+    lines.push('', data.brief || '(no summary)', '', 'Recent commits:', data.recentCommits || 'none');
+    return lines.join('\n');
+  },
+);
+
+tool(
+  'project_todos',
+  "List a project's to-dos (its Wrappit To do list). Open ones only, unless all is true.",
+  {
+    project: z.string().describe('Project name or path'),
+    all: z.boolean().optional().describe('true = include done and declined ones'),
+  },
+  async ({ project, all }) => {
+    const items = await api('GET', `/api/projects/todos?project=${enc(project)}${all ? '&all=1' : ''}`);
+    if (!items.length) return all ? 'No to-dos.' : 'No open to-dos.';
+    return items.map(todoLine).join('\n');
+  },
+);
+
+tool(
+  'add_todo',
+  "Add a to-do to a project's Wrappit To do list.",
+  {
+    project: z.string().describe('Project name or path'),
+    text: z.string().describe('What to do, in one line'),
+  },
+  async ({ project, text }) => {
+    const items = await api('POST', '/api/projects/todos', { project, text });
+    return `Added to ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
+  },
+);
+
+tool(
+  'update_todo',
+  `Change a to-do: done, open (reopen), start, or decline (only ${ownerName()} declines one).`,
+  {
+    project: z.string().describe('Project name or path'),
+    id: z.string().describe('The to-do id, e.g. P3 or 3'),
+    state: z.enum(['done', 'open', 'start', 'decline']).describe('The new state'),
+    reason: z.string().optional().describe('Why (words for the record)'),
+  },
+  async ({ project, id, state, reason }) => {
+    const items = await api('POST', `/api/projects/todos/${enc(id)}`, { project, state, reason });
+    const past = { done: 'done', open: 'reopened', start: 'started', decline: 'declined' }[state];
+    return `P${String(id).replace(/^P/i, '')} ${past} in ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
+  },
+);
+
+tool(
+  'set_project_chat',
+  "Set a project's default chat: agents started in the project with no chat of their own go there. A doc id or doc title, or \"pm\" for the PM tab. Agents already running keep their chat.",
+  {
+    project: z.string().describe('Project name or path'),
+    chat: z.string().describe('The default chat: a doc id or doc title, or "pm" for the PM tab'),
+  },
+  async ({ project, chat }) => {
+    const r = await api('POST', '/api/projects/chat', { project, chat });
+    return `Agents started in ${r.project} with no chat of their own now go to ${r.chat === null ? 'the PM tab' : `"${chat}"`}.`;
+  },
+);
+
+tool(
+  'archive_project',
+  'Archive or unarchive a project in Anvil. Nothing on disk or in Wrappit changes.',
+  {
+    project: z.string().describe('Project name or path'),
+    archived: z.boolean().describe('true = archive, false = bring back'),
+  },
+  async ({ project, archived }) => {
+    const p = await api('POST', '/api/projects/archive', { project, archived });
+    return `${archived ? 'Archived' : 'Unarchived'} ${p.name}.`;
+  },
+);
+
+tool(
+  'set_pm_model',
+  'Change the model the Project Manager runs on. It switches after the reply in progress. A Fable model runs at low effort unless effort is given.',
+  {
+    model: z.enum(PM_MODELS).describe(`The model: a Claude model, opencode/glm-5.3-flash-free, local/qwen4-35b-a3b (Qwen4 on the local GPU card; it wakes when chosen and sleeps after idle), a codex/ model (Codex), an agy/ model (Antigravity) or a claude2/<claude model> (the second Claude account, chosen by hand only when ${ownerName()} asks)`),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, high for codex/ models, none for other claude models. opencode, local and agy models take none'),
+  },
+  async ({ model, effort }) => {
+    await api('PUT', '/api/pm/model', effort === undefined ? { model } : { model, effort });
+    return effort === undefined ? `Switching to ${model} after this reply.` : `Switching to ${model} at ${effort} effort after this reply.`;
+  },
+);
+
+tool(
+  'set_owner_name',
+  "Save the owner's name, the one the PM and the labels use. Use the name he gave you; never guess it. ANVIL_OWNER_NAME or the local file can still set a different one.",
+  { name: z.string().describe('The name, as the owner gave it') },
+  async ({ name }) => {
+    const r = await api('POST', '/api/owner/name', { name });
+    return `Saved. Anvil now calls the owner ${r.name}.`;
+  },
+);
+
+tool(
+  'create_project',
+  'Create a new project (a Wrappit repo in the projects folder).',
+  {
+    name: z.string().describe('Lowercase letters, digits and dashes, starting with a letter or digit'),
+    description: z.string().optional().describe('One line about what the project is'),
+  },
+  async ({ name, description }) => {
+    const p = await api('POST', '/api/projects', { name, description });
+    return `Created project ${p.name} at ${p.path}.`;
+  },
+);
+
+tool(
+  'list_agents',
+  'List agents (headed and headless), optionally only for one project.',
+  { project: z.string().optional().describe('Project name or path') },
+  async ({ project }) => {
+    const route = project ? `/api/agents?project=${enc(project)}` : '/api/agents';
+    const agents = await api('GET', route);
+    if (!agents.length) return 'No agents.';
+    return agents.map(agentLine).join('\n');
+  },
+);
+
+tool(
+  'start_agent',
+  'Start a worker agent in a project. Give it a complete, self-contained task. The agent runs on Claude Code (the default from settings), an agy/* model (Antigravity CLI) or a codex/* model (Codex CLI). When the PM runs on Codex or agy, an agent started without a model runs on the PM\'s own carrier. A Fable agent runs at low effort unless effort is given.',
+  {
+    project: z.string().describe('Project name or path'),
+    task: z.string().describe('The whole job: goal, what done looks like, constraints'),
+    mode: z.enum(['headed', 'headless']).optional().describe(`headed = a terminal ${ownerName()} can watch (default); headless = one-shot job`),
+    model: z.string().optional().describe(`Model id: Claude (default from settings), an agy/* model such as agy/gemini-4-neon-high, a codex/* model such as codex/gpt-6.2-astra, or claude2/<claude model> such as claude2/claude-opus-5-5 (the second Claude account, chosen by hand only when ${ownerName()} asks). Left out while the PM runs on Codex or agy, the agent runs on the PM's own carrier. If Claude is out of usage, the model is swapped and the result says so`),
+    name: z.string().optional().describe('Agent name; default <project>-<n>'),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, none for other claude models. opencode and agy/* models take none'),
+    chat: z.string().optional().describe(`The chat the agent belongs to: its events, pictures and files go there. A doc id or doc title, or "pm" for the PM tab. Default: the chat ${ownerName()} is talking in (the one this turn was sent from), else the project default, else the PM tab`),
+  },
+  async ({ project, task, mode, model, name, effort, chat }) => {
+    // from: 'pm' tells the backend this start came from the PM, so the agent takes the chat of the turn in flight.
+    const body = { project, task, mode, model, name, from: 'pm' };
+    if (chat !== undefined) body.chat = chat;
+    if (effort !== undefined) body.effort = effort;
+    const a = await api('POST', '/api/agents', body);
+    const level = effort === undefined ? '' : ` Effort: ${effort}.`;
+    // The backend says when it moved the agent to another carrier (the one asked for is out of usage).
+    const note = a.modelNote ? `\nNote: ${a.modelNote}` : '';
+    return `Started ${a.name} [${a.id}] in ${a.projectName} (${a.mode}). Status: ${a.status}.${level}${note}`;
+  },
+);
+
+tool(
+  'send_to_agent',
+  'Send a follow-up message or an answer to a running agent.',
+  {
+    agent: z.string().describe('Agent name or id'),
+    message: z.string().describe('What to tell the agent'),
+  },
+  async ({ agent, message }) => {
+    const a = await api('POST', `/api/agents/${enc(agent)}/send`, { text: message });
+    return `Sent to ${a.name}. Status: ${a.status}.`;
+  },
+);
+
+tool(
+  'read_agent',
+  "Read an agent's status, model, effort, time since its last activity and its last message. The terminal screen comes only when it is waiting for a permission answer, has failed or exited, or when you ask for it: screen true (last 60 lines) or lines N (last N lines, up to 200).",
+  {
+    agent: z.string().describe('Agent name or id'),
+    screen: z.boolean().optional().describe('Include the last 60 lines of the terminal screen'),
+    lines: z.number().int().min(1).max(200).optional().describe('Include the last N terminal lines (1 to 200)'),
+  },
+  async ({ agent, screen, lines }) => {
+    const data = await api('GET', `/api/agents/${enc(agent)}/read`);
+    return formatRead({ agent: data.agent, screen: data.screen || '' }, { lines, screen, now: Date.now() });
+  },
+);
+
+tool(
+  'stop_agent',
+  `Stop a running agent. Its work so far stays in its project, and its tab closes in ${ownerName()}'s app too.`,
+  { agent: z.string().describe('Agent name or id') },
+  async ({ agent }) => {
+    const a = await api('POST', `/api/agents/${enc(agent)}/stop`);
+    return `Stopped ${a.name}. Status: ${a.status}.`;
+  },
+);
+
+tool(
+  'set_agent_effort',
+  'Change the thinking effort of a running agent without losing its conversation (headed: sends /effort into its terminal; the agent must be waiting/idle; headless: applies to its next run). Works for every claude model incl. Fable; agy/* models take no effort.',
+  {
+    agent: z.string().describe('Agent name or id'),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).describe('The new thinking effort'),
+  },
+  async ({ agent, effort }) => {
+    const a = await api('POST', `/api/agents/${enc(agent)}/effort`, { effort });
+    if (a.applies === 'next turn') return `${a.name} will run its next turn at ${effort} effort.`;
+    return `${a.name} now runs at ${effort} effort.`;
+  },
+);
+
+tool(
+  'set_agent_chat',
+  "Move the chat an agent's reports, pictures and files go to. Only its next events go there: rows it already sent stay where they were.",
+  {
+    agent: z.string().describe('Agent name or id'),
+    chat: z.string().describe('The chat: a doc id or doc title, or "pm" for the PM tab'),
+  },
+  async ({ agent, chat }) => {
+    const a = await api('POST', `/api/agents/${enc(agent)}/chat`, { chat });
+    return `${a.name}'s reports, pictures and files now go to ${a.chatTitle}.`;
+  },
+);
+
+tool(
+  'show_agent',
+  `Bring an agent's terminal to the front for ${ownerName()}.`,
+  {
+    agent: z.string().describe('Agent name or id'),
+    popout: z.boolean().optional().describe('true = open it in its own window'),
+  },
+  async ({ agent, popout }) => {
+    await api('POST', `/api/agents/${enc(agent)}/show`, { popout });
+    return `Showing ${agent} in Anvil${popout ? ' and in its own window' : ''}.`;
+  },
+);
+
+tool(
+  'show_image',
+  `Show a picture (a PNG or JPEG file on disk, such as a screenshot or diagram) inline in ${ownerName()}'s transcript. He can tap it to open it full size. Use it when a picture says it better than words. Still say a sentence about it in your reply.`,
+  {
+    path: z.string().describe('Absolute path to the PNG or JPEG file'),
+    caption: z.string().optional().describe('Short caption, one line'),
+    doc: z.string().optional().describe('The chat to show it in: a doc id or title, or "pm" for the PM tab. Default: the chat this turn is for'),
+  },
+  async ({ path: file, caption, doc }) => {
+    const body = { path: file, caption: caption || '' };
+    if (doc !== undefined) body.doc = doc;
+    const data = await api('POST', '/api/pm/show_image', body);
+    return `Shown to ${ownerName()} (${data.id}).`;
+  },
+);
+
+tool(
+  'needs_attention',
+  `Flag your reply in this turn as something ${ownerName()} must act on (a decision, an approval, a question only he can answer, something broken that needs him). It stays at the top of his unread list in a warning colour until he ticks it. summary: one short line saying what he needs to do.`,
+  { summary: z.string().describe(`One short line saying what ${ownerName()} needs to do`) },
+  async ({ summary }) => {
+    await api('POST', '/api/pm/attention', { summary });
+    return `Flagged for ${ownerName()}: ${summary}`;
+  },
+);
+
+tool(
+  'pin_message',
+  `Pin your reply in this turn to the top of ${ownerName()}'s chat, so he can find it again from the Pinned pill (for example when he asks you to keep instructions, a decision or a link). summary: one short line naming what is pinned. text (optional): the full content when it is too long to say; it is shown and pinned in ${ownerName()}'s chat as its own message and never spoken, so use it when ${ownerName()} is driving.`,
+  {
+    summary: z.string().describe('One short line naming what is pinned'),
+    text: z.string().optional().describe(`The full content to pin when it is too long to say. It is shown and pinned in ${ownerName()}'s chat and never spoken.`),
+  },
+  async ({ summary, text }) => {
+    await api('POST', '/api/pm/pin', text === undefined ? { summary } : { summary, text });
+    return `Pinned for ${ownerName()}: ${summary}`;
+  },
+);
+
+tool(
+  'send_file',
+  `Send ${ownerName()} a file from disk (any type, up to 25 MB, such as a log, a report or a PDF) as a download in his transcript. He can save it on whatever device he's using. Still say a sentence about it in your reply.`,
+  {
+    path: z.string().describe('Absolute path to the file'),
+    caption: z.string().optional().describe('Short caption, one line'),
+    doc: z.string().optional().describe('The chat to send it in: a doc id or title, or "pm" for the PM tab. Default: the chat this turn is for'),
+  },
+  async ({ path: file, caption, doc }) => {
+    const body = { path: file, caption: caption || '' };
+    if (doc !== undefined) body.doc = doc;
+    const data = await api('POST', '/api/pm/send_file', body);
+    return `Sent to ${ownerName()}: ${data.name} (${humanSize(data.bytes)}, ${data.id}).`;
+  },
+);
+
+// ---- secret box: the owner pastes a secret into a file, and the PM never sees it ----
+
+tool(
+  'secret_box',
+  `Open a secret box on ${ownerName()}'s screen: a box where he pastes a secret (an API key, a token, a password, a private key) and it is written straight into a file. The text never shows on screen and never reaches you. Use it for ANY secret; never ask ${ownerName()} to paste one in chat. Tell ${ownerName()} in one line what the box is for before you call it. This waits until ${ownerName()} saves or cancels (up to 10 minutes). It returns only whether it was saved, the byte count, a short fingerprint and the backup path, never the content.`,
+  {
+    path: z.string().describe('Absolute path of the file to write. It must be under /root, /home or /etc, and its folder must exist.'),
+    label: z.string().min(1).max(120).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
+    mode: z.string().optional().describe('Octal file mode, default 600'),
+    owner: z.string().optional().describe('"user" or "user:group" to own the file, e.g. "nobody"'),
+  },
+  async ({ path: file, label, mode, owner }) => {
+    const opened = await api('POST', '/api/pm/secret', { path: file, label, mode, owner });
+    const r = await api('GET', `/api/pm/secret/${enc(opened.id)}/wait`, undefined, SECRET_WAIT_MS);
+    if (r.ok) {
+      return `Saved the secret to ${r.path} (${r.bytes} bytes, fingerprint ${r.fingerprint}).`
+        + (r.backup ? ` The old file is kept at ${r.backup}.` : '');
+    }
+    if (r.reason === 'cancelled') return `${ownerName()} cancelled the secret box for ${label}. Nothing was written.`;
+    if (r.reason === 'expired') return `The secret box for ${label} expired before ${ownerName()} saved it. Nothing was written.`;
+    throw new Error(`Could not save the secret to ${file}: ${r.message || 'unknown error'}`);
+  },
+);
+
+// ---- secret copy: the PM hands the owner a key he copies from a card, and the PM never sees the value ----
+
+tool(
+  'secret_copy',
+  `Hand ${ownerName()} a key or token he can copy: a card in his chat with a Copy button, which puts the value on his clipboard. The value never reaches you and never shows in chat. Use it instead of reading a secret file or pasting a key. Tell ${ownerName()} in one line what it is before you call it. It returns only the byte count and a short fingerprint, never the content.`,
+  {
+    path: z.string().describe('Absolute path of the file. It must be a file secret_box wrote, or be inside the configured secrets folder. At most 64 KB.'),
+    label: z.string().min(1).max(120).describe(`What the key is, in a few words, for ${ownerName()} to read, e.g. "my-app deploy token"`),
+    doc: z.string().optional().describe('The chat to show it in: a doc id or title, or "pm" for the PM tab. Default: the chat this turn is for'),
+  },
+  async ({ path: file, label, doc }) => {
+    const body = { path: file, label };
+    if (doc !== undefined) body.doc = doc;
+    let data;
+    try {
+      data = await api('POST', '/api/pm/secret_copy', body);
+    } catch (err) {
+      throw new Error(`Refused: ${err.message}`);
+    }
+    return `Handed to ${ownerName()}: ${label} (${data.bytes} bytes, fingerprint ${data.fingerprint}). He copies it from the card; the value never reaches you.`;
+  },
+);
+
+// ---- desktop control: the PM sees and drives the owner's X desktop through the backend's /api/desktop routes ----
+
+/** A pixel coordinate in the latest screenshot's image (whole number, 0 or more). */
+const coord = (axis) => z.number().int().min(0).describe(`${axis} in the pixels of the latest screenshot`);
+
+/** The reply for a desktop action: the backend's one-line log entry of what it did. */
+const didText = (data) => (data && data.did) || 'Done.';
+
+tool(
+  'desktop_screenshot',
+  `Take a screenshot of ${ownerName()}'s desktop and save it. Read the saved file to see it. Take a new one before each click or double-click.`,
+  {
+    monitor: z.string().optional().describe("Screen name (HDMI-0, DP-2, HDMI-1) or 'all'; default is the main screen"),
+    show: z.boolean().optional().describe(`true = also show the picture to ${ownerName()} in his transcript`),
+    caption: z.string().optional().describe('Caption for the shown picture, one line'),
+  },
+  async ({ monitor, show, caption }) => {
+    const data = await api('POST', '/api/desktop/screenshot', { monitor, show, caption });
+    return `Screenshot saved: ${data.path} (${data.imageWidth}x${data.imageHeight} of ${data.monitor}). `
+      + "Read it to see the screen. Click coordinates are in this image's pixels."
+      + (data.shown ? ` Shown to ${ownerName()}.` : '');
+  },
+);
+
+tool(
+  'desktop_click',
+  `Click on ${ownerName()}'s desktop. x and y are in the pixels of the latest screenshot. Needs a fresh screenshot first.`,
+  {
+    x: coord('x'),
+    y: coord('y'),
+    button: z.enum(['left', 'right', 'middle']).optional().describe('Mouse button; default left'),
+  },
+  async ({ x, y, button }) => didText(await api('POST', '/api/desktop/click', { x, y, button })),
+);
+
+tool(
+  'desktop_double_click',
+  `Double-click on ${ownerName()}'s desktop at x and y (pixels of the latest screenshot). Needs a fresh screenshot first.`,
+  { x: coord('x'), y: coord('y') },
+  async ({ x, y }) => didText(await api('POST', '/api/desktop/double_click', { x, y })),
+);
+
+tool(
+  'desktop_move',
+  `Move the mouse on ${ownerName()}'s desktop to x and y (pixels of the latest screenshot). Does not click.`,
+  { x: coord('x'), y: coord('y') },
+  async ({ x, y }) => didText(await api('POST', '/api/desktop/move', { x, y })),
+);
+
+tool(
+  'desktop_scroll',
+  `Scroll on ${ownerName()}'s desktop. Optionally move to x and y first. Needs a fresh screenshot.`,
+  {
+    direction: z.enum(['up', 'down', 'left', 'right']).describe('Which way to scroll'),
+    amount: z.number().int().min(1).max(20).optional().describe('Wheel steps, 1 to 20; default 3'),
+    x: coord('x').optional(),
+    y: coord('y').optional(),
+  },
+  async ({ direction, amount, x, y }) => didText(await api('POST', '/api/desktop/scroll', { direction, amount, x, y })),
+);
+
+tool(
+  'desktop_type',
+  `Type text into the focused window on ${ownerName()}'s desktop. For a password field, set password to true and owner_said to ${ownerName()}'s own words from this task that ask for it. A password is never logged.`,
+  {
+    text: z.string().min(1).max(2000).describe('The text to type'),
+    password: z.boolean().optional().describe('true only when typing a password'),
+    owner_said: z.string().optional().describe(`${ownerName()}'s own words, quoted, that ask for the password (needed with password)`),
+    [LEGACY_SAID_KEY]: z.string().optional().describe('The same as owner_said (the older name, still accepted).'),
+  },
+  async (args) => {
+    const said = args.owner_said !== undefined ? args.owner_said : args[LEGACY_SAID_KEY];
+    return didText(await api('POST', '/api/desktop/type', { text: args.text, password: args.password, owner_said: said }));
+  },
+);
+
+tool(
+  'desktop_key',
+  `Press keys on ${ownerName()}'s desktop, e.g. Return, ctrl+l or ctrl+shift+t. Several keys go in one string, separated by spaces.`,
+  { combo: z.string().min(1).describe('The key or keys to press') },
+  async ({ combo }) => didText(await api('POST', '/api/desktop/key', { combo })),
+);
+
+tool(
+  'desktop_open',
+  `Open a web link or an app on ${ownerName()}'s desktop. target is an http or https link, or an app name such as chrome, files or terminal.`,
+  {
+    target: z.string().min(1).describe('A web link, or an app name'),
+    app: z.string().optional().describe('For a link: the browser, chrome or firefox; default is the system browser'),
+  },
+  async ({ target, app }) => didText(await api('POST', '/api/desktop/open', { target, app })),
+);
+
+tool(
+  'desktop_save_clipboard',
+  `Save what is on ${ownerName()}'s clipboard to one to four files, then clear the clipboard. Paths must be absolute and under /home or /root. An existing file is backed up first. The text is never shown in the reply.`,
+  {
+    paths: z.array(z.string().min(1)).min(1).max(4).describe('Absolute file paths to save the clipboard text to'),
+  },
+  async ({ paths }) => {
+    const data = await api('POST', '/api/desktop/save_clipboard', { paths });
+    const saved = data.saved || [];
+    const backups = data.backups || [];
+    return `Saved the clipboard (${data.chars} characters) to ${saved.join(', ')}.`
+      + (backups.length ? ` Earlier copies kept: ${backups.join(', ')}.` : '');
+  },
+);
+
+// ---- shared docs: the Word-style doc the owner and the PM edit together. The PM's edits show live in the owner's doc, labelled PM.
+// The owner's edits reach the PM as a digest. doc is the doc's id or title; left out, it means the only doc. ----
+
+/** The doc part of a route: the id or title, or `_` for the only doc. */
+const docPath = (doc) => encodeURIComponent(doc || '_');
+
+const docParam = z.string().optional().describe("The doc's id or title. Leave it out when there is only one doc.");
+
+tool(
+  'doc_create',
+  'Create a new shared doc with the given title. It starts empty; add content with the other doc tools. With parent (the id or title of any doc), the new doc is a sub-page of that doc. A sub-page can have sub-pages too, up to 4 levels deep.',
+  {
+    title: z.string().describe('The doc title'),
+    parent: z.string().optional().describe('The page to make this a sub-page of: its id or title (any doc, a sub-page too). Leave it out for a top-level doc.'),
+  },
+  async ({ title, parent }) => {
+    const data = await api('POST', '/api/docs', { title, parent });
+    const doc = data.doc || data;
+    if (!doc.parent) return `Created "${doc.title}" [${doc.id}] (rev ${doc.rev}).`;
+    // The new doc names its parent by id only, so the parent's title is read back for the reply.
+    let name = `"${parent}" [${doc.parent}]`;
+    try {
+      const up = await api('GET', `/api/docs/${enc(doc.parent)}`);
+      name = `"${up.title}" [${doc.parent}]`;
+    } catch {
+      // The sub-page is made either way; the reply then names the parent as it was given.
+    }
+    return `Created "${doc.title}" [${doc.id}] (rev ${doc.rev}) as a sub-page of ${name}.`;
+  },
+);
+
+tool(
+  'doc_move',
+  'Move a shared doc, with all its sub-pages, under another doc, or to the top level. Its title, text and revision do not change. A doc cannot go under itself or under one of its own sub-pages, and the tree stays at 4 levels at most.',
+  {
+    doc: docParam,
+    parent: z.string().optional().describe('The page to move it under (id or title). Leave it out, or give an empty string, to make it a top-level doc.'),
+  },
+  async ({ doc, parent }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/move`, { parent: parent || null });
+    if (!data.parent) return `Moved "${data.title}" [${data.id}] to the top level.`;
+    // The moved doc names its parent by id only, so the parent's title is read back for the reply.
+    let name = `"${parent}" [${data.parent}]`;
+    try {
+      const up = await api('GET', `/api/docs/${enc(data.parent)}`);
+      name = `"${up.title}" [${data.parent}]`;
+    } catch {
+      // The move is done either way; the reply then names the parent as it was given.
+    }
+    return `Moved "${data.title}" [${data.id}] under ${name}.`;
+  },
+);
+
+tool(
+  'doc_list',
+  'List the shared docs: title, id, revision and block count. A sub-page is listed under its doc, indented, and marked as a sub-page.',
+  {},
+  async () => {
+    const data = await api('GET', '/api/docs');
+    if (!data.docs.length) return 'No docs.';
+    const line = (d) => `${d.title} [${d.id}] rev ${d.rev}, ${d.blocks} blocks`;
+    const out = [];
+    const shown = new Set();
+    // A doc, then its sub-pages a step further in for each level (and theirs, deeper), oldest first (created, then id; a doc with no created sorts first as ''). Each doc is shown once.
+    const byAge = (a, b) => {
+      const ca = a.created || '';
+      const cb = b.created || '';
+      if (ca !== cb) return ca < cb ? -1 : 1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    };
+    const add = (d, depth) => {
+      if (shown.has(d.id)) return;
+      shown.add(d.id);
+      out.push(`${'  '.repeat(depth)}- ${line(d)}${depth ? ' (sub-page)' : ''}`);
+      for (const s of data.docs.filter((x) => x.parent === d.id).sort(byAge)) add(s, depth + 1);
+    };
+    // Top-level docs first. A doc whose parent is not in the list is shown as top-level, not dropped.
+    const known = new Set(data.docs.map((d) => d.id));
+    for (const d of data.docs) {
+      if (!d.parent || !known.has(d.parent)) add(d, 0);
+    }
+    // Anything still not shown is in a loop of parents: it is shown as top-level too.
+    for (const d of data.docs) add(d, 0);
+    return out.join('\n');
+  },
+);
+
+tool(
+  'doc_read',
+  `Read a shared doc as text: each block with its ref ([b7]), list items as [b7.2], its comments with their refs ([c3]) and the words they are on, and each comment's replies ([c3.r1]). (PM) marks what you wrote. A picture with markup (${ownerName()}'s drawing or marks) shows the path of a flattened PNG with the markup drawn on: open it with your image viewer (the Read tool) to see the markup. Read it before you edit so the refs are right; ${ownerName()} may have changed it since.`,
+  { doc: docParam },
+  async ({ doc }) => {
+    const data = await api('GET', `/api/docs/${docPath(doc)}/pm/read`);
+    return data.text;
+  },
+);
+
+tool(
+  'doc_add_block',
+  `Add a block to a section of a shared doc, at the end of that section. ${ownerName()} sees it at once, labelled as yours (PM). A bullet, numbered or task block right after a list of the same kind joins that list. Call doc_read first so the sections and refs are current.`,
+  {
+    doc: docParam,
+    section: z.string().optional().describe('The section: its heading text (any part of it works). Not needed with after.'),
+    kind: z.enum(['paragraph', 'heading', 'bullet', 'numbered', 'task', 'quote']).describe('What kind of block'),
+    text: z.string().describe('The text. A new line starts a new line in the block.'),
+    after: z.string().optional().describe('A ref (b7 or b7.2) to put the block right after, instead of at the end of the section'),
+    create_section: z.boolean().optional().describe('true = make the section (a new level-2 heading at the end of the doc) when it is missing'),
+  },
+  async ({ doc, section, kind, text, after, create_section }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/add_block`, { by: 'pm', section, kind, text, after, create_section });
+    return `Added ${data.ref} to "${data.doc.title}"${section ? ` in ${section}` : ''}.`;
+  },
+);
+
+tool(
+  'doc_update_block',
+  `Change the text of a block or list item in a shared doc (marks are dropped), and optionally its tick. The ref is b7 for a block or b7.2 for a list item. ${ownerName()} sees it at once, labelled as yours (PM). Call doc_read first so the refs are current.`,
+  {
+    doc: docParam,
+    ref: z.string().describe('The block (b7) or list item (b7.2)'),
+    text: z.string().optional().describe('The new plain text'),
+    done: z.boolean().optional().describe('For a task item: true = ticked, false = not'),
+  },
+  async ({ doc, ref, text, done }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/update_block`, { by: 'pm', ref, text, done });
+    return `Updated ${data.ref}.`;
+  },
+);
+
+tool(
+  'doc_remove_block',
+  `Remove a whole block from a shared doc: a paragraph, heading, list, table or picture. The ref is its block id (b7); a list item is not removed on its own. ${ownerName()} sees it go at once. Call doc_read first so the refs are current.`,
+  {
+    doc: docParam,
+    ref: z.string().describe('The block to remove (b7)'),
+  },
+  async ({ doc, ref }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/remove_block`, { by: 'pm', ref });
+    return `Removed ${data.ref} from ${data.doc.title}.`;
+  },
+);
+
+tool(
+  'doc_tick',
+  `Tick a checklist item in a shared doc (done true, the default), or untick it (done false). The ref is b7.2 for the item (b7 when the list has one item). ${ownerName()} sees it at once, labelled as yours (PM). Call doc_read first so the refs are current.`,
+  {
+    doc: docParam,
+    ref: z.string().describe('The task item (b7.2), or the block (b7) when it has one item'),
+    done: z.boolean().optional().describe('true = ticked (default); false = not ticked'),
+  },
+  async ({ doc, ref, done }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/tick`, { by: 'pm', ref, done });
+    return `${data.done ? 'Ticked' : 'Unticked'} ${data.ref}.`;
+  },
+);
+
+tool(
+  'doc_add_image',
+  `Add a picture from disk to a shared doc, with an optional caption under it: a PNG, JPEG, GIF or WebP (such as a screenshot, diagram or animation; an animated GIF or WebP keeps moving), or a short MP4 or WebM video, which makes a video block that plays in the doc. It goes at the end of a section, or right after a block when you give after (a ref such as b7; after wins when both are given). ${ownerName()} sees it at once, labelled as yours (PM). Call doc_read first so the sections and refs are current. A picture with markup shows a flattened file path in doc_read.`,
+  {
+    doc: docParam,
+    path: z.string().describe('Absolute path to the PNG, JPEG, GIF, WebP, MP4 or WebM file'),
+    section: z.string().optional().describe('The section: its heading text (any part of it works). Needed unless after is given.'),
+    after: z.string().optional().describe('A ref (b7) to put the picture right after, instead of at the end of the section'),
+    caption: z.string().optional().describe('Short caption, one line'),
+  },
+  async ({ doc, path: file, section, after, caption }) => {
+    const body = { by: 'pm', path: file, caption: caption || '' };
+    if (section) body.section = section;
+    if (after) body.after = after;
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/add_image`, body);
+    const what = data.kind === 'video' ? 'video' : 'picture';
+    if (after) return `Added the ${what} as ${data.ref} after ${after}.`;
+    return `Added the ${what} as ${data.ref} in ${section}.`;
+  },
+);
+
+tool(
+  'doc_add_video',
+  `Add a short video from disk (an MP4 or WebM file) at the end of a section of a shared doc, with an optional caption under it. It is a video block that ${ownerName()} can play in the doc. ${ownerName()} sees it at once, labelled as yours (PM). Call doc_read first so the sections are current.`,
+  {
+    doc: docParam,
+    path: z.string().describe('Absolute path to the MP4 or WebM file'),
+    section: z.string().describe('The section: its heading text (any part of it works)'),
+    caption: z.string().optional().describe('Short caption, one line'),
+  },
+  async ({ doc, path: file, section, caption }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/add_video`, { by: 'pm', path: file, section, caption: caption || '' });
+    return `Added the video as ${data.ref} in ${section}.`;
+  },
+);
+
+tool(
+  'doc_import_markdown',
+  `Load a markdown file from disk into a shared doc in one call, instead of many doc_add_block calls. The file's # heading is the title; ## and ### lines are sections. Paragraphs, lists (tasks keep their ticks), quotes and code are kept. A table becomes one line per row: 'Col: a · Col2: b'. Inline markdown (bold, links, code) is stripped to plain text. Pictures are taken from the file's folder, and a ![caption](clip.mp4) becomes a video. Give parent (the id or title of the doc to make it a sub-page of) to make a new sub-page. With replace_doc (an existing doc's id or title) it replaces that doc's contents instead (a re-sync), keeping its id, parent and title unless the file has a # heading; comments on the replaced words are removed. Only files under /opt and the owner's home folder, up to about 1 MB. ${ownerName()} sees the blocks at once, labelled as yours (PM).`,
+  {
+    path: z.string().describe('Absolute path to the .md or .markdown file (under /opt or a home folder)'),
+    parent: z.string().optional().describe('The doc to make this a sub-page of: its id or title. Required unless replace_doc is given.'),
+    title: z.string().optional().describe("The doc's title. Left out, it is the file's # heading, or else the file name."),
+    replace_doc: z.string().optional().describe("An existing doc's id or title whose contents are replaced with this file's. Not a new sub-page then."),
+  },
+  async ({ path: file, parent, title, replace_doc: replaceDoc }) => {
+    const data = await api('POST', '/api/docs/import_markdown', { path: file, parent, title, replace_doc: replaceDoc });
+    const warnings = (data.warnings || []).map((w) => `\nWarning: ${w}`).join('');
+    if (data.replaced) return `Replaced the contents of "${data.title}" [${data.id}]: ${data.blocks} blocks.${warnings}`;
+    // The new doc names its parent by id only, so the parent's title is read back for the reply, as doc_create does.
+    let name = `"${parent}"`;
+    try {
+      const up = await api('GET', `/api/docs/${enc(parent)}`);
+      name = `"${up.title}" [${up.id}]`;
+    } catch {
+      // The sub-page is made either way; the reply then names the parent as it was given.
+    }
+    return `Imported "${data.title}" [${data.id}] as a sub-page of ${name}: ${data.blocks} blocks.${warnings}`;
+  },
+);
+
+tool(
+  'doc_comment',
+  `Add a comment in a shared doc, or reply to a comment. For a comment on words, give the block (ref, such as b7) and the exact words inside it (quote, copied from doc_read); with no quote the comment goes on the block's first word, and with no ref it is on no words. A picture or video (a block that shows a picture, such as b4) has no words: give its ref with no quote, and the comment is on the whole picture, or on a pin when you give x and y (fractions from 0 to 1 across and down the picture, 0.5 0.5 is its middle). For a reply, give reply_to (a comment ref, such as c3) and the text; no ref or quote then. ${ownerName()} sees it at once, labelled as yours (PM). Call doc_read first so the refs are current.`,
+  {
+    doc: docParam,
+    text: z.string().describe('The text of the comment or the reply'),
+    ref: z.string().optional().describe('The block (b7) or list item (b7.2) the words are in, or a picture or video block (b4). Not with reply_to.'),
+    quote: z.string().optional().describe('The exact words inside that block to comment on. Not with reply_to, and not on a picture or video.'),
+    x: z.number().min(0).max(1).optional().describe('For a pin on a picture or video: across, from 0 (left) to 1 (right). Give y with it.'),
+    y: z.number().min(0).max(1).optional().describe('For a pin on a picture or video: down, from 0 (top) to 1 (bottom). Give x with it.'),
+    reply_to: z.string().optional().describe('The comment to reply to (its ref, such as c3). Makes a reply, not a new comment.'),
+  },
+  async ({ doc, text, ref, quote, x, y, reply_to: replyTo }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/pm/comment`, { by: 'pm', text, ref, quote, x, y, reply_to: replyTo });
+    if (replyTo) return `Replied to ${replyTo} as ${data.ref}.`;
+    if (data.picture) return `Added comment ${data.ref} on ${ref}${data.pin ? `, pin ${data.pin}` : ' (the whole picture)'}.`;
+    return `Added comment ${data.ref}${data.on ? ` on "${data.on}"` : ' (not on any words)'}${ref ? ` in ${ref}` : ''}.`;
+  },
+);
+
+tool(
+  'doc_link_folder',
+  'Link a folder from disk to a shared doc, so the pictures in it (PNG, JPEG, GIF or WebP, including its sub-folders) show in the doc. The folder is linked, not copied. Give its absolute path, and an optional short label (the folder name is the default).',
+  {
+    doc: docParam,
+    path: z.string().describe('Absolute path to the folder'),
+    label: z.string().optional().describe('A short name for the folder in the doc'),
+  },
+  async ({ doc, path: folder, label }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/folders`, { by: 'pm', path: folder, label });
+    return `Linked the folder "${data.label}" (${data.path}).`;
+  },
+);
+
+tool(
+  'doc_open',
+  `Open a shared doc as a tab on ${ownerName()}'s screen and bring it to the front (a sub-page opens in its top-level doc's tab on that page). Use it to put a new or updated doc in front of him.`,
+  { doc: docParam },
+  async ({ doc }) => {
+    const data = await api('POST', `/api/docs/${docPath(doc)}/show`);
+    if (!data.clients) return `Saved "${data.title}" as a tab. No app or browser is connected, so it opens when ${ownerName()} next opens Anvil.`;
+    return `Opened "${data.title}" on ${ownerName()}'s screen.`;
+  },
+);
+
+// The guest tools: for a guest-tagged turn only (a message from a guest, marked [Guest: ...]). Outside one, the backend refuses
+// them, and bin/anvil-pm-gate refuses every other tool during one.
+
+tool(
+  'guest_list_pages',
+  "Only during a guest turn (a message from a guest, marked [Guest: ...]): list the pages of the one doc that guest is reading, with their ids. Use it before you read a page.",
+  {},
+  async () => {
+    const data = await api('GET', '/api/guest/pm/pages');
+    const pages = data.pages || [];
+    if (!pages.length) return 'No pages.';
+    const byId = new Map(pages.map((p) => [p.id, p]));
+    // Indent each page by how many parents it has inside the list.
+    const depth = (p) => {
+      let d = 0;
+      let cur = p;
+      while (cur && cur.parent && byId.has(cur.parent) && d < 10) {
+        d += 1;
+        cur = byId.get(cur.parent);
+      }
+      return d;
+    };
+    return pages.map((p) => `${'  '.repeat(depth(p))}- ${p.title} [${p.id}]`).join('\n');
+  },
+);
+
+tool(
+  'guest_read_page',
+  'Only during a guest turn (a message from a guest, marked [Guest: ...]): read one page of the guest\'s doc as the guest sees it, as plain text with block ids (such as b7). Give the page id from guest_list_pages.',
+  { page_id: z.string().describe('The page id, from guest_list_pages') },
+  async ({ page_id: pageId }) => {
+    const data = await api('GET', `/api/guest/pm/page?id=${enc(pageId)}`);
+    const head = `Page "${data.title}" [${data.id}]${data.truncated ? ' (cut short)' : ''}`;
+    return `${head}\n\n${data.text || '(empty page)'}`;
+  },
+);
+
+tool(
+  'guest_add_note',
+  `Only during a guest turn (a message from a guest, marked [Guest: ...]): propose a sticky note on a page for ${ownerName()} to review. Nothing in the doc changes until ${ownerName()} approves it. Give the page id, and optionally the block (such as b7) and the exact words in it the note is about.`,
+  {
+    page_id: z.string().describe('The page the note goes on, from guest_list_pages'),
+    block_id: z.string().optional().describe('The block (such as b7) the note is about, from guest_read_page'),
+    quote: z.string().optional().describe('The exact words inside that block the note is about'),
+    text: z.string().max(1000).describe('The note text, at most 1000 characters'),
+  },
+  async ({ page_id: pageId, block_id: blockId, quote, text }) => {
+    await api('POST', '/api/guest/pm/note', { page_id: pageId, block_id: blockId, quote, text });
+    return `Proposed the note for ${ownerName()} to review. The doc does not change until he approves it.`;
+  },
+);
+
+tool(
+  'guest_reply',
+  'Only during a guest turn (a message from a guest, marked [Guest: ...]): send your reply to the guest. Every answer to the guest goes through this tool. Keep it short and plain.',
+  { text: z.string().max(2000).describe('The reply to the guest, at most 2000 characters') },
+  async ({ text }) => {
+    await api('POST', '/api/guest/pm/reply', { text });
+    return 'Sent your reply to the guest.';
+  },
+);
+
+// ---- project PMs: a project PM reports up to the main PM and keeps a short state card; the main PM asks and reads ----
+
+tool(
+  'report_up',
+  `Send a report to the main PM, which passes it on to ${ownerName()}. kind: milestone = a stage of this project is done and ${ownerName()} would want to know; decision = ${ownerName()} must decide something; failure = something you cannot fix; conflict = this project and another project or agent collide. Routine progress never goes up, so do not report every step. Say what happened and what is needed, in plain words. picture (optional): absolute path to a PNG or JPEG file to show with the report.`,
+  {
+    kind: z.enum(['milestone', 'decision', 'failure', 'conflict']).describe('What kind of report this is'),
+    text: z.string().max(1200).describe('The report in plain words, at most 1200 characters'),
+    picture: z.string().optional().describe('Absolute path to a PNG or JPEG file to show with the report'),
+  },
+  async ({ kind, text, picture }) => {
+    await api('POST', '/api/ppm/report', { kind, text, picture });
+    return `Reported to the main PM (${kind}).`;
+  },
+);
+
+tool(
+  'set_state_card',
+  "Replace this project's state card: the short card the main PM reads about the project. Say what the project is, what is running, and what is open, in a few plain lines. Keep it current by writing it again whenever one of those changes. It replaces the whole card, so do not paste a log into it.",
+  { text: z.string().max(3000).describe('The whole card, at most 3000 characters') },
+  async ({ text }) => {
+    await api('POST', '/api/ppm/state', { text });
+    return 'State card saved.';
+  },
+);
+
+tool(
+  'ask_project_pm',
+  "Ask a project's PM a question about its project and wait for the answer. It may take a minute: a sleeping project PM wakes up first, and the wait is at most ten minutes. Use it for what only that project knows: its agents, its docs and its progress. Do not do that project's work yourself.",
+  {
+    project: z.string().describe('The project name'),
+    question: z.string().describe('The question, complete and able to stand on its own'),
+  },
+  async ({ project, question }) => {
+    const data = await api('POST', '/api/ppm/ask', { project, question }, ASK_WAIT_MS);
+    if (data && data.error) throw new Error(data.error);
+    return (data && data.answer) || '(no answer)';
+  },
+);
+
+tool(
+  'project_state',
+  "Read a project PM's state card (what the project is, what is running, what is open). This does not wake the project PM. For a question that needs its check, use ask_project_pm instead.",
+  { project: z.string().describe('The project name') },
+  async ({ project }) => {
+    const data = await api('GET', `/api/ppm/state?project=${enc(project)}`);
+    return (data && data.text) || 'No state card yet.';
+  },
+);
+
+/**
+ * The shared memory (server/pm-memory.js): the main PM's notes, the same folder for every backend and Claude account. The
+ * tools read and write the folder on this machine. During a guest turn they are refused like every other tool (the guest gate).
+ */
+const MEMORY_TYPES = memory.TYPES;
+
+tool(
+  'memory_list',
+  "List your shared memory: the index (one line per note) and the names of the notes. Every Project Manager backend and Claude account shares it.",
+  {},
+  async () => {
+    const { index, notes } = memory.list(memory.memoryDir(process.env.ANVIL_HOME));
+    if (!index.trim() && !notes.length) return 'The memory is empty.';
+    return `${index.trim() || '(no index yet)'}\n\nNotes: ${notes.join(', ') || 'none'}`;
+  },
+);
+
+tool(
+  'memory_read',
+  "Read one note from your shared memory, by its name (from memory_list).",
+  { name: z.string().describe('The note name, from memory_list') },
+  async ({ name }) => memory.read(memory.memoryDir(process.env.ANVIL_HOME), name),
+);
+
+tool(
+  'memory_save',
+  `Save a note to your shared memory, for things worth keeping across conversations (${ownerName()}'s preferences, corrections, project facts, pointers). It writes the note and its index line; saving a name again replaces the note. Give a short lowercase name, a title, a one-line description (the index hook), the type and the body.`,
+  {
+    name: z.string().describe('A short lowercase name: letters, digits, "-" and "_", such as owner-prefers-short-replies'),
+    title: z.string().describe('The title shown in the index'),
+    description: z.string().describe('One line: what the note is for, shown in the index'),
+    type: z.enum(MEMORY_TYPES).describe(`user (about ${ownerName()}), feedback (how to work with him), project (facts about the work), or reference (where things are)`),
+    body: z.string().describe('The note itself, in plain words'),
+  },
+  async ({ name, title, description, type, body }) => {
+    const file = memory.save(memory.memoryDir(process.env.ANVIL_HOME), { name, title, description, type, body });
+    return `Saved the note ${file} to your memory.`;
+  },
+);
+
+/** The Iteration Viewer whose name is given (case ignored), from GET /api/iterations. Throws when there is none. */
+async function iterationViewerNamed(name) {
+  const viewers = (await api('GET', '/api/iterations')) || [];
+  const want = String(name || '').trim().toLowerCase();
+  const found = viewers.find((v) => v.name.toLowerCase() === want);
+  if (!found) throw new Error(`No iteration viewer named "${String(name || '').trim()}". Set one with iteration_view_set.`);
+  return found;
+}
+
+// The Iteration Viewer (server/iterations.js), for the main PM only: a reference beside the newest picture of a folder, shown
+// to the owner in the Views mode. The server checks the folders against its allowed roots and refuses anything outside them.
+tool(
+  'iteration_view_set',
+  'Create or update a live Iteration Viewer by name. It shows the reference picture on the left and the newest picture of watch_glob on the right, and swaps in each new one as it appears. reference_path is an absolute picture path. watch_glob is an absolute path: its folder is literal, and its file name may use * (any run of characters), ? (one character) and {a,b} (either part), e.g. /folder/{after*.png,pass*.png}. Only pictures inside the allowed folders are shown; triptych and close-* montages are skipped.',
+  {
+    name: z.string().describe('The viewer name, e.g. "Canyon". Setting an existing name updates that viewer.'),
+    reference_path: z.string().describe('Absolute path of the reference picture'),
+    watch_glob: z.string().describe('Absolute path pattern of the pictures to watch, e.g. /folder/{after*.png,pass*.png}'),
+  },
+  async ({ name, reference_path, watch_glob }) => {
+    const v = await api('POST', '/api/iterations', { name, reference_path, watch_glob });
+    return `Iteration viewer "${v.name}" is set. Reference: ${v.reference_path}. Watching: ${v.watch_glob}.`;
+  }
+);
+
+tool('iteration_view_list', "List the live Iteration Viewers: each one's name, reference, watch pattern and how many iterations it has.", {}, async () => {
+  const viewers = (await api('GET', '/api/iterations')) || [];
+  if (!viewers.length) return 'No iteration viewers.';
+  const details = await Promise.all(viewers.map((v) => api('GET', `/api/iterations/${enc(v.id)}`)));
+  return viewers
+    .map((v, i) => `- ${v.name} [${v.id}]: reference ${v.reference_path}; watching ${v.watch_glob}; ${plural(details[i].count, 'iteration', 'iterations')}`)
+    .join('\n');
+});
+
+tool(
+  'iteration_view_remove',
+  'Remove a live Iteration Viewer by name. The pictures in its folder are not touched.',
+  { name: z.string().describe('The viewer name') },
+  async ({ name }) => {
+    const v = await iterationViewerNamed(name);
+    await api('POST', `/api/iterations/${enc(v.id)}/remove`, {});
+    return `Iteration viewer "${v.name}" is removed.`;
+  }
+);
+
+tool(
+  'iteration_view_show',
+  `Bring a live Iteration Viewer to the front for ${ownerName()}: his open Anvil pages switch to the Views mode and show it. ${ownerName()} has to have an Anvil page open to see it.`,
+  { name: z.string().describe('The viewer name') },
+  async ({ name }) => {
+    const v = await iterationViewerNamed(name);
+    await api('POST', `/api/iterations/${enc(v.id)}/show`, {});
+    return `Showing the "${v.name}" iteration viewer to ${ownerName()}.`;
+  }
+);
+
+/**
+ * Game Studio (server/studio/game.mjs): the game projects' Blockout docs, by address. The main PM sees every game. With ANVIL_GAME
+ * set (a project PM's session), the tools work on that game only: a game argument for another one is refused, game_new is not
+ * offered, and game_tell sends up to the main PM. Each call is one small request.
+ */
+const GAME_STATUS = z.enum(['todo', 'draft', 'done']);
+// The game argument stays in every schema, so a project PM naming another game is refused by gameFor, not dropped by the schema.
+const gameArg = { game: z.string().optional().describe(GAME ? 'Only this game' : `Game id or name (default: the game ${ownerName()} has selected)`) };
+/** The request fields that say which game: ANVIL_GAME when it is set (another game is refused), else the game given. */
+function gameFor(args) {
+  if (!GAME) return { game: args.game };
+  if (args.game && args.game !== GAME) throw new Error(`This PM works on ${GAME} only.`);
+  return { game: GAME };
+}
+
+tool(
+  'game_where',
+  'Find where a Game Studio thing goes: the best Blockout slot (add, or update an existing item), its section, and up to 3 neighbours with addresses. Tiny reply; use before game_set.',
+  { query: z.string().describe('What the thing is, in a few words'), ...gameArg },
+  async (args) => (await api('POST', '/api/studio/game/where', { ...gameFor(args), query: args.query })).text,
+);
+
+tool(
+  'game_get',
+  'Read one Game Studio address: blockout (sections), blockout/<section> (items, no text), blockout/<section>/<item> (text), checks/<stage> (stage checks) or checks/<stage>/<check>.',
+  { address: z.string().describe('blockout, blockout/<section> or blockout/<section>/<item>'), ...gameArg },
+  async (args) => (await api('POST', '/api/studio/game/get', { ...gameFor(args), address: args.address })).text,
+);
+
+tool(
+  'game_set',
+  'Add or update one Game Studio item (blockout/<section>/<item>), or set a stage check (checks/<stage>/<check>: status todo or done, text). One-line reply.',
+  {
+    address: z.string().describe('blockout/<section>/<item>, or checks/<stage>/<check>'),
+    title: z.string().optional().describe('The item title'),
+    text: z.string().optional().describe('The item text'),
+    status: GAME_STATUS.optional().describe('todo, draft or done'),
+    append: z.boolean().optional().describe('Add the text to the end instead of replacing it'),
+    ...gameArg,
+  },
+  async (args) => (await api('POST', '/api/studio/game/set', { ...gameFor(args), address: args.address, title: args.title, text: args.text, status: args.status, append: args.append })).text,
+);
+
+tool(
+  'game_new',
+  'Start a Game Studio project from the Blockout template. It becomes the selected game.',
+  { name: z.string().describe('The game name') },
+  async (args) => (await api('POST', '/api/studio/game/new', { name: args.name })).text,
+);
+
+tool(
+  'game_tell',
+  "Send a short message (500 characters at most) to a game project's PM. Inside a project (ANVIL_GAME), it goes up to the main PM instead.",
+  { text: z.string().describe('The message, short and plain'), ...gameArg },
+  async (args) => (await api('POST', '/api/studio/game/tell', { ...gameFor(args), text: args.text, from: GAME ? 'project' : 'main' })).text,
+);
+
+tool(
+  'game_inbox',
+  'Read the last messages of a game project, as "#3 main>proj 12:04 text" lines. Default 5, at most 10.',
+  { n: z.number().int().min(1).max(10).optional().describe('How many (default 5)'), ...gameArg },
+  async (args) => (await api('POST', '/api/studio/game/inbox', { ...gameFor(args), n: args.n })).text,
+);
+
+/**
+ * The Studio modes (server/studio/): one typed tool per Studio command, studio_<command>, for the main PM only. The list,
+ * descriptions and input schemas come straight from the registry (server/studio/catalog.mjs turns them into zod), so they
+ * never need the server to be up. Each one calls POST /api/studio/action, the same route the owner's Studio page uses; the change
+ * is a named, undoable step by "PM". A registry that fails to load leaves the other tools working.
+ */
+async function registerStudioTools() {
+  if (PROJECT_PM) return;
+  let tools;
+  try {
+    tools = (await import('../server/studio/catalog.mjs')).studioTools(z);
+  } catch (err) {
+    process.stderr.write(`anvil-mcp: the Studio tools did not load: ${err.message}\n`);
+    return;
+  }
+  for (const t of tools) {
+    tool(t.name, t.description, t.inputSchema, async (args) => {
+      // The pixel work of Image mode and 3D mode's look wait on an open Anvil window for up to 90 s (the server's own limit), so
+      // these wait a bit longer.
+      const waits = t.command.startsWith('image_') || t.command === '3d_look';
+      const data = await api('POST', '/api/studio/action', { name: t.command, input: args }, waits ? 100000 : undefined);
+      // image_look and 3d_look: the pictures come back with the text, and the PM is handed them as pictures.
+      return { text: (data && data.result) || 'Done.', images: (data && data.images) || [] };
+    });
+  }
+}
+
+registerStudioTools()
+  .then(() => server.connect(new StdioServerTransport()))
+  .catch((err) => {
+    process.stderr.write(`anvil-mcp: ${err.message}\n`);
+    process.exit(1);
+  });

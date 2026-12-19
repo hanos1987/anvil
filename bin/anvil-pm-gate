@@ -1,0 +1,82 @@
+#!/usr/bin/env node
+'use strict';
+// PreToolUse hook for the Project Manager (see server/pm.js gateSettings). claude runs it before every tool call, with the call
+// as JSON on stdin. It asks the Anvil backend (GET /api/pm/gate) whether the tool may run, with the PM's own token from
+// ANVIL_TOKEN. A call that asks to run in the background (tool_input.run_in_background) is passed as bg=1. Allowed: no output and
+// exit 0. Refused: a deny on stdout and exit 0. Any error, timeout or unclear answer is refused, so this hook fails closed.
+
+const fs = require('fs');
+
+const BASE_URL = (process.env.ANVIL_URL || '').replace(/\/$/, '');
+const TOKEN = process.env.ANVIL_TOKEN || '';
+// The backend gets this long to answer, and the whole hook never waits longer than the second limit.
+const ASK_MS = 4500;
+const TOTAL_MS = 8500; // Leave time for startup and the denial before Claude's 10 s hook deadline.
+
+/** Refuses the tool call with a reason Claude can read. Written with writeSync, so it is out before the exit. */
+function deny(reason) {
+  const out = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
+  fs.writeSync(1, JSON.stringify(out));
+  process.exit(0);
+}
+
+/** Lets the tool call go on: no output, exit 0. */
+function allow() {
+  process.exit(0);
+}
+
+/**
+ * The tool name and whether the call asks to run in the background, from the hook JSON. An unreadable payload gives an empty
+ * tool name, which is refused later.
+ */
+function callOf(raw) {
+  try {
+    const hook = JSON.parse(raw);
+    const tool = hook && typeof hook.tool_name === 'string' ? hook.tool_name : '';
+    const background = !!(hook && hook.tool_input && typeof hook.tool_input === 'object' && hook.tool_input.run_in_background === true);
+    return { tool, background };
+  } catch {
+    return { tool: '', background: false };
+  }
+}
+
+/** Asks the backend about one tool call, then allows or refuses it. */
+async function check(raw) {
+  const { tool, background } = callOf(raw);
+  if (!tool) deny('Anvil could not read which tool was called, so it is refused.');
+  if (!BASE_URL || !TOKEN) deny('Anvil is not reachable from this session, so the tool is refused.');
+
+  const query = `tool=${encodeURIComponent(tool)}${background ? '&bg=1' : ''}`;
+  let body;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(`${BASE_URL}/api/pm/gate?${query}`, {
+        headers: { Authorization: `Bearer ${TOKEN}` },
+        signal: AbortSignal.timeout(ASK_MS),
+        redirect: 'error',
+      });
+      if (!res.ok) deny(`Anvil refused the check (HTTP ${res.status}), so the tool is refused.`);
+      body = await res.text();
+      break;
+    } catch {
+      if (attempt === 1) deny('Anvil could not be reached to check this tool, so it is refused.');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  const data = JSON.parse(body);
+  if (data && data.allow === true) allow();
+  const reason = data && typeof data.reason === 'string' && data.reason ? data.reason : 'this tool is not allowed right now';
+  deny(reason);
+}
+
+// The whole hook is bounded: if the input never ends, or the check hangs, the call is refused.
+setTimeout(() => deny('Anvil did not answer in time, so the tool is refused.'), TOTAL_MS);
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  input += chunk;
+});
+process.stdin.on('error', () => deny('Anvil could not read the tool call, so it is refused.'));
+process.stdin.on('end', () => {
+  check(input).catch(() => deny('Anvil could not check this tool, so it is refused.'));
+});

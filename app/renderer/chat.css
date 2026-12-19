@@ -1,0 +1,406 @@
+/* Anvil chat styles: the Project Manager tab, Slate look. One centred column of messages: the PM's replies are plain text on
+   the left, the owner's are white cards on the right. Below the prompt card sits one control row: the Send / Hold to talk split
+   button, the attach buttons, then the status, the voice toggles, the model and More.
+   Colours come from the variables at the top of app.css. Phone-only rules live in the one media query at the end. */
+:root { --chat-w: 760px; --chat-gutter: 22px; }
+
+/* ---- banner, transcript and entries ---------------------------------------------------------- */
+/* The down banner sits at the top of the PM view and holds the Restart PM button. */
+#pm-down { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+#pm-down .btn { margin-left: auto; }
+.transcript-wrap { position: relative; flex: 1; min-height: 0; }
+.transcript-scroll { position: absolute; inset: 0; overflow-y: auto; padding: 22px 0 10px; scroll-behavior: auto; }
+/* A scrollbar takes its width from the chat's side, so the column would shift when the chat gets long. On a desktop both sides
+   keep the same gutter, so the column stays centred on the window and lines up with the top bar and the prompt box. */
+@media (min-width: 821px) { .transcript-scroll { scrollbar-gutter: stable both-edges; } }
+.transcript { display: flex; flex-direction: column; gap: 18px; max-width: var(--chat-w); margin: 0 auto; padding: 0 var(--chat-gutter); min-height: 100%; justify-content: flex-end; }
+.row { display: flex; flex-direction: column; max-width: 100%; }
+.row.right { align-items: flex-end; }
+.row.left { align-items: flex-start; }
+.row.center { align-items: center; }
+
+/* PM replies: plain text, no box. The owner's messages: a white card with a hairline shadow and a 12 px corner. */
+.bubble { max-width: 100%; word-wrap: break-word; overflow-wrap: anywhere; }
+.bubble.owner { max-width: 78%; padding: 10px 14px; border-radius: var(--radius); background: var(--card); color: var(--text); box-shadow: var(--shadow-card); line-height: 1.5; }
+.bubble.pm { padding: 0; background: none; border: 0; color: var(--text); line-height: 1.55; }
+.bubble.pm.has-pics { width: min(372px, 100%); }
+.bubble.quiet { opacity: .55; }
+/* A guest's turn in the owner's PM chat (pm.js, guestLabel): the words are dimmed, and "guest: <Name>" sits beside the time. */
+.bubble.guest { opacity: .6; }
+.guest-label { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); }
+.tool-chip .guest-label { flex: none; }
+.tool-item.guest { opacity: .6; }
+.bubble-text { white-space: pre-wrap; }
+/* The time line is mono, faint, and the full width of its row. It never wraps: a long "Needs you" label is cut with an
+   ellipsis instead. The " · " joins between its parts are written by the code that draws it. */
+.bubble-meta { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); margin: .35rem .1rem 0; display: flex; align-items: center; gap: 3px; width: calc(100% - 4px); min-width: 0; white-space: nowrap; }
+.row.right .bubble-meta { justify-content: flex-end; }
+/* The owner's device tag after the time ("Desktop app · home LAN"): a little larger than the time, same mono and colour.
+   A long place name is cut with an ellipsis so the line stays on one line. */
+.msg-tag { font-size: .64rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A bubble with a picture or a file: the owner's keeps a small inset around its text; the PM's has none. */
+.bubble.owner.has-pics, .bubble.owner.has-files { padding: 6px; }
+.bubble.owner.has-pics .bubble-text, .bubble.owner.has-files .bubble-text { padding: 6px 8px 4px; }
+.bubble.pm.has-pics, .bubble.pm.has-files { padding: 0; }
+.bubble.pm.has-pics .md, .bubble.pm.has-files .md { padding: 0; }
+
+/* The typing line: three dots, no box. */
+.bubble.pm.typing { padding: 6px 2px; }
+.dots { display: inline-flex; gap: 6px; align-items: center; height: 1em; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); animation: bounce 1.2s infinite ease-in-out; }
+.dots i:nth-child(2) { animation-delay: .15s; } .dots i:nth-child(3) { animation-delay: .3s; }
+/* The caption beside the dots (pm.js, P.typingCaption): one muted line that cuts off with an ellipsis, never wraps. */
+.typing-cap { display: inline-block; margin-left: 8px; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; min-width: 0; }
+@keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .4; } 30% { transform: translateY(-5px); opacity: 1; } }
+
+/* Event cards are quiet panels with a hairline and a 12 px corner. A tap opens an event's body or a tool's details. */
+.event-card { width: min(88%, 800px); padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--dim); font-size: .8rem; }
+.event-card.has-body { cursor: pointer; }
+.event-head { display: flex; align-items: center; gap: 8px; }
+.event-head .ico { color: var(--faint); }
+.event-title { flex: 1; font-weight: 600; color: var(--text); }
+.event-time { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); }
+.event-body { margin-top: 4px; white-space: pre-wrap; max-height: 3.1em; overflow: hidden; color: var(--faint); }
+.event-card.open .event-body { max-height: none; color: var(--dim); }
+/* Tool chips: mono, small, with a hairline border and a 3 px corner. A run of them is a column: the summary button sits above
+   the body, which wraps its chips in a row and is hidden until the summary opens it. */
+.tool-group { flex-direction: column !important; align-items: flex-start; gap: 6px; }
+.tool-body { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; }
+.tool-sum { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; color: var(--faint); font-size: .6rem; font-family: var(--mono); cursor: pointer; }
+.tool-sum span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-sum::after { content: ''; flex: none; width: 4px; height: 4px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); margin-top: -3px; }
+.tool-group.expanded .tool-sum::after { transform: rotate(-135deg); margin-top: 3px; }
+.tool-sum:hover, .tool-group.expanded .tool-sum { color: var(--text); border-color: var(--line-2); }
+.tool-item { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; }
+.tool-chip { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; color: var(--faint); font-size: .6rem; font-family: var(--mono); max-width: 100%; }
+.tool-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-chip:hover, .tool-chip.open { color: var(--text); border-color: var(--line-2); }
+.tool-detail { margin: 4px 0 2px; background: var(--well); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-family: var(--mono); font-size: .72rem; color: var(--dim); max-width: 100%; overflow-x: auto; }
+.system-line { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); padding: 2px 10px; }
+.row.guest > .system-line { opacity: .6; }
+
+/* A day divider (pm.js, dayBreak): a 1 px red line across the column with the day's name centred on it. It is one more flex item
+   of the transcript, so it keeps the same gap as the rows. Today's line is 2 px with a bolder name. The name has a background
+   of the chat's own, so the line breaks behind it: --bg in the PM tab, --panel in a doc's chat (the rule after this block). */
+.day-divider { position: relative; flex: none; height: 1px; background: var(--red); }
+.day-label { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 0 .7em; background: var(--bg); color: var(--red); font-family: var(--mono); font-size: .6rem; font-weight: 500; letter-spacing: .08em; text-transform: uppercase; line-height: 1; white-space: nowrap; }
+.day-divider.today { height: 2px; }
+.day-divider.today .day-label { font-weight: 700; font-size: .66rem; }
+.doc-chat .day-label { background: var(--panel); }
+
+/* The empty state: the anvil line-art, a small spaced kicker, the serif title, then the hint in dim text. */
+.empty-state { margin: auto; text-align: center; max-width: 560px; color: var(--dim); padding: 2rem .5rem; display: flex; flex-direction: column; align-items: center; }
+.empty-state h2, .empty-title { font-family: var(--serif); font-weight: 400; font-size: 1.67rem; line-height: 1.15; color: var(--text); margin: .4rem 0 .5rem; letter-spacing: -.005em; }
+.empty-state p { margin: 0; font-size: .85rem; line-height: 1.55; }
+.empty-kicker { font-size: .64rem; text-transform: uppercase; letter-spacing: .22em; color: var(--faint); font-weight: 700; margin-top: .4rem; }
+.empty-logo { width: 14.4rem; height: 14.4rem; max-width: 70vw; max-height: 70vw; object-fit: contain; opacity: .95; }
+html[data-theme="dark"] .empty-logo { filter: invert(.9); }
+/* The Latest button: a round button over the bottom right of the chat, shown while the chat is scrolled up (pm.js). It sits in
+   the chat column's right edge, and its amber badge counts the new messages since the chat was left. */
+.jump-latest { position: absolute; right: max(16px, calc(50% - var(--chat-w) / 2 + 8px)); bottom: 14px; z-index: 3; width: 40px; height: 40px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line-2); border-radius: 50%; background: var(--panel-2); color: var(--text); box-shadow: var(--pop); }
+.jump-latest:hover { background: var(--card-hi); }
+/* "Show earlier messages": at the top of the chat, the rows above it come in when it is pressed. */
+.earlier-btn { display: block; margin: 6px auto 10px; padding: 4px 12px; border: 1px solid var(--line-2); border-radius: 999px; background: var(--panel-2); color: var(--text-2, var(--text)); font: inherit; font-size: 13px; cursor: pointer; }
+.earlier-btn:hover:not(:disabled) { background: var(--card-hi); }
+.earlier-btn:disabled { opacity: 0.6; cursor: default; }
+.earlier-btn.hidden { display: none; }
+.jump-latest .ico { width: 20px; height: 20px; }
+/* The count: a small amber pill on the button's top right, with dark text on both themes. */
+.jump-count { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--amber); color: #1a1d22; font-size: .62rem; font-weight: 700; line-height: 20px; text-align: center; box-shadow: 0 0 0 2px var(--panel-2); }
+
+/* ---- unread replies: the marker sits in the time line of a PM reply the owner has not seen (pm.js): a dot, "Unread" (or
+   "Needs you: ..." in amber) and a tick that marks it read. The attention row also gets an amber rule down its left side. ---- */
+.unread-mark { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; color: var(--amber); font-weight: 600; }
+.unread-sep { color: var(--faint); font-weight: 400; }
+.unread-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex: none; }
+.unread-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unread-tick { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; margin-left: 2px; padding: 0; border: 0; border-radius: 50%; background: var(--hover); color: var(--dim); }
+.unread-tick:hover { background: var(--card-hi); color: var(--text); }
+.unread-tick .ico { width: 12px; height: 12px; }
+.row.attention { position: relative; }
+.row.attention::before { content: ''; position: absolute; left: -12px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; background: var(--amber); }
+.row.attention .unread-mark { color: var(--amber); }
+.row.attention .unread-tick { color: var(--amber); background: var(--amber-soft); }
+/* A row the chat has just moved to (unread.js jumps here) gets a soft ring for a moment. */
+.row.flash .bubble { animation: flash-ring 1.2s ease-out; }
+@keyframes flash-ring { from { box-shadow: 0 0 0 8px rgba(20, 24, 30, .12); } to { box-shadow: 0 0 0 8px rgba(20, 24, 30, 0); } }
+.row.attention.flash .bubble { animation-name: flash-ring-amber; }
+@keyframes flash-ring-amber { from { box-shadow: 0 0 0 8px rgba(232, 147, 15, .3); } to { box-shadow: 0 0 0 8px rgba(232, 147, 15, 0); } }
+
+/* ---- pins: the pin in a message's time line (pm.js). Faint, so the chat is not noisier; the row's hover brings it up on a
+   desktop, and a pinned message keeps a filled pin in the accent colour. The negative margins keep the time line as tall as
+   it was before the pin was added. ---- */
+.pin-btn { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; margin: -4px 0 -4px 4px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--faint); opacity: .3; transition: opacity .12s, color .12s, background .12s; }
+.pin-btn .ico { width: 13px; height: 13px; }
+.row:hover .pin-btn, .row:focus-within .pin-btn { opacity: 1; }
+.pin-btn:hover { background: var(--hover); color: var(--text); }
+.pin-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; opacity: 1; }
+.pin-btn.on, .pin-btn.on:hover { opacity: 1; color: var(--accent); }
+
+/* ---- pictures and files in bubbles ----------------------------------------------------------- */
+.bubble-pics { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.row.left .bubble-pics { justify-content: flex-start; }
+.bubble-pic { position: relative; width: 132px; height: 132px; border-radius: var(--radius); overflow: hidden; border: 0; background: var(--well); padding: 0; display: grid; place-items: center; color: var(--faint); font-size: .8rem; text-align: center; }
+.bubble-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bubble-pic.failed { font-size: .72rem; padding: 6px; }
+.bubble-pic.gone { padding: 8px; background: var(--hover); }
+.bubble-pics.one:not(.big) .bubble-pic { width: 240px; height: 240px; }
+.bubble-pics.big .bubble-pic { width: 100%; height: auto; min-height: 120px; display: block; }
+.bubble-pics.big .bubble-pic img { height: auto; object-fit: contain; }
+.bubble-pics.big .bubble-pic.ready { min-height: 0; }
+.bubble-pics.big .bubble-pic.gone { display: grid; min-height: 120px; }
+/* File chips: icon, name and size, and a download icon. A tap saves the file. */
+.bubble-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.row.right .bubble-files { align-items: flex-end; }
+.file-chip { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 9px 12px; border-radius: var(--radius); border: 0; background: var(--card); box-shadow: var(--shadow-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.file-chip:hover { background: var(--card-hi); }
+.file-chip.busy { opacity: .6; cursor: wait; }
+.file-chip .ico { flex: none; width: 22px; height: 22px; }
+.file-chip .ico:last-child { width: 18px; height: 18px; opacity: .75; }
+.bubble.owner .file-chip { background: var(--card-hi); box-shadow: none; }
+.bubble.owner .file-chip:hover { background: var(--line-2); }
+.file-chip-text { display: flex; flex-direction: column; min-width: 0; }
+.file-chip-name { font-weight: 600; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-chip-size { font-family: var(--mono); font-size: .6rem; opacity: .75; }
+
+/* ---- audio and video players (media.js): audio is one row under its name, video a 16:9 box with a bar on it. The
+   buttons keep a 40 px hit area, and the widths shrink on a phone instead of overflowing. ---- */
+.media-player { display: flex; flex-direction: column; gap: 6px; max-width: 100%; color: var(--text); font-size: .9rem; }
+.media-audio { width: 400px; padding: 9px 10px 9px 12px; border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-card); }
+.media-video { width: 320px; }
+.media-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 0 2px; }
+.media-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.media-size { flex: none; font-family: var(--mono); font-size: .6rem; opacity: .75; }
+.media-player audio { display: none; }
+.media-btn { flex: none; display: inline-grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; cursor: pointer; }
+.media-btn:hover { background: var(--hover); }
+.media-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.media-btn .ico { width: 18px; height: 18px; }
+.media-btn.busy { opacity: .6; cursor: wait; }
+.media-play { background: var(--text); color: var(--accent-ink); }
+.media-play:hover { background: var(--text); opacity: .88; }
+.media-play .ico { width: 16px; height: 16px; }
+.media-time { flex: none; font-family: var(--mono); font-size: .6rem; font-variant-numeric: tabular-nums; white-space: nowrap; opacity: .8; }
+.media-seek, .media-vol { min-width: 0; height: 40px; margin: 0; accent-color: var(--text); cursor: pointer; }
+.media-seek { flex: 1 1 0; }
+.media-vol { flex: 0 1 56px; }
+.media-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.media-row:focus-visible, .media-box:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* A phone has no room for the volume range: the mute button stays. */
+@media (max-width: 480px) { .media-audio .media-vol { display: none; } }
+.media-box { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden; background: #000; color: #fff; }
+.media-box video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.media-big { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; transform: translate(-50%, -50%); background: rgba(7, 10, 18, .62); color: #fff; }
+.media-big .ico { width: 24px; height: 24px; }
+.media-player.playing .media-big { display: none; }
+.media-bar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; padding: 18px 6px 2px; background: linear-gradient(rgba(0, 0, 0, 0), rgba(0, 0, 0, .8)); }
+.media-bar .media-seek { flex: 0 0 100%; }
+.media-bar .media-time { margin-right: auto; }
+.media-bar .media-btn { width: 40px; height: 40px; }
+.media-fail { display: flex; flex-direction: column; gap: 6px; width: 400px; padding: 9px 10px 9px 12px; border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow-card); }
+.media-fail-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.media-fail-text { flex: 1; min-width: 0; font-size: .82rem; color: var(--dim); }
+.bubble.owner .media-audio, .bubble.owner .media-fail { background: var(--card-hi); box-shadow: none; color: var(--text); }
+.bubble.owner .media-fail-text { color: var(--dim); }
+.bubble.owner .media-btn:hover { background: var(--line-2); }
+.bubble.owner .media-play { background: var(--text); color: var(--accent-ink); }
+
+/* ---- composer: listen bar, tray, prompt card, control row, hint -------------------------------- */
+.composer { position: relative; flex: none; background: transparent; padding: 8px 22px 14px; }
+.composer > * { max-width: var(--chat-w); margin-left: auto; margin-right: auto; }
+/* Files dragged over the composer show this overlay; dropping them attaches them. */
+.composer.drop-hot::after { content: 'Drop files to attach'; position: absolute; inset: 8px; z-index: 2; display: flex; align-items: center; justify-content: center; border-radius: 16px; background: var(--amber-soft); color: var(--text); font-weight: 600; pointer-events: none; }
+
+.listen-bar { display: flex; align-items: center; gap: 12px; background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 9px 14px; margin-bottom: 10px; font-weight: 600; font-size: .92rem; color: var(--dim); }
+.listen-bar.hot { background: var(--red-soft); color: var(--red); }
+.rec-dot { width: 11px; height: 11px; border-radius: 50%; background: var(--grey); flex: none; }
+.listen-bar.hot .rec-dot { background: var(--red); animation: pulse 1s ease-in-out infinite; }
+.listen-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meter { width: 220px; height: 10px; border-radius: 6px; background: var(--line-2); overflow: hidden; flex: none; }
+.meter-fill { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(.02); background: linear-gradient(90deg, #3f9a5a, #e8930f 70%, #d64a1f); transition: transform .06s linear; }
+
+/* The tray: picture and file tiles on a white card, with a hairline shadow. A failed tile gets a red tint. */
+.att-tray { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.att { position: relative; width: 72px; height: 72px; border-radius: 12px; overflow: hidden; background: var(--card); box-shadow: var(--shadow-card); display: grid; place-items: center; }
+.att-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.att-busy .att-img, .att-err .att-img { opacity: .5; }
+.att-sending { opacity: .5; }
+.att-err { background: var(--red-soft); }
+.att-x { position: absolute; top: 3px; right: 3px; width: 24px; height: 24px; border-radius: 50%; border: 0; padding: 0; display: grid; place-items: center; background: rgba(20, 24, 30, .75); color: #fff; }
+.att-x:disabled { display: none; }
+.att-x .ico { width: 14px; height: 14px; }
+.att-retry { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-size: .72rem; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 0; background: var(--red); color: #fff; }
+/* File tiles are wider than a picture, with the name and size beside the file icon. A bar along the bottom shows the upload. */
+.att.att-file { width: 184px; height: auto; min-height: 64px; max-width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 34px 10px 12px; }
+.att-file .ico { flex: none; width: 22px; height: 22px; color: var(--dim); }
+.att-file-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.att-file-name { font-weight: 600; font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-file-meta { font-family: var(--mono); font-size: .6rem; color: var(--faint); }
+.att-file .att-x { top: 50%; right: 5px; margin-top: -12px; }
+.att-file .att-retry { position: static; transform: none; flex: none; }
+.att-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--line-2); }
+.att-bar i { display: block; height: 100%; background: var(--text); transition: width .15s linear; }
+.spin { display: inline-block; width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid rgba(255, 255, 255, .35); border-top-color: #fff; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* The prompt card: a white card with a hairline border and a soft shadow; it brightens its edge on focus. */
+.input-box { display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-composer); transition: border-color .12s; }
+.input-box:focus-within { border-color: var(--text); }
+#pm-input { display: block; width: 100%; min-height: 48px; max-height: 30vh; padding: 12px 14px; border: 0; border-radius: var(--radius); background: transparent; resize: none; line-height: 1.5; font-size: 1rem; }
+#pm-input:focus, #pm-input:focus-visible { outline: none; }
+#pm-input::placeholder { color: var(--faint); opacity: 1; }
+
+/* The control row: the split button and the attach buttons on the left; status, voice toggles, model and More on the right. */
+.control-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 10px; margin-top: 10px; flex-wrap: wrap; }
+.control-left { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; }
+.control-right { display: flex; align-items: center; gap: 2px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.attach-group { display: flex; align-items: center; gap: 6px; flex: none; }
+.attach-btn { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; padding: 0; background: transparent; border: 0; color: var(--dim); }
+.attach-btn:hover { background: var(--card); color: var(--text); }
+.attach-btn .ico { width: 20px; height: 20px; }
+
+/* The split button: 40 px tall, 12 px corners, primary near-black on the left (Send), secondary white on the right (Hold to
+   talk). The two halves touch, with a hairline between them. */
+.split-btn { display: flex; flex: none; width: 236px; height: 40px; border-radius: var(--radius); background: transparent; box-shadow: var(--shadow-card); }
+.split-send, .split-talk { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; height: 100%; margin: 0; padding: 0 14px; border: 1px solid transparent; font-size: .8rem; font-weight: 600; white-space: nowrap; touch-action: manipulation; }
+.split-send { width: 84px; flex: none; padding: 0 10px; background: var(--accent-2); color: var(--accent-ink); border-radius: var(--radius) 0 0 var(--radius); }
+.split-talk { flex: 1 1 auto; min-width: 0; background: var(--card); color: var(--text); border-color: var(--line-2); border-left: 0; border-radius: 0 var(--radius) var(--radius) 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .2s; }
+.split-send .ico, .split-talk .ico { width: 16px; height: 16px; flex: none; }
+.split-send:hover:not(:disabled) { opacity: .88; }
+.split-talk:hover { background: var(--card-hi); }
+.split-send:disabled { opacity: .5; cursor: default; }
+.split-send .spin { width: 16px; height: 16px; border-width: 2px; }
+/* While listening the right half turns red with a slow pulse. Starting or transcribing is grey. */
+.split-talk.listening { background: var(--red); color: #fff; border-color: var(--red); animation: talk-pulse 1.2s ease-in-out infinite; }
+@keyframes talk-pulse { 0%, 100% { background-color: var(--red); } 50% { background-color: var(--red); opacity: .8; } }
+.split-talk.busy { background: var(--well); color: var(--dim); }
+.split-talk.unavailable { background: var(--card); color: var(--faint); }
+.mic-label { font-size: .9rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.split-talk .mic-label { font-size: .8rem; }
+
+/* Round ghost icon buttons for the voice toggles and More. On: the icon is near-black on a soft fill. */
+.icon-toggle { position: relative; width: 32px; height: 32px; border-radius: 50%; display: inline-grid; place-items: center; padding: 0; border: 0; background: transparent; color: var(--dim); flex: none; }
+.icon-toggle:hover:not(:disabled) { background: var(--card); color: var(--text); }
+.icon-toggle .ico { width: 18px; height: 18px; }
+.icon-toggle.on { color: var(--text); background: var(--card-hi); box-shadow: inset 0 0 0 1px var(--line-2); }
+.icon-toggle.active { color: var(--amber); background: var(--amber-soft); }
+.icon-toggle:disabled { opacity: .4; cursor: default; }
+.more-btn { font-size: 20px; line-height: 1; }
+.ctl-div { width: 1px; height: 18px; margin: 0 6px; background: var(--line-2); flex: none; }
+/* Visually hidden, but still in the text a screen reader or a test reads. */
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Status: a coloured dot and a short word, in mono capitals. */
+.pm-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; margin-right: 4px; border-radius: 999px; font-family: var(--mono); font-weight: 500; font-size: .6rem; letter-spacing: .06em; font-variant-caps: all-small-caps; color: var(--dim); white-space: nowrap; }
+.pm-pill .dot { width: 6px; height: 6px; }
+.pm-pill.p-idle .dot { background: var(--green); }
+.pm-pill.p-thinking { color: var(--amber); }
+.pm-pill.p-thinking .dot { background: var(--amber); animation: pulse 1s ease-in-out infinite; }
+.pm-pill.p-starting .dot { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.pm-pill.p-down { color: var(--red); }
+.pm-pill.p-down .dot { background: var(--red); }
+.pm-pill.p-asleep { color: var(--faint); }
+.pm-pill.p-asleep .dot { background: var(--faint); }
+.pm-pill.p-waking .dot { background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.queue { color: var(--faint); font-weight: 600; font-size: .78rem; }
+.queue::before { content: "\00b7\00a0"; }
+
+/* Stop: a small ghost button that shows only while the PM is busy. */
+.ghost-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; margin-right: 2px; border: 0; border-radius: 999px; background: transparent; color: var(--dim); font-weight: 600; font-size: .8rem; white-space: nowrap; }
+.ghost-btn:hover:not(:disabled) { background: var(--card); color: var(--text); }
+.ghost-btn:disabled { opacity: .4; cursor: default; }
+.ghost-btn .ico { width: 14px; height: 14px; }
+
+/* The model choice: a bordered chip with a small arrow. */
+.model-select { appearance: none; max-width: 150px; font-size: .72rem; font-weight: 600; color: var(--dim); background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237c828c' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 6px center / 9px 6px; border: 1px solid var(--line-2); border-radius: var(--radius); height: 30px; padding: 4px 18px 4px 10px; cursor: pointer; }
+.model-select:hover:not(:disabled) { color: var(--text); background-color: var(--card); }
+.model-select:disabled { opacity: .6; cursor: default; }
+.model-select option { background: var(--panel-2); color: var(--text); }
+.model-note { font-size: .78rem; color: var(--amber); font-weight: 600; white-space: nowrap; animation: pulse 1.2s ease-in-out infinite; }
+
+/* More: a small menu above its button. It closes on a pick, a click outside, or Escape. */
+.more-wrap { position: relative; flex: none; }
+.pm-menu { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 5; min-width: 200px; padding: 6px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--line-2); box-shadow: var(--pop); }
+.pm-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; color: var(--text); font-weight: 600; text-align: left; white-space: nowrap; }
+.pm-menu-item:hover { background: var(--hover); }
+.pm-menu-item .ico { width: 16px; height: 16px; color: var(--dim); }
+
+/* The hint under the control row: mono, faint. */
+.composer-hint { margin-top: 8px; text-align: center; font-family: var(--mono); font-size: .583rem; letter-spacing: .04em; color: var(--faint); }
+
+/* ---- a narrow chat slot: the chat beside a doc (docchat.js) at 300 to 520 px. The split button takes the row's width, as on a
+   phone, so the attach buttons stay inside the panel. The PM tab itself is not in a slot, so these rules do not reach it. */
+@container (max-width: 520px) {
+  .control-left { flex: 1 1 auto; width: 100%; }
+  .split-btn { flex: 1 1 0; width: auto; }
+  .split-send { width: 38%; padding: 0 8px; font-size: .9rem; }
+}
+
+/* ---- secret boxes: cards above the prompt box. The paste box's text is transparent and masked, so it never shows. ---- */
+.secret-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.secret-card { display: flex; flex-direction: column; gap: 8px; background: var(--card); border: 1px solid var(--amber); border-radius: var(--radius); box-shadow: var(--shadow-card); padding: 12px 14px; }
+.secret-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.secret-title { font-family: var(--mono); font-size: .6rem; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
+.secret-label { font-weight: 600; font-size: .92rem; min-width: 0; overflow-wrap: anywhere; }
+.secret-path { font-size: .78rem; color: var(--dim); overflow-wrap: anywhere; }
+.secret-path code { font-family: var(--mono); font-size: .74rem; }
+/* The paste box: the text is transparent and masked; only the caret shows where the secret goes. */
+.secret-text { display: block; width: 100%; min-height: 96px; max-height: 40vh; resize: vertical; box-sizing: border-box; padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: 10px; background: var(--panel); color: transparent; caret-color: var(--text); -webkit-text-security: disc; font-family: var(--mono); font-size: .9rem; line-height: 1.5; }
+.secret-text:focus, .secret-text:focus-visible { outline: none; border-color: var(--text); }
+.secret-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.secret-count { font-family: var(--mono); font-size: .68rem; color: var(--faint); }
+.secret-buttons { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+
+/* ---- key cards (secret_copy): the secret box's card with a Copy button in place of the paste box. The PM's bubble is the card. ---- */
+.bubble.pm.has-copy { width: min(372px, 100%); }
+.copy-card { max-width: 100%; box-sizing: border-box; }
+.copy-fp { font-family: var(--mono); font-size: .74rem; color: var(--dim); overflow-wrap: anywhere; }
+.copy-status { font-size: .84rem; color: var(--dim); min-width: 0; }
+.copy-done { display: inline-flex; align-items: center; gap: 6px; color: var(--green); font-weight: 600; }
+.copy-card[data-state="expired"] .copy-status, .copy-card[data-state="changed"] .copy-status { color: var(--text); font-weight: 600; }
+.copy-card .btn[disabled] { opacity: .6; cursor: default; }
+.copy-card .btn[hidden] { display: none; } /* .btn sets its own display, which would show a hidden button */
+
+/* ---- phone (820 px wide or less): full width, 12 to 16 px gutters, 40 px tap targets ---------- */
+@media (max-width: 820px) {
+  :root { --chat-gutter: 16px; }
+  .transcript-scroll { padding-top: 14px; }
+  .transcript { gap: 14px; }
+  .bubble.owner { max-width: 84%; }
+  .pin-btn { width: 30px; height: 30px; margin: -9px 0 -9px 2px; opacity: .5; }
+  .pin-btn.on { opacity: 1; }
+  .bubble.pm.has-pics { width: 100%; }
+  .event-card { width: 100%; }
+  .composer { padding: 6px 12px 10px; }
+  .composer-hint { display: none; }
+  /* The split button takes the left part of the row; the attach buttons sit beside it. */
+  .control-left { flex: 1 1 auto; width: 100%; }
+  .split-btn { flex: 1 1 0; width: auto; height: 44px; }
+  .split-send { width: 38%; padding: 0 8px; font-size: .9rem; }
+  .attach-btn { width: 40px; height: 40px; }
+  /* The right-hand group fits one line at 390 px: tighter gaps, a narrower divider and model chip, 40 px toggles. */
+  /* With driving mode there are ten items in this group, so the gaps and padding are trimmed to make room. */
+  .control-right { gap: 0; }
+  .ctl-div { margin: 0 1px; }
+  .pm-pill { margin-right: 0; padding: 0 6px; }
+  .model-select { max-width: 100px; padding: 4px 16px 4px 6px; }
+  #pm-effort { display: none; } /* the control row has no room for it on a phone; change it from the desktop or ask the PM */
+  .icon-toggle { width: 40px; height: 40px; }
+  .ghost-btn { height: 40px; }
+  .pm-pill { height: 40px; }
+  .model-select, .model-note { font-size: 16px; }
+  /* Inputs stay at 16 px or more, so iOS does not zoom in when one is tapped. */
+  #pm-input { font-size: max(16px, 1rem); min-height: 52px; padding: 12px; }
+  /* The placeholder is a size smaller, so the whole sentence fits on one line in the phone's text box. */
+  #pm-input::placeholder { font-size: .8rem; }
+  .att { width: 64px; height: 64px; }
+  .att.att-file { width: 168px; }
+  /* A secret box on a phone: the paste box is 16 px (no zoom on tap), and its buttons are 40 px tap targets. */
+  .secret-text { font-size: 16px; min-height: 120px; }
+  .secret-card .btn { min-height: 40px; }
+  /* The Latest button keeps a 44 px tap target on a phone. */
+  .jump-latest { width: 44px; height: 44px; right: 14px; bottom: 12px; }
+  .file-chip-name { max-width: 180px; }
+  .bubble-pic { width: 110px; height: 110px; }
+  .bubble-pics.one:not(.big) .bubble-pic { width: 200px; height: 200px; }
+}

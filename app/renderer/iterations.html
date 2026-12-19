@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Anvil: Iterations</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: http://127.0.0.1:* http://localhost:*; font-src 'self'; connect-src ws://127.0.0.1:* ws://localhost:*">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="iterations.css">
+</head>
+<body class="iter-page">
+  <!-- The live Iteration Viewer on its own (its own window or tab, one viewer from ?view=). No PM chat, no /ws. -->
+  <div id="iterations-standalone" class="iter-page-root"></div>
+  <script src="web-bridge.js"></script>
+  <script src="util.js"></script>
+  <script src="api.js"></script>
+  <script src="iterations.js"></script>
+</body>
+</html>

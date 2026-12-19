@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anvil guest view</title>
+<link rel="stylesheet" href="/g/guest.css">
+</head>
+<body>
+<noscript><p class="g-noscript">This page needs JavaScript to show the doc.</p></noscript>
+<div id="g-app" class="g-app">
+  <header class="g-top">
+    <span class="g-brand">Anvil</span>
+    <span id="g-who" class="g-who"></span>
+    <span id="g-live" class="g-live g-live-off" role="status"><span class="g-dot" aria-hidden="true"></span><span id="g-live-text">connecting</span></span>
+    <button id="g-menu" class="g-btn g-menu" type="button" aria-controls="g-side" aria-expanded="false">Pages and notes</button>
+    <button id="g-chat-menu" class="g-btn g-menu" type="button" aria-controls="g-chat" aria-expanded="false">Chat</button>
+  </header>
+  <p class="g-notice">Guest view: read-only. Notes are reviewed by <span data-owner-name>the owner</span> before they appear.</p>
+  <div class="g-body">
+    <aside id="g-side" class="g-side" aria-label="Pages and your notes">
+      <button id="g-side-close" class="g-btn g-side-close" type="button">Close</button>
+      <section class="g-section">
+        <h2 class="g-heading">Pages</h2>
+        <nav id="g-tree" aria-label="Pages"></nav>
+      </section>
+      <section class="g-section">
+        <h2 class="g-heading">Your notes</h2>
+        <button id="g-note-page" class="g-btn" type="button">Add a note on this page</button>
+        <p id="g-notes-empty" class="g-empty">No notes on this page yet. Click a block to add one.</p>
+        <ul id="g-my-notes" class="g-notes"></ul>
+      </section>
+      <p id="g-expires" class="g-empty"></p>
+    </aside>
+    <main id="g-main" class="g-main">
+      <p id="g-status" class="g-status" role="status" hidden></p>
+      <p id="g-flash" class="g-flash" role="status" hidden></p>
+      <article id="g-page" class="g-sheet" hidden>
+        <h1 id="g-title" class="g-title"></h1>
+        <div id="g-blocks" class="g-blocks"></div>
+      </article>
+    </main>
+    <aside id="g-chat" class="g-chat" aria-label="Chat about this page">
+      <div class="g-chat-head">
+        <span class="g-chat-title">Chat</span>
+        <button id="g-chat-clear" class="g-btn" type="button">Clear chat</button>
+        <button id="g-chat-close" class="g-btn g-chat-close" type="button">Close</button>
+      </div>
+      <p class="g-chat-note">Replies come from <span data-owner-name>the owner</span>'s assistant. It can only answer about this doc and suggest notes for <span data-owner-name>the owner</span> to review.</p>
+      <ul id="g-chat-log" class="g-chat-log"></ul>
+      <p id="g-chat-empty" class="g-empty">Ask a question about this page.</p>
+      <p id="g-chat-busy" class="g-chat-busy" role="status" hidden>Helper is thinking…</p>
+      <p id="g-chat-off" class="g-chat-off" hidden></p>
+      <div class="g-chat-compose">
+        <textarea id="g-chat-text" class="g-chat-text" rows="3" aria-label="Your message" placeholder="Ask about this page"></textarea>
+        <div class="g-chat-foot">
+          <span id="g-chat-count" class="g-count">0 / 1000</span>
+          <button id="g-chat-dictate" class="g-btn" type="button" aria-pressed="false">Dictate</button>
+          <span id="g-chat-tip" class="g-tip" hidden>Dictation works in Chrome and Edge.</span>
+          <button id="g-chat-send" class="g-btn g-btn-primary" type="button" disabled>Send</button>
+        </div>
+        <p id="g-chat-err" class="g-chat-err" role="alert" hidden></p>
+      </div>
+    </aside>
+  </div>
+</div>
+<script src="/g/guest.js" defer></script>
+</body>
+</html>

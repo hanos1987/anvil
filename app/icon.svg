@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Anvil</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#121620"/>
+      <stop offset="1" stop-color="#0d1016"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <defs>
+    <mask id="knock" maskUnits="userSpaceOnUse" x="0" y="0" width="512.00" height="512.00">
+      <rect width="512.00" height="512.00" fill="#fff"/>
+      <path fill="#000" stroke="#000" stroke-width="5.10" stroke-linejoin="round" d="M179.00 284.74L377.13 284.74L377.13 294.15L337.90 310.24L300.63 320.05L295.72 337.70L320.24 351.43L326.13 355.36L186.85 355.36L220.20 337.70L217.26 320.05L190.77 310.24L131.92 294.94Z"/>
+    </mask>
+  </defs>
+    <path fill="#e8ecf4" mask="url(#knock)" d="M102.50 402.44L178.61 402.44L256.00 212.94L333.39 402.44L409.50 402.44L289.84 109.56L222.16 109.56Z"/>
+    <path fill="#f5a524" d="M179.00 284.74L377.13 284.74L377.13 294.15L337.90 310.24L300.63 320.05L295.72 337.70L320.24 351.43L326.13 355.36L186.85 355.36L220.20 337.70L217.26 320.05L190.77 310.24L131.92 294.94Z"/>
+</svg>

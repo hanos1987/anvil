@@ -1,0 +1,32 @@
+[Unit]
+Description=Anvil web gateway (browser access to the Anvil backend over a web proxy and the tailnet)
+# Needs the network for the proxy listener, tailscaled for `tailscale whois` and the tailnet socket, and the backend it relays to.
+After=network-online.target tailscaled.service anvil.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs as @WEB_USER@, not root. The gateway only reads the repo and the client token (group @WEB_GROUP@), so it has no reason to be root.
+# A bug in the web path then cannot reach the root-only server token or the data folder.
+User=@WEB_USER@
+Group=@WEB_GROUP@
+# systemd creates /run/anvil-web (owned by @WEB_USER@, mode 0700) for the tailnet socket, and removes it on stop.
+RuntimeDirectory=anvil-web
+RuntimeDirectoryMode=0700
+# Config with the web token, proxy secret, owner login and listener addresses. Written by scripts/install-web.sh (mode 0640, group @WEB_GROUP@).
+Environment=ANVIL_WEB_CONFIG=/etc/anvil/web.json
+WorkingDirectory=@REPO@
+ExecStart=@NODE@ @REPO@/server/web.js
+# Restart only after a failure. With the outside switch off, server/web.js logs why and exits 0: that is a clean stop, not a crash,
+# so the unit stays stopped instead of restart-looping. Turn outside on, then: systemctl start anvil-web.
+Restart=on-failure
+RestartSec=3
+# Nothing it runs needs more privilege than it starts with.
+NoNewPrivileges=yes
+# The filesystem is read-only except the runtime folder above. Only the repo and /etc/anvil are read.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
