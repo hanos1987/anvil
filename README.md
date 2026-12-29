@@ -32,9 +32,9 @@ Agents use up your plan's limits or API credit. Several working at once use it f
 |---|---|
 | Ubuntu 24.04 | Tested: a clean install, up to the sign-in screen |
 | Other Linux (Debian, Fedora, Arch) | Not tested |
-| Windows | Experimental, being tested. See [Windows](#windows) |
+| Windows | [Test version](#windows). See what still needs a real PC. |
 | Windows with WSL2 | Not tested |
-| Mac | Not tested. There is no installer |
+| Mac | Basic checks passed on an Apple silicon runner with macOS 15. No installer or real sign-in tested. |
 
 A graphics card is not needed.
 
@@ -54,9 +54,9 @@ sudo ./scripts/install.sh
 
 The server runs as you, the user who typed `sudo`, not as root. Then open **Anvil** from the application menu.
 
-## Windows test version
+## Windows
 
-Anvil runs on Windows without WSL. The test zip below includes Node and npm and can fetch Git. It still needs
+**This is an experimental test version.** Anvil runs on Windows without WSL. The test zip below includes Node and npm and can fetch Git. It still needs
 internet access for the first install. The zip and scripts are unsigned.
 
 **What has been checked.** Automated checks on Windows Server 2022 and 2025 and Windows 11 on Arm cover installation

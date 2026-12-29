@@ -186,7 +186,8 @@ test('codex: read-only sandbox, tools cut down, effort high, MCP wrapper by path
     const cwd = fs.realpathSync(run.cwd);
     assert.equal(cwd, fs.realpathSync(path.join(h.home, 'codex-pm')));
     assert.notEqual(cwd, fs.realpathSync(path.join(h.home, 'pm')));
-    assert.equal(fs.statSync(cwd).mode & 0o777, 0o700);
+    // On Windows the directory inherits the private data folder's ACL, checked by the installer job.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(cwd).mode & 0o777, 0o700);
     assert.deepEqual(fs.readdirSync(cwd), [], 'nothing in it');
     assert.equal(h.pm.status().effort, 'high');
   } finally {

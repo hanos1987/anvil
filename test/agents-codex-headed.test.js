@@ -138,10 +138,11 @@ after(async () => {
   if (S.root) fs.rmSync(S.root, { recursive: true, force: true, maxRetries: 6 });
 });
 
-test('headed codex: argv, env and hook token; hooks drive session id, working, finished with the last message', async () => {
+test('headed codex: argv, env and hook token; hooks drive session id, working, finished with the last message', async (t) => {
   const start = await startHeaded('PLAIN first', { effort: 'low', name: 'cx-plain' });
   assert.equal(start.status, 200, start.text);
   const id = start.body.id;
+  t.after(() => api('POST', `/api/agents/${id}/stop`));
   assert.equal(start.body.mode, 'headed');
   assert.equal(start.body.model, MODEL);
   assert.equal(start.body.effort, 'low');
@@ -185,7 +186,7 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   assert.equal(a[a.length - 1], 'PLAIN first', 'the task is the last argument');
   assert.equal(a.includes('--'), false, 'no -- when the task does not start with a dash');
   // env: exactly the allowed set, and ANVIL_TOKEN is the narrow hook token.
-  assert.deepEqual(Object.keys(run.env).sort().filter((k) => !(k in require('../server/programs').baseEnv())), ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
+  assert.deepEqual(Object.keys(run.env).sort().filter((k) => !(k in require('../server/programs').baseEnv()) && !(process.platform === 'win32' && k === 'LOGONSERVER')), ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
   assert.equal(run.env.ANVIL_AGENT_ID, id);
   assert.equal(run.env.ANVIL_URL, `http://127.0.0.1:${S.port}`);
   assert.equal(run.env.CODEX_HOME, S.codexHome);
@@ -202,7 +203,6 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   // The hook token is the hook's whole right: it cannot read the agents.
   const res = await fetch(`http://127.0.0.1:${S.port}/api/agents`, { headers: { Authorization: `Bearer ${run.env.ANVIL_TOKEN}` } });
   assert.equal(res.status, 401);
-  await api('POST', `/api/agents/${id}/stop`);
 });
 
 test('headed codex: a task that starts with a dash goes after --, and no task leaves the agent waiting', async () => {

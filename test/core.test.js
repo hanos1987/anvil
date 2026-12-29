@@ -847,6 +847,9 @@ test('/ws: snapshot on connect, ping, then agent.update events', async () => {
   assert.ok(update);
   conn.ws.close();
   await conn.closed;
+  // Closing a view leaves the agent alive. Release its project directory before removing the fixture.
+  assert.equal((await api('POST', `/api/agents/${id}/stop`)).status, 200);
+  await waitFor('detached terminal agent stopped', async () => !(await sessionExists(`anvil-${id}`)));
 });
 
 test('ws: pm.partial carries the docId of its chat to the browser, null for the PM tab', async () => {
