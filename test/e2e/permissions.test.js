@@ -1,5 +1,6 @@
 'use strict';
-// Who gets the microphone, notifications and pointer lock in the desktop window (setupPermissions in app/main.js). The
+// Who gets the microphone, notifications and pointer lock in the desktop window (setupPermissions in app/main.js), and who
+// gets the bridge: no window goes to another file, and another file gets no answers from the bridge. The
 // other desktop tests answer Chromium's microphone question with --use-fake-ui-for-media-stream, which goes round the
 // app's permission handlers. This one leaves that flag out, so the real handlers decide; only the microphone is fake.
 // Run: xvfb-run -a -s '-screen 0 1600x1000x24' node --test test/e2e/permissions.test.js
@@ -60,6 +61,31 @@ function assertNothing(got, who) {
   assert.notEqual(got.pointerLock, 'locked', who + ': pointer lock');
 }
 
+// What the bridge gives the page now in a window: the token, and an answer from the backend.
+const bridge = (target) => target.evaluate(async () => {
+  const r = await window.anvil.http('GET', '/api/settings');
+  return { token: window.anvil.token, answer: r.error || r.status };
+});
+const OURS = { token: TOKEN, answer: 200 };
+const REFUSED = { token: '', answer: 'not allowed from a web page' };
+
+// A local file that is not one of Anvil's pages.
+function otherFile() {
+  const file = path.join(tmp, 'other.html');
+  fs.writeFileSync(file, '<!doctype html><html><body><h1>Some file</h1></body></html>');
+  return 'file://' + file;
+}
+
+// Tries to leave the page a window shows, and expects it to stay. Puts the page back if it left, so later tests still run.
+async function staysPut(target, leave, who) {
+  const home = target.url();
+  await leave(otherFile());
+  await sleep(700);
+  const now = target.url();
+  if (now !== home) await target.goto(home);
+  assert.equal(now, home, who);
+}
+
 before(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-e2e-perm-'));
   mock = await create({ token: TOKEN }).listen();
@@ -104,12 +130,34 @@ test('push to talk still sends the microphone to the backend', async () => {
   await page.mouse.up();
 });
 
+test('a reload keeps the page and its bridge', async () => {
+  await page.evaluate(() => { window.__before = true; location.reload(); });
+  await until(() => page.evaluate(() => !window.__before).catch(() => false), 'the reload');
+  await page.waitForSelector('#project-list .proj', { state: 'attached' });
+  assert.deepEqual(await bridge(page), OURS);
+});
+
 test('the Iteration Viewer\'s own window gets them too', async () => {
   const opened = app.waitForEvent('window');
   assert.equal(await page.evaluate(() => window.anvil.iterationPopout('permissions-test')), true);
   const viewer = await opened;
   await viewer.waitForLoadState();
+  assert.match(viewer.url(), /\/app\/renderer\/iterations\.html\?view=permissions-test$/);
   assertAll(await ask(viewer), 'the pop-out');
+  assert.deepEqual(await bridge(viewer), OURS);
+  // This window has no link handler of its own (links.js is the main window's), so a clicked link is a real navigation.
+  await staysPut(viewer, async (url) => {
+    await viewer.evaluate((u) => {
+      const a = document.body.appendChild(document.createElement('a'));
+      a.href = u;
+      a.textContent = 'another file';
+      a.id = 'probe-link';
+      a.style.cssText = 'position:fixed;left:10px;top:10px;z-index:99999;background:#fff';
+    }, url);
+    // A bare mouse click: Playwright's own click would wait for the navigation that must not happen.
+    const at = await viewer.locator('#probe-link').boundingBox();
+    await viewer.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  }, 'a link to a file in the pop-out');
   await viewer.close();
 });
 
@@ -135,10 +183,22 @@ test('a page in the Studio preview frame gets none of them', async () => {
   assertNothing(await ask(frame), 'the Studio preview');
 });
 
-// Last: it takes the window away from the app.
-test('another local file shown in the window gets none of them', async () => {
-  const file = path.join(tmp, 'other.html');
-  fs.writeFileSync(file, '<!doctype html><html><body><h1>Some file</h1></body></html>');
-  await page.goto('file://' + file);
+// After the tests that use locators on the window: Playwright goes on waiting for a navigation that was refused.
+test('the window cannot be sent to another file', async () => {
+  await staysPut(page, (url) => page.evaluate((u) => { location.href = u; }, url), 'a script setting the address');
+  assert.deepEqual(await bridge(page), OURS);
+  // And the page still works: a press on the menu button opens the drawer.
+  const at = await page.evaluate(() => { const r = document.getElementById('btn-menu').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+  await page.mouse.click(at.x, at.y);
+  await until(() => page.evaluate(() => document.getElementById('app').classList.contains('drawer-open')), 'the drawer');
+});
+
+// Last: it takes the window away from the app. goto loads the file from outside the page, which will-navigate does not see,
+// so this is what a file would get if one reached the window some other way.
+test('another local file shown in the window gets none of them, and nothing from the bridge', async () => {
+  await page.goto(otherFile());
   assertNothing(await ask(page), 'another local file');
+  assert.deepEqual(await bridge(page), REFUSED);
+  assert.deepEqual(await page.evaluate(async () => [await window.anvil.openExternal('https://example.test/'), await window.anvil.openPath('/tmp'), await window.anvil.setToggleShortcut(''), await window.anvil.iterationPopout('x')]),
+    [false, 'Not allowed from a web page.', false, false]);
 });
