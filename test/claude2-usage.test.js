@@ -1,188 +1,24 @@
 'use strict';
-process.env.ANVIL_CLAUDE2_DIR = process.env.ANVIL_CLAUDE2_DIR || '/nonexistent-anvil-test'; // never the real second-account folder
-// Claude 2 tests: the second account's usage (server/usage.js) and its config setup (scripts/setup-claude2.js).
-// Temp dirs, fake credential files and a fake usage API on a local port. Nothing here reads the real Claude folders in the home folder.
+// The second Claude account's config folder (scripts/setup-claude2.js): the links, the private folder and --check.
+// Temp dirs only. Nothing here reads the real Claude folders in the home folder.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const http = require('http');
-const { EventEmitter } = require('events');
 const { spawnSync } = require('child_process');
-
-const usage = require('../server/usage.js');
 
 const REPO = path.resolve(__dirname, '..');
 const SETUP = path.join(REPO, 'scripts', 'setup-claude2.js');
-const ACCT1_TOKEN = ['sk', 'ant', 'oat', 'SECRET', 'claude1', 'x'].join('-');
-const ACCT2_TOKEN = ['sk', 'ant', 'oat', 'SECRET', 'claude2', 'y'].join('-');
-const SECRETS = [ACCT1_TOKEN, ACCT2_TOKEN];
 
-const S = { dir: '', base: '', server: null, seen: [], status2: 200, meters: [], logs: [] };
+const S = { dir: '' };
 
-before(async () => {
+before(() => {
   S.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude2-test-'));
-  S.server = http.createServer((req, res) => {
-    const auth = req.headers.authorization || '';
-    S.seen.push({ url: req.url, auth });
-    const send = (status, obj) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(obj));
-    };
-    if (req.url !== '/api/oauth/usage') return send(404, { error: 'no' });
-    if (auth === `Bearer ${ACCT2_TOKEN}` && S.status2 !== 200) return send(S.status2, { error: 'down ' + ACCT2_TOKEN });
-    if (auth === `Bearer ${ACCT2_TOKEN}`) {
-      return send(200, { five_hour: { utilization: 42, resets_at: '2026-10-27T18:00:00Z' }, seven_day: { utilization: 12, resets_at: null } });
-    }
-    if (auth === `Bearer ${ACCT1_TOKEN}`) {
-      return send(200, { five_hour: { utilization: 10, resets_at: null }, seven_day: { utilization: 5, resets_at: null } });
-    }
-    return send(401, { error: 'bad token' });
-  });
-  await new Promise((resolve) => S.server.listen(0, '127.0.0.1', resolve));
-  S.base = `http://127.0.0.1:${S.server.address().port}`;
-  // Account 1 and account 2 credentials, each in its own temp folder.
-  const acct1 = path.join(S.dir, 'acct1');
-  const acct2 = path.join(S.dir, 'acct2');
-  fs.mkdirSync(acct1);
-  fs.mkdirSync(acct2);
-  fs.writeFileSync(path.join(acct1, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: ACCT1_TOKEN, subscriptionType: 'max' } }));
-  fs.writeFileSync(path.join(acct2, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: ACCT2_TOKEN, subscriptionType: 'pro' } }));
-  S.acct1 = acct1;
-  S.acct2 = acct2;
 });
 
-after(async () => {
-  for (const u of S.meters) u.stop();
-  if (S.server) await new Promise((resolve) => S.server.close(() => resolve()));
+after(() => {
   if (S.dir) fs.rmSync(S.dir, { recursive: true, force: true });
-});
-
-// Sources for one meter: account 1 and the other providers point at nothing real. Claude 2 reads from S.acct2 unless a test overrides it.
-function sources(extra = {}) {
-  const none = path.join(S.dir, 'none');
-  return {
-    claudeCredentials: path.join(S.acct1, '.credentials.json'),
-    claude2Credentials: path.join(S.dir, 'no-claude2', '.credentials.json'), // never the real second account
-    anthropicBase: S.base,
-    agyBin: none,
-    agyUsageFile: path.join(S.dir, 'agy-usage.json'),
-    codexBin: none,
-    codexHome: none,
-    openrouterKeyFiles: [none],
-    openrouterBase: S.base,
-    runpodKeyFile: none,
-    runpodUrl: `${S.base}/graphql`,
-    elevenlabsKeyFile: none,
-    elevenlabsBase: S.base,
-    opencodeBin: none,
-    opencodeConfigs: [none],
-    metaKeyFile: none,
-    nvidiaSmi: none,
-    localHost: '127.0.0.1',
-    ...extra,
-  };
-}
-
-// A context whose settings object can be changed by the test, as the real settings store is.
-function ctxWith(settings, config = {}) {
-  return {
-    bus: new EventEmitter(),
-    config: { env: {}, ...config },
-    settings: { get: () => settings },
-    log: (msg) => S.logs.push(String(msg)),
-  };
-}
-
-// Makes a meter and waits for the first pass of every provider.
-async function meter(ctx, extra = {}) {
-  const u = usage.create(ctx, sources(extra));
-  S.meters.push(u);
-  await u.refresh();
-  return u;
-}
-
-const pv = (snap, id) => snap.providers.find((p) => p.id === id);
-
-function assertNoSecrets(value) {
-  const text = JSON.stringify(value);
-  for (const s of SECRETS) assert.equal(text.includes(s), false, 'a token leaked');
-}
-
-test.beforeEach(() => {
-  S.seen = [];
-  S.status2 = 200;
-  S.logs = [];
-});
-
-test('claude2: shows after claude with its own token and windows', async () => {
-  const u = await meter(ctxWith({ ui: {} }), { claude2Credentials: path.join(S.acct2, '.credentials.json') });
-  const snap = u.snapshot();
-  const ids = snap.providers.map((p) => p.id);
-  assert.equal(ids[0], 'claude');
-  assert.equal(ids[1], 'claude2');
-  const c2 = pv(snap, 'claude2');
-  assert.equal(c2.name, 'Claude 2');
-  assert.equal(c2.kind, 'subscription');
-  assert.equal(c2.state, 'ok');
-  assert.equal(c2.plan, 'Pro');
-  assert.deepEqual(c2.windows.map((w) => [w.label, w.percent]), [['5h', 42], ['7d', 12]]);
-  assert.ok(S.seen.some((s) => s.auth === `Bearer ${ACCT2_TOKEN}`));
-  assertNoSecrets(snap);
-  assertNoSecrets(S.logs);
-});
-
-test('claude2: the folder comes from config.claude2Dir when no path is set', async () => {
-  // null drops the sources' override, so the folder comes from config.
-  const u = await meter(ctxWith({ ui: {} }, { claude2Dir: S.acct2 }), { claude2Credentials: null });
-  assert.equal(pv(u.snapshot(), 'claude2').state, 'ok');
-});
-
-test('claude2: a missing credentials file leaves the provider out', async () => {
-  const u = await meter(ctxWith({ ui: {} }), { claude2Credentials: path.join(S.dir, 'no-such', '.credentials.json') });
-  assert.equal(pv(u.snapshot(), 'claude2'), undefined);
-  assert.ok(pv(u.snapshot(), 'claude'));
-});
-
-test('claude2: with the setting off the file is never read and no request is sent', async () => {
-  const file = path.join(S.acct2, '.credentials.json');
-  const reads = [];
-  const real = fs.readFileSync;
-  fs.readFileSync = function (p, ...rest) {
-    if (String(p).includes('acct2')) reads.push(String(p));
-    return real.call(this, p, ...rest);
-  };
-  try {
-    const u = await meter(ctxWith({ ui: { claude2Usage: false } }), { claude2Credentials: file });
-    assert.equal(pv(u.snapshot(), 'claude2'), undefined);
-    assert.equal(pv(u.snapshot(), 'claude').state, 'ok');
-  } finally {
-    fs.readFileSync = real;
-  }
-  assert.deepEqual(reads, []);
-  assert.equal(S.seen.some((s) => s.auth === `Bearer ${ACCT2_TOKEN}`), false);
-});
-
-test('claude2: turning the setting off and on takes effect without a restart', async () => {
-  const settings = { ui: { claude2Usage: true } };
-  const u = await meter(ctxWith(settings), { claude2Credentials: path.join(S.acct2, '.credentials.json') });
-  assert.ok(pv(u.snapshot(), 'claude2'));
-  settings.ui.claude2Usage = false;
-  await u.refresh();
-  assert.equal(pv(u.snapshot(), 'claude2'), undefined);
-  settings.ui.claude2Usage = true;
-  await u.refresh();
-  assert.equal(pv(u.snapshot(), 'claude2').state, 'ok');
-});
-
-test('claude2: a failed check keeps the token out of the error and the log', async () => {
-  S.status2 = 500;
-  const u = await meter(ctxWith({ ui: {} }), { claude2Credentials: path.join(S.acct2, '.credentials.json') });
-  const c2 = pv(u.snapshot(), 'claude2');
-  assert.equal(c2.state, 'error');
-  assertNoSecrets(u.snapshot());
-  assertNoSecrets(S.logs);
 });
 
 test('setup-claude2: links, a private folder, onboarding file, and no credentials', () => {

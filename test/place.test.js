@@ -3,9 +3,7 @@
 // named places, IPv4-mapped addresses, and that the tag never carries an IP.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('node:events');
 const place = require('../server/place.js');
 const settings = require('../server/settings.js');
@@ -160,7 +158,7 @@ test('clientNote: the device phrase and the client words, with the car replacing
 });
 
 test('settings: places default to an empty list, and a valid list is saved cleaned', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-place-settings-'));
+  const home = tempDir('anvil-place-settings-');
   const s = settings.create({ config: { home }, bus: new EventEmitter() });
   assert.deepEqual(settings.DEFAULTS.places, []);
   assert.deepEqual(s.get().places, []);
@@ -171,7 +169,7 @@ test('settings: places default to an empty list, and a valid list is saved clean
 });
 
 test('settings: a bad places list is refused with status 400 and nothing is saved', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-place-settings-'));
+  const home = tempDir('anvil-place-settings-');
   const s = settings.create({ config: { home }, bus: new EventEmitter() });
   s.update({ places: [{ name: 'keep', range: '10.9.0.0/16' }] });
   const bad = [

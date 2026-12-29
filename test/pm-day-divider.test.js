@@ -1,164 +1,16 @@
 'use strict';
 // Tests for the day dividers in the PM chat (app/renderer/pm.js). P.dayKey and P.dayLabel are checked directly. The dividers
-// that P.renderAll, P.entry and P.setScope draw are checked on a small stub of the DOM: the real util.js and pm.js run in a
-// node:vm context, so the order of the dividers, the tool-run rule, the doc scope and the midnight relabel are all tested on
-// the real code. How the line and the name look is checked in test/e2e/ui.test.js.
+// that P.renderAll, P.entry and P.setScope draw are checked on a small stub of the DOM (chat-dom.js): the order of the dividers,
+// the rule for groups of routine rows, the doc scope and the midnight relabel are all tested on the real code. How the line and the name look is checked in test/e2e/ui.test.js.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { buildChat, setClock, daysAgo, row, tool } = require('./chat-dom');
 
-const RENDERER = path.join(__dirname, '..', 'app', 'renderer');
-
-// ---- a clock the page can see -----------------------------------------------------------------
-// The page reads the time through Date.now() and new Date() (dayLabel's default now). FakeDate lets a test set "now".
-const RealDate = Date;
-let clock = null;   // the Date the page sees as now, or null for the real time
-class FakeDate extends RealDate {
-  constructor(...args) { if (args.length) super(...args); else super(clock ? clock.getTime() : RealDate.now()); }
-  static now() { return clock ? clock.getTime() : RealDate.now(); }
-}
-
-// ---- a small stub of the DOM --------------------------------------------------------------------
-// Elements keep their children in order, with classes, dataset and attributes. Selectors support what the page uses: an
-// optional tag, classes, a leading ':scope > ', and an attribute in brackets (ignored: no stub has one). Anything else
-// throws, so a new selector in pm.js shows up here.
-class FakeEl {
-  constructor(tag) {
-    this.tag = String(tag).toLowerCase();
-    this.nodeType = 1;
-    this.children = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.attrs = new Map();
-    this.style = {};
-    this.title = '';
-    this.value = '';
-    this.disabled = false;
-    this._classes = new Set();
-    this._text = '';
-    this.classList = {
-      add: (...c) => c.forEach((x) => this._classes.add(x)),
-      remove: (...c) => c.forEach((x) => this._classes.delete(x)),
-      contains: (c) => this._classes.has(c),
-      toggle: (c, force) => {
-        const on = force === undefined ? !this._classes.has(c) : !!force;
-        if (on) this._classes.add(c); else this._classes.delete(c);
-        return on;
-      },
-    };
-  }
-  get className() { return [...this._classes].join(' '); }
-  set className(v) { this._classes = new Set(String(v).split(/\s+/).filter(Boolean)); }
-  get firstChild() { return this.children[0] || null; }
-  get nextElementSibling() {
-    if (!this.parentNode) return null;
-    return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] || null;
-  }
-  get textContent() { return this._text + this.children.map((c) => c.textContent).join(''); }
-  set textContent(v) { for (const c of this.children) c.parentNode = null; this.children = []; this._text = String(v); }
-  // Adds nodes at the end, each taken out of the parent it was in.
-  append(...nodes) {
-    for (const n of nodes.flat()) {
-      if (n === null || n === undefined || n === false) continue;
-      this.insert(n, this.children.length);
-    }
-  }
-  prepend(node) { this.insert(node, 0); }
-  insert(node, at) {
-    if (node.parentNode) node.parentNode.removeChild(node);
-    this.children.splice(at, 0, node);
-    node.parentNode = this;
-  }
-  removeChild(node) {
-    this.children = this.children.filter((c) => c !== node);
-    node.parentNode = null;
-    return node;
-  }
-  remove() { if (this.parentNode) this.parentNode.removeChild(this); }
-  setAttribute(k, v) { this.attrs.set(k, String(v)); }
-  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
-  addEventListener() {}
-  removeEventListener() {}
-  focus() {}
-  scrollTo() {}
-  matches(sel) {
-    if (this.nodeType !== 1) return false;
-    const compound = sel.replace(/\[[^\]]*\]/g, '').trim();
-    const m = /^([a-z][a-z0-9]*)?((?:\.[\w-]+)*)$/i.exec(compound);
-    if (!m) throw new Error('the DOM stub does not support the selector ' + sel);
-    if (m[1] && this.tag !== m[1].toLowerCase()) return false;
-    return m[2].split('.').filter(Boolean).every((c) => this._classes.has(c));
-  }
-  // Steps through the tree: a '>' is a child step, a space a descendant step. A leading ':scope' is this element.
-  querySelectorAll(sel) {
-    const tokens = sel.replace(/^:scope\s*/, '').trim().match(/>|[^\s>]+/g) || [];
-    const descendants = (el) => { const out = []; const walk = (x) => { for (const c of x.children) { out.push(c); walk(c); } }; walk(el); return out; };
-    let found = [this];
-    let child = false;
-    for (const tok of tokens) {
-      if (tok === '>') { child = true; continue; }
-      const next = [];
-      for (const el of found) {
-        for (const c of child ? el.children : descendants(el)) if (c.matches(tok) && !next.includes(c)) next.push(c);
-      }
-      found = next;
-      child = false;
-    }
-    return found;
-  }
-  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
-}
-
-/** A page's chat on the stub: util.js, then pm.js, in one node:vm context. The chat is built, so P.renderAll can run. */
-function buildChat() {
-  const timers = [];
-  const document = {
-    createElement: (tag) => new FakeEl(tag),
-    createElementNS: (ns, tag) => new FakeEl(tag),
-    createTextNode: (text) => { const t = new FakeEl('#text'); t.nodeType = 3; t._text = String(text); return t; },
-    addEventListener() {}, removeEventListener() {},
-    getElementById: () => null,
-    activeElement: null,
-  };
-  const window = { A: {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
-  const ctx = {
-    window, document, Date: FakeDate, console,
-    ResizeObserver: class { observe() {} },
-    setInterval: (fn) => { timers.push(fn); return timers.length; },
-    clearInterval() {},
-    setTimeout: () => 0, clearTimeout() {},
-  };
-  vm.createContext(ctx);
-  vm.runInContext(fs.readFileSync(path.join(RENDERER, 'util.js'), 'utf8'), ctx);
-  const A = window.A;
-  Object.assign(A, {
-    PM_MODELS: [],
-    state: { settings: { voice: {}, pm: {} }, pm: { status: 'idle' }, unread: { items: [] }, pins: { items: [] }, transcript: [], docs: [] },
-    on() {}, post: async () => {}, toast() {}, clientId: 'test',
-    voice: { ui: {} }, images: {}, files: { size: () => '' }, media: { kindOf: () => null }, tabs: {}, docChat: null,
-    markdown: () => new FakeEl('div'),
-  });
-  vm.runInContext(fs.readFileSync(path.join(RENDERER, 'owner-role.js'), 'utf8'), ctx); // the owner's rows (A.isOwnerRole)
-  vm.runInContext(fs.readFileSync(path.join(RENDERER, 'pm.js'), 'utf8'), ctx);
-  const P = A.pm;
-  const root = P.build();
-  return { A, P, list: root.querySelector('.transcript'), timers };
-}
-
-// ---- rows ---------------------------------------------------------------------------------------
-// An ISO time at the given hour, on the day n days before the fake today (the clock must be set first).
-const daysAgo = (n, hour = 12) => new RealDate(clock.getFullYear(), clock.getMonth(), clock.getDate() - n, hour).toISOString();
-let seq = 0;
-const row = (ts, extra) => ({ id: 'r' + (++seq), ts, role: 'system', text: 'row ' + seq, ...(extra || {}) });
-const tool = (ts, name, extra) => ({ id: 't' + (++seq), ts, role: 'tool', text: name, tool: { name, input: {} }, ...(extra || {}) });
-
-/** The drawn rows in order: "D:<label>" for a divider, "G" for a tool run, "R" for any other row. The typing row is "T". */
+/** The drawn rows in order: "D:<label>" for a divider, "G" for a group of routine rows, "R" for any other row. The typing row is "T". */
 function shape(list) {
   return list.children.map((c) => {
     if (c.classList.contains('day-divider')) return 'D:' + c.querySelector('.day-label').textContent;
-    if (c.classList.contains('tool-group')) return 'G';
+    if (c.classList.contains('fold')) return 'G';
     if (c.classList.contains('typing-row')) return 'T';
     if (c.classList.contains('scope-hint')) return '';
     return 'R';
@@ -214,7 +66,7 @@ test('dayLabel: no valid time is an empty label; an ISO string and ms both work'
 // ---- the drawn dividers ---------------------------------------------------------------------------
 
 test('a divider goes above the first row and above each row that starts a new day; none inside a day', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A } = buildChat();
   A.state.transcript = [row(daysAgo(2)), row(daysAgo(2, 20)), row(daysAgo(1)), row(daysAgo(0, 8)), row(daysAgo(0, 9))];
   P.renderAll();
@@ -223,7 +75,7 @@ test('a divider goes above the first row and above each row that starts a new da
 });
 
 test('the first timed row gets a divider; rows with no valid time get none and do not start a day', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A } = buildChat();
   A.state.transcript = [row(undefined), row('garbage'), row(daysAgo(0, 9)), row(daysAgo(0, 10))];
   P.renderAll();
@@ -237,13 +89,13 @@ test('the first timed row gets a divider; rows with no valid time get none and d
 });
 
 test('a live reply on a new day gets its divider above it, and a reply on the same day gets none', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A, timers } = buildChat();
   A.state.transcript = [row(daysAgo(1))];
   P.renderAll();
   assert.deepEqual(shape(list), ['D:Yesterday', 'R']);
   // The clock moves past midnight: the chat is told, and the new day's first reply comes in.
-  clock = new Date(2026, 10, 8, 0, 5);
+  setClock(new Date(2026, 10, 8, 0, 5));
   timers[0]();
   assert.deepEqual(labels(list), ['Fri, Nov 6'], 'the old day is worded again once the day has changed');
   const first = row(new Date(2026, 10, 8, 0, 4).toISOString());
@@ -256,19 +108,19 @@ test('a live reply on a new day gets its divider above it, and a reply on the sa
   assert.deepEqual(shape(list), ['D:Fri, Nov 6', 'R', 'D:Today', 'R', 'R'], 'the same day: no second divider');
 });
 
-test('a tool run that starts a new day gets its divider above the run; a chip on a later day does not split the run', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+test('a group that starts a new day gets its divider above the group; a step on a later day does not split the group', () => {
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A } = buildChat();
   A.state.transcript = [row(daysAgo(2)), tool(daysAgo(1, 8), 'list_projects'), tool(daysAgo(1, 8), 'list_agents')];
   P.renderAll();
-  assert.deepEqual(shape(list), ['D:Thu, Nov 5', 'R', 'D:Yesterday', 'G'], 'the divider is above the run, not inside it');
-  // A chip that comes a day later joins the open run: still one run, with no divider inside it.
+  assert.deepEqual(shape(list), ['D:Thu, Nov 5', 'R', 'D:Yesterday', 'G'], 'the divider is above the group, not inside it');
+  // A step that comes a day later joins the last group: still one group, with no divider inside it.
   const joined = tool(daysAgo(0, 9), 'Read');
   A.state.transcript.push(joined);
   P.entry(joined);
-  assert.deepEqual(shape(list), ['D:Thu, Nov 5', 'R', 'D:Yesterday', 'G'], 'the run is not split');
-  assert.equal(list.children.at(-1).querySelector('.tool-body').children.length, 3, 'all three chips are in the one run');
-  // A reply after the run starts the next day: its divider comes above that reply, not above the run.
+  assert.deepEqual(shape(list), ['D:Thu, Nov 5', 'R', 'D:Yesterday', 'G'], 'the group is not split');
+  assert.equal(list.children.at(-1).querySelector('.fold-body').children.length, 3, 'all three steps are in the one group');
+  // A reply after the group starts the next day: its divider comes above that reply, not above the group.
   const reply = row(daysAgo(0, 9));
   A.state.transcript.push(reply);
   P.entry(reply);
@@ -276,7 +128,7 @@ test('a tool run that starts a new day gets its divider above the run; a chip on
 });
 
 test('a doc scope hides a divider only when every row under it, down to the next divider, is hidden', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A } = buildChat();
   A.state.transcript = [
     row(daysAgo(2), { docId: 'doc1' }),
@@ -295,7 +147,7 @@ test('a doc scope hides a divider only when every row under it, down to the next
 });
 
 test('the typing bubble is not a row: a day whose rows are all hidden stays hidden with the dots under it', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A } = buildChat();
   A.state.transcript = [row(daysAgo(0, 9), { docId: 'doc2' })];
   P.renderAll();
@@ -309,14 +161,14 @@ test('the typing bubble is not a row: a day whose rows are all hidden stays hidd
 });
 
 test('midnight passing rewords the dividers: Today becomes Yesterday, and older days show their date', () => {
-  clock = new Date(2026, 10, 7, 15, 30);
+  setClock(new Date(2026, 10, 7, 15, 30));
   const { P, list, A, timers } = buildChat();
   A.state.transcript = [row(daysAgo(2)), row(daysAgo(1)), row(daysAgo(0, 9))];
   P.renderAll();
   assert.deepEqual(labels(list), ['Thu, Nov 5', 'Yesterday', 'Today']);
   assert.deepEqual(dividerEls(list).map((d) => d.classList.contains('today')), [false, false, true], 'only Today has the stronger line');
   assert.equal(timers.length, 1, 'one timer checks the day');
-  clock = new Date(2026, 10, 8, 0, 10);
+  setClock(new Date(2026, 10, 8, 0, 10));
   timers[0]();
   assert.deepEqual(labels(list), ['Thu, Nov 5', 'Fri, Nov 6', 'Yesterday'], 'each divider is worded again for the new day');
   assert.deepEqual(dividerEls(list).map((d) => d.classList.contains('today')), [false, false, false]);

@@ -265,7 +265,7 @@ test('argv and mcp.json match SPEC section 1', async (t) => {
         command: 'node',
         args: [path.join(REPO, 'bin', 'anvil-mcp')],
         // The PM's own token, never the owner's (see server/pm.js pmToken).
-        env: { ANVIL_URL: 'http://127.0.0.1:11999', ANVIL_TOKEN: s.ctx.pmToken, ANVIL_PM_MEMORY_DIR: require('../server/pm-memory').memoryDir(s.home) },
+        env: { ANVIL_URL: 'http://127.0.0.1:11999', ANVIL_TOKEN: s.ctx.pmToken, ANVIL_EXTRAS: require('../server/extras').extrasText(s.ctx.config), ANVIL_PM_MEMORY_DIR: require('../server/pm-memory').memoryDir(s.home) },
         // The longest one Anvil tool call may run: 30 minutes, so the secret box's ten-minute wait is not cut short.
         timeout: 30 * 60 * 1000,
       },
@@ -613,6 +613,22 @@ test('agent.event becomes an injected event with the exact SPEC text', async (t)
   assert.deepEqual(eventTexts(s), [expected]);
   await until(() => replies(s).length === 1, 'PM reply to the event');
   assert.deepEqual(replies(s), [`PM heard: ${expected}`]);
+});
+
+test('only an available PM taking the permission event acknowledges it', async (t) => {
+  const s = setup();
+  t.after(() => s.cleanup());
+  const ask = () => {
+    let accepted = false;
+    const agent = { id: 'a-9', name: 'site-2', projectName: 'site', mode: 'headed' };
+    s.bus.emit('agent.event', { kind: 'attention', agent, text: 'May I run the build?' }, () => { accepted = true; });
+    return accepted;
+  };
+  assert.equal(ask(), false, 'the main PM is down');
+  s.pm.start();
+  await until(idle(s), 'idle');
+  assert.equal(ask(), true);
+  assert.equal(ask(), true, 'a busy PM queues the next request');
 });
 
 test('the other agent event kinds use their own wording', async (t) => {
@@ -1287,9 +1303,9 @@ test('tag: a bad tag is ignored, and the message goes on as if there were none',
   ];
   const got = await sendWithTags(s, bad.map((tag, i) => [`bad ${i}`, null, tag, 'voice']));
   assert.deepEqual(got, bad.map((_, i) => `bad ${i}`));
-  const bens = s.rec.entries.filter((e) => e.role === 'owner');
-  assert.equal(bens.length, bad.length);
-  assert.ok(bens.every((e) => !('tag' in e)), 'no bad tag reaches an entry');
+  const said = s.rec.entries.filter((e) => e.role === 'owner');
+  assert.equal(said.length, bad.length);
+  assert.ok(said.every((e) => !('tag' in e)), 'no bad tag reaches an entry');
   // A place of exactly 40 characters is fine.
   const ok = await sendWithTags(s, [['fine', null, { client: 'phone', place: 'p'.repeat(40) }]]);
   assert.equal(ok[0], `fine\n\n[Sam is on phone, browser, ${'p'.repeat(40)}.]`);
@@ -1398,7 +1414,7 @@ test('needsAttention: an empty or longer than 200 characters summary is refused 
   assert.equal(s.rec.entries.filter((e) => e.role === 'pm').length, 1, 'only the accepted note added an entry');
 });
 
-test('the owner sends a message: plain replies are read; quiet replies stay unread until ticked', async (t) => {
+test('the owner sends a message: plain replies are read; quiet replies are never unread', async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   s.pm.start();
@@ -1417,8 +1433,8 @@ test('the owner sends a message: plain replies are read; quiet replies stay unre
   await until(idle(s), 'idle after quiet');
   const quiet = s.rec.entries.filter((e) => e.role === 'pm')[1];
   assert.equal(quiet.quiet, true);
-  assert.deepEqual(unreadFor(s, quiet).reasons, ['quiet']);
-  assert.equal(s.unread.list().count, 1);
+  assert.equal(unreadFor(s, quiet), null);
+  assert.equal(s.unread.list().count, 0);
 });
 
 // ---- pinned messages (server/pins.js) and the pin_message note ----
@@ -1645,9 +1661,9 @@ test('doc tags: an unknown doc id, a non-text id, or a website or agent view is 
   await sendAndWait(s, 'a website', { kind: 'web', label: 'https://example.test/', docId: plans.id });
   await sendAndWait(s, 'an agent', { kind: 'agent', label: 'anvil-1', docId: plans.id });
   const all = s.pm.transcript();
-  const bens = all.filter((e) => e.role === 'owner');
-  assert.equal(bens.length, 5);
-  assert.ok(bens.every((e) => !('docId' in e)), 'none of the five is tagged');
+  const said = all.filter((e) => e.role === 'owner');
+  assert.equal(said.length, 5);
+  assert.ok(said.every((e) => !('docId' in e)), 'none of the five is tagged');
   assert.ok(all.filter((e) => e.role === 'pm').every((e) => !('docId' in e)), 'and none of their replies');
 });
 

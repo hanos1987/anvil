@@ -3,15 +3,13 @@
 // anything else is refused with status 400.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('node:events');
 const settings = require('../server/settings');
 
 // A fresh settings store in its own data folder, so nothing from the real Anvil is read or written.
 function fresh() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-driving-voice-'));
+  const home = tempDir('anvil-driving-voice-');
   return settings.create({ config: { home }, bus: new EventEmitter() });
 }
 

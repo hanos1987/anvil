@@ -51,13 +51,10 @@ async function bootServer(opts = {}) {
       ...(opts.env || {}),
     },
     usageSources: {
-      claudeCredentials: path.join(root, 'no-claude'),
       openrouterKeyFiles: [path.join(root, 'no-or')],
       runpodKeyFile: path.join(root, 'no-rp'),
       elevenlabsKeyFile: path.join(root, 'no-el'),
-      opencodeBin: path.join(root, 'no-oc'),
       opencodeConfigs: [],
-      metaKeyFile: path.join(root, 'no-meta'),
       nvidiaSmi: path.join(root, 'no-smi'),
       agyBin: path.join(root, 'no-agy'),
       codexBin: path.join(root, 'no-codex'),

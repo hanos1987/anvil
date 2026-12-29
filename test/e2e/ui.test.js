@@ -373,44 +373,46 @@ test('Morgan messages show the device they came from after the time; a message w
   await shot('02b-owner-tags');
 });
 
-test('ToolSearch tool entries are hidden and mcp__ prefixes are stripped from chips', async () => {
-  const chips = () => page.locator('.tool-chip').allInnerTexts();
+test('ToolSearch tool entries are hidden and mcp__ prefixes are stripped from the steps', async () => {
+  const steps = () => page.locator('.fold-label').allTextContents();
   mock.tool('ToolSearch', 'ToolSearch select:mcp__anvil__list_agents');
   mock.tool('mcp__anvil__list_agents', 'mcp__anvil__list_agents');
   mock.tool('mcp__claude_ai_Wrappit__list_pages', 'mcp__claude_ai_Wrappit__list_pages');
-  await until(async () => (await chips()).includes('list_pages'), 'real tool chips shown');
-  const texts = await chips();
+  await until(async () => (await steps()).includes('list_pages'), 'real tool steps shown');
+  const texts = await steps();
   assert.ok(texts.includes('list_agents'), 'anvil prefix stripped: ' + texts);
-  assert.ok(!texts.some((t) => /ToolSearch|mcp__/.test(t)), 'no ToolSearch or mcp__ in chips: ' + texts);
-  assert.equal(await page.locator('.tool-chip', { hasText: 'ToolSearch' }).count(), 0);
-  await shot('02b-tool-chips');
+  assert.ok(!texts.some((t) => /ToolSearch|mcp__/.test(t)), 'no ToolSearch or mcp__ in the steps: ' + texts);
+  assert.equal(await page.locator('.fold-names', { hasText: /ToolSearch|mcp__/ }).count(), 0, 'nor on a closed line');
+  await shot('02b-tool-steps');
 });
 
-test('a run of tool chips is one row: a summary opens and closes it, one chip has none, the live step shows while the PM works', async () => {
-  const lastRun = () => page.locator('.tool-group').last();
-  const runSum = () => lastRun().locator(':scope > .tool-sum');
+test('a run of tool steps is one closed line that opens and closes, one step has a line too, the live step shows while the PM works', async () => {
+  const lastRun = () => page.locator('.fold').last();
+  const runSum = () => lastRun().locator('.fold-sum');
+  const words = async () => `${await runSum().locator('.fold-text').textContent()}: ${await runSum().locator('.fold-names').textContent()}`;
   const expanded = async () => (await runSum().getAttribute('aria-expanded')) === 'true';
-  const chipCount = async () => lastRun().locator('.tool-item').count();
+  const stepCount = async () => lastRun().locator('.fold-body > .row').count();
   // A message from the owner closes the run before it, so this run is new.
   mock.ownerEntry('Build me the level.');
   for (const name of ['doc_create', 'doc_add_block', 'doc_add_block', 'doc_add_block', 'Read']) mock.tool(name, name);
-  await until(async () => (await chipCount()) === 5, 'five chips in the run');
-  assert.equal(await lastRun().locator(':scope > .tool-sum').count(), 1, 'one summary for the run');
-  assert.equal(await runSum().locator('span').innerText(), '5 steps: doc_create, doc_add_block ×3, Read');
-  assert.equal(await runSum().getAttribute('title'), '5 steps: doc_create, doc_add_block ×3, Read', 'the full text is in the title');
+  await until(async () => (await stepCount()) === 5, 'five steps in the run');
+  assert.equal(await runSum().count(), 1, 'one line for the run');
+  assert.equal(await words(), '5 steps: doc_create, doc_add_block ×3, Read');
+  assert.match(await runSum().getAttribute('title'), /^5 steps · doc_create, doc_add_block ×3, Read · \d/, 'the full text is in the title');
   assert.equal(await expanded(), false, 'collapsed by default');
-  assert.equal(await lastRun().locator('.tool-chip').first().isVisible(), false, 'the chips are hidden');
+  assert.equal(await lastRun().locator('.fold-line').first().isVisible(), false, 'the steps are hidden');
   await shot('02c-tool-group');
-  // A click opens the run and shows the chips.
+  // A click opens the run and shows the steps, one line each.
   await runSum().click();
-  await until(expanded, 'the summary opens the run');
-  assert.equal(await lastRun().locator('.tool-chip').first().isVisible(), true, 'the chips show');
-  // A new chip joins the open run and the run stays open.
+  await until(expanded, 'the line opens the run');
+  assert.equal(await lastRun().locator('.fold-line').first().isVisible(), true, 'the steps show');
+  assert.equal(await lastRun().locator('.tool-detail').first().isVisible(), false, 'their details do not');
+  // A new step joins the open run and the run stays open.
   mock.tool('Edit', 'Edit');
-  await until(async () => (await chipCount()) === 6, 'sixth chip');
-  assert.equal(await expanded(), true, 'still open after a new chip');
-  assert.equal(await runSum().locator('span').innerText(), '6 steps: doc_create, doc_add_block ×3, Read, Edit');
-  // Enter and Space on the focused summary close and open it again (a native button, so no key handler is needed).
+  await until(async () => (await stepCount()) === 6, 'sixth step');
+  assert.equal(await expanded(), true, 'still open after a new step');
+  assert.equal(await words(), '6 steps: doc_create, doc_add_block ×3, Read, Edit');
+  // Enter and Space on the focused line close and open it again (a native button, so no key handler is needed).
   await runSum().focus();
   await page.keyboard.press('Enter');
   await until(async () => !(await expanded()), 'Enter closes the run');
@@ -420,34 +422,59 @@ test('a run of tool chips is one row: a summary opens and closes it, one chip ha
   mock.pmEntry('Built the level.');
   mock.tool('doc_create', 'doc_create');
   mock.tool('doc_create', 'doc_create');
-  await until(async () => (await chipCount()) === 2, 'a second run of two');
+  await until(async () => (await stepCount()) === 2, 'a second run of two');
   assert.equal(await expanded(), false, 'a new run starts collapsed');
-  assert.equal(await lastRun().locator('.tool-chip').first().isVisible(), false, 'its chips are hidden');
-  // One chip alone has no summary and shows as it always did.
+  assert.equal(await lastRun().locator('.fold-line').first().isVisible(), false, 'its steps are hidden');
+  // One step alone is a line too, and opens to the step, which opens to its details.
   mock.ownerEntry('And one more.');
   mock.tool('Read', 'Read /opt/x.md');
-  await until(async () => (await chipCount()) === 1, 'a single chip run');
-  assert.equal(await lastRun().locator(':scope > .tool-sum').count(), 0, 'no summary for one chip');
-  assert.equal(await lastRun().locator('.tool-chip span').innerText(), 'Read /opt/x.md');
-  assert.equal(await lastRun().locator('.tool-chip').isVisible(), true, 'the chip shows');
-  // A second chip makes the summary appear, and the run starts collapsed.
+  await until(async () => (await stepCount()) === 1, 'a single step run');
+  assert.equal(await words(), '1 step: Read');
+  assert.equal(await expanded(), false, 'one step is collapsed too');
+  await runSum().click();
+  assert.equal(await lastRun().locator('.fold-label').innerText(), 'Read /opt/x.md');
+  await lastRun().locator('.fold-line').click();
+  assert.equal(await lastRun().locator('.tool-detail').innerText(), '{}', 'the step opens to its details');
+  await runSum().click();
+  assert.equal(await lastRun().locator('.fold-line').isVisible(), false, 'the line closes it');
+  // A second step joins it, and the run stays collapsed.
   mock.tool('Bash', 'Bash');
-  await until(async () => (await runSum().count()) === 1, 'summary appears at two chips');
-  assert.equal(await expanded(), false, 'the grown run starts collapsed');
-  // While the PM works on the last run, the summary shows the newest step; when it stops, the counts come back.
+  await until(async () => (await stepCount()) === 2, 'a second step');
+  assert.equal(await expanded(), false, 'the grown run stays collapsed');
+  // While the PM works on the last run, the line shows the newest step; when it stops, the counts come back.
   await page.evaluate(() => { A.state.pm = { ...A.state.pm, status: 'thinking' }; A.pm.status(); });
-  await until(async () => (await runSum().locator('span').innerText()) === '2 steps: … Bash', 'the live step shows');
+  await until(async () => (await words()) === '2 steps: … Bash', 'the live step shows');
   await page.evaluate(() => { A.state.pm = { ...A.state.pm, status: 'idle' }; A.pm.status(); });
-  await until(async () => (await runSum().locator('span').innerText()) === '2 steps: Read, Bash', 'the counts come back');
-  // Dark theme: the summary keeps a visible colour of its own.
+  await until(async () => (await words()) === '2 steps: Read, Bash', 'the counts come back');
+  // Dark theme: the line keeps a visible colour of its own.
   const theme0 = await page.evaluate(() => document.documentElement.dataset.theme);
   const lightColor = await runSum().evaluate((el) => getComputedStyle(el).color);
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   const darkColor = await runSum().evaluate((el) => getComputedStyle(el).color);
-  assert.equal(await runSum().isVisible(), true, 'the summary shows in dark');
-  assert.notEqual(darkColor, lightColor, 'dark theme recolours the summary');
+  assert.equal(await runSum().isVisible(), true, 'the line shows in dark');
+  assert.notEqual(darkColor, lightColor, 'dark theme recolours the line');
   await shot('02e-tool-group-dark');
   await page.evaluate((th) => { document.documentElement.dataset.theme = th || 'light'; }, theme0);
+});
+
+test('an opened event shows its whole text, however long, with no second click; an opened step and quiet reply show theirs beside it', async () => {
+  const body = Array.from({ length: 14 }, (_, i) => `Line ${i + 1} of the report, with enough words in it to run on past the edge of the card and wrap to a second line.`).join('\n');
+  mock.ownerEntry('Tell me how the roof is going.');
+  const ev = mock.rawEntry('event', `[Anvil event] Agent "roof-fix" (a-4d5e6f, project puzzlebox, headed) finished its turn.\n${body}`);
+  const step = mock.tool('read_agent', 'read_agent roof-fix');
+  const quiet = mock.pmEntry('Noted, the roof is done.', { quiet: true });
+  await pmRow(quiet.id).waitFor({ state: 'attached' });
+  const group = foldWith(ev.id);
+  await group.locator('.fold-sum').click();
+  for (const e of [ev, step, quiet]) await pmRow(e.id).locator('.fold-line').click();
+  const card = await pmRow(ev.id).locator('.event-body').evaluate((n) => ({ scroll: n.scrollHeight, client: n.clientHeight, line: parseFloat(getComputedStyle(n).lineHeight) }));
+  assert.equal(card.scroll, card.client, 'nothing of the text is cut: ' + JSON.stringify(card));
+  assert.ok(card.client > 14 * card.line - 1, 'all of its lines have room: ' + JSON.stringify(card));
+  assert.equal(await pmRow(ev.id).locator('.event-body').textContent(), body);
+  assert.equal(await pmRow(step.id).locator('.tool-detail').isVisible(), true, 'the step shows its input');
+  assert.equal(await pmRow(quiet.id).locator('.bubble').isVisible(), true, 'the quiet reply shows its text');
+  await shot('02f-fold-open-items');
+  await group.locator('.fold-sum').click();
 });
 
 // ---- pictures for the PM: attach, paste, drop, the tray, sending, the transcript, the lightbox -----------------
@@ -904,7 +931,7 @@ test('Escape closes the drawer even when an Archive? button has the focus', asyn
   }
 });
 
-test('the + menu: opens under the button, Escape and an outside click close it, Linux app does nothing, Agent terminal opens its dialog', async () => {
+test('the + menu: opens under the button, Escape and an outside click close it, Agent terminal opens its dialog', async () => {
   const menu = page.locator('#newtab-menu');
   const plus = page.locator('#btn-new-tab');
   const tabCount = () => page.locator('#tabbar .tab').count();
@@ -914,8 +941,7 @@ test('the + menu: opens under the button, Escape and an outside click close it, 
   assert.equal(await plus.getAttribute('aria-expanded'), 'true');
   assert.match(await page.locator('#nt-agent').innerText(), /Agent terminal/);
   assert.match(await page.locator('#nt-web').innerText(), /Website/);
-  assert.equal(await page.locator('#nt-docker').getAttribute('aria-disabled'), 'true', 'Linux app is greyed out');
-  assert.match(await page.locator('#nt-docker').innerText(), /coming soon/);
+  assert.equal(await menu.locator('[role="menuitem"]').count(), 3, 'Agent terminal, Website and Document');
   await shot('17-newtab-menu');
   await page.keyboard.press('Escape');
   await menu.waitFor({ state: 'hidden' });
@@ -926,15 +952,10 @@ test('the + menu: opens under the button, Escape and an outside click close it, 
   const p = await mainAreaPoint();
   await page.mouse.click(p.x, p.y);
   await menu.waitFor({ state: 'hidden' });
-  // The greyed-out Linux app item does nothing: no tab, no dialog.
+  assert.equal(await tabCount(), n0, 'no tab from a menu that was only opened');
+  // Agent terminal opens the Start an agent dialog, and the menu closes.
   await plus.click();
   await menu.waitFor({ state: 'visible' });
-  // aria-disabled makes Playwright wait for an enabled item, so this click is forced: it reaches the item like a real tap.
-  await page.click('#nt-docker', { force: true });
-  await sleep(200);
-  assert.equal(await tabCount(), n0, 'no tab from the Linux app item');
-  assert.equal(await page.locator('.modal').count(), 0, 'and no dialog');
-  // Agent terminal opens the Start an agent dialog, and the menu closes.
   await page.click('#nt-agent');
   await page.locator('.modal h2', { hasText: 'Start an agent' }).waitFor();
   await menu.waitFor({ state: 'hidden' });
@@ -1073,7 +1094,7 @@ test('agent list shows names, status chips and the attention agent first', async
 // agents at the time of the check, so earlier tests that start or stop agents do not break it.
 const workingNow = () => mock.state.agents.filter((a) => a.status === 'working');
 const workingWords = (n) => (n === 0 ? 'No agents working' : n === 1 ? '1 agent working' : n + ' agents working');
-const modelWords = { 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-fable-5-1': 'Fable 5.1', 'claude-fable-5-2': 'Fable 5.2' };
+const modelWords = { 'claude-opus-5-6': 'Opus 5.6', 'claude-sonnet-5-6': 'Sonnet 5.6', 'claude-haiku-5-5': 'Haiku 5.5', 'claude-fable-5-1': 'Fable 5.1', 'claude-fable-5-2': 'Fable 5.2' };
 test('agents working: the tab row label counts the working agents, hover and a tap show the list, and none working says so', async () => {
   await closeDrawer();
   const label = page.locator('#agents-working');
@@ -1106,6 +1127,17 @@ test('agents working: the tab row label counts the working agents, hover and a t
   await list.waitFor({ state: 'visible' });
   await page.keyboard.press('Escape');
   await list.waitFor({ state: 'hidden' });
+  // It stays closed while the mouse rests on the label: opening it did not put new elements under the mouse, which would have
+  // counted as the mouse coming in again.
+  const kept = await label.evaluateHandle((el) => [...el.children]);
+  await label.click();
+  await list.waitFor({ state: 'visible' });
+  assert.ok(await label.evaluate((el, was) => was.length > 0 && was.every((c, i) => el.children[i] === c), kept), 'the label keeps its elements');
+  await page.keyboard.press('Escape');
+  await sleep(400);
+  assert.equal(await list.isVisible(), false, 'the list does not open again by itself');
+  // The mouse goes off the label, so the hover below is a new one.
+  await page.mouse.move(away.x, away.y);
   // (d) with no agent working: the label says so, the dot goes, and the list has one row saying so. The agents are put
   // back afterwards.
   const working = workingNow();
@@ -1391,6 +1423,26 @@ test('a project chevron folds its children without selecting the project', async
   await closeDrawer();
 });
 
+test('a change that arrives while a project row is pressed does not take the click away, and is drawn after it', async () => {
+  await openDrawer();
+  const row = page.locator('#project-list .proj[data-project="hover-racer"]');
+  await row.locator('.proj-name').hover();
+  const before = await row.elementHandle();
+  await page.mouse.down();
+  mock.setSettings({});   // the page draws the project list again on this
+  await sleep(200);
+  assert.equal(await before.evaluate((n) => n.isConnected), true, 'the row stays while it is pressed');
+  await page.mouse.up();
+  await until(() => row.evaluate((n) => n.classList.contains('selected')), 'the click picked the project');
+  // Without a press the list is drawn at once, and a press that is over holds nothing back.
+  await sleep(100);
+  const after = await row.elementHandle();
+  mock.setSettings({});
+  await until(() => after.evaluate((n) => !n.isConnected), 'the list is drawn again');
+  await page.locator('#project-list .proj.all').click();
+  await closeDrawer();
+});
+
 test('sort only reorders siblings: a recently worked child stays in its group, and the group moves up among its siblings', async () => {
   await openDrawer();
   const tree = () => page.locator('#project-list > *').evaluateAll((els) => els
@@ -1492,17 +1544,36 @@ test('To do panel: hidden for All projects, lists open items, tick, add, Show do
   await closeDrawer();
 });
 
+test('PM model chip keeps an old session selected without offering it for a new choice', async () => {
+  const current = await page.locator('#pm-model').inputValue();
+  const previous = 'claude2/claude-opus-5-5';
+  const show = (model) => page.evaluate((id) => {
+    A.state.pm = { ...A.state.pm, model: id };
+    A.pm.status();
+  }, model);
+  const sel = page.locator('#pm-model');
+  try {
+    await show(previous);
+    assert.equal(await sel.inputValue(), previous);
+    assert.equal(await sel.locator('option:not([hidden])[value="claude2/claude-opus-5-5"]').count(), 0);
+    assert.equal(await sel.locator('option:not([hidden])[value="claude2/claude-opus-5-6"]').count(), 1);
+  } finally {
+    await show(current);
+  }
+  assert.equal(await sel.locator('option[hidden]').count(), 0);
+});
+
 test('PM model chip is a dropdown: choosing a model shows switching... until pm.status confirms', async () => {
   const sel = page.locator('#pm-model');
   const labels = await sel.locator('option').allInnerTexts();
   const agy = ['Gemini 4 Carbon', 'Gemini 4 Carbon (High)', 'Gemini 4 Carbon (Low)'];
-  assert.deepEqual(labels.slice(0, 6), ['Sonnet 5.5', 'Opus 5.5', 'Haiku 5.5', 'Fable 5.1', 'Fable 5.2', 'GLM 5.3 Flash (opencode)']);
+  assert.deepEqual(labels.slice(0, 6), ['Sonnet 5.6', 'Opus 5.6', 'Haiku 5.5', 'Fable 5.1', 'Fable 5.2', 'GLM 5.3 Flash (opencode)']);
   assert.deepEqual(labels.slice(6, 7), ['Qwen4 35B-A3B (local)']);
   assert.deepEqual(labels.slice(7, 10), ['GPT-6.3 Astra (Codex)', 'GPT-6.2 Astra (Codex)', 'GPT-6.2 Sol (Codex)']);
   assert.deepEqual(labels.slice(10, 15), ['Muse Spark 1.3 (Muse)', 'Muse Spark 1.2 (Muse)', 'Muse Ember 1.1 (Muse)', 'Muse Ember 1.0 (Muse)', 'Muse Wonder 1.0 (Muse)']);
   assert.deepEqual(labels.slice(15, 18), agy);
-  assert.equal(labels.length, 6 + 1 + 3 + 5 + 27 + 5, 'the local model, 3 Codex, 5 Muse and 27 agy models follow the claude and opencode ones, then the 5 Claude 2 ones');
-  assert.deepEqual(labels.slice(-5), ['Sonnet 5.5 · Claude 2', 'Opus 5.5 · Claude 2', 'Haiku 5.5 · Claude 2', 'Fable 5.1 · Claude 2', 'Fable 5.2 · Claude 2']);
+  assert.equal(labels.length, 6 + 1 + 3 + 5 + 21 + 5, 'the local model, 3 Codex, 5 Muse and 21 agy models follow the claude and opencode ones, then the 5 Claude 2 ones');
+  assert.deepEqual(labels.slice(-5), ['Sonnet 5.6 · Claude 2', 'Opus 5.6 · Claude 2', 'Haiku 5.5 · Claude 2', 'Fable 5.1 · Claude 2', 'Fable 5.2 · Claude 2']);
   await sel.waitFor();
   await sel.selectOption('claude-fable-5-1');
   await page.locator('#pm-model-note').waitFor({ timeout: 2000 });
@@ -1515,10 +1586,10 @@ test('PM model chip is a dropdown: choosing a model shows switching... until pm.
   assert.equal(await sel.isDisabled(), false);
   await page.locator('.system-line', { hasText: 'Switched to claude-fable-5-1' }).waitFor();
   await shot('03i-model-fable');
-  await sel.selectOption('claude-sonnet-5-5');
+  await sel.selectOption('claude-sonnet-5-6');
   await page.locator('#pm-model-note').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => {});
-  await until(() => mock.state.pm.model === 'claude-sonnet-5-5', 'back on Sonnet');
-  await until(async () => (await sel.inputValue()) === 'claude-sonnet-5-5', 'dropdown shows Sonnet');
+  await until(() => mock.state.pm.model === 'claude-sonnet-5-6', 'back on Sonnet');
+  await until(async () => (await sel.inputValue()) === 'claude-sonnet-5-6', 'dropdown shows Sonnet');
   // Fable 5.2: same flow, then back to Sonnet.
   await sel.selectOption('claude-fable-5-2');
   await page.locator('#pm-model-note').waitFor({ timeout: 2000 });
@@ -1527,9 +1598,9 @@ test('PM model chip is a dropdown: choosing a model shows switching... until pm.
   await page.locator('#pm-model-note').waitFor({ state: 'hidden', timeout: 5000 });
   assert.equal(await sel.inputValue(), 'claude-fable-5-2');
   await page.locator('.system-line', { hasText: 'Switched to claude-fable-5-2' }).waitFor();
-  await sel.selectOption('claude-sonnet-5-5');
-  await until(() => mock.state.pm.model === 'claude-sonnet-5-5', 'back on Sonnet after Fable 5.2');
-  await until(async () => (await sel.inputValue()) === 'claude-sonnet-5-5', 'dropdown shows Sonnet after Fable 5.2');
+  await sel.selectOption('claude-sonnet-5-6');
+  await until(() => mock.state.pm.model === 'claude-sonnet-5-6', 'back on Sonnet after Fable 5.2');
+  await until(async () => (await sel.inputValue()) === 'claude-sonnet-5-6', 'dropdown shows Sonnet after Fable 5.2');
 });
 
 test('PM effort select sits next to the model: low for Fable, changing it sends PUT /api/pm/effort until pm.status confirms', async () => {
@@ -1543,8 +1614,8 @@ test('PM effort select sits next to the model: low for Fable, changing it sends 
   const b = await effort.boundingBox();
   assert.ok(Math.abs(a.y - b.y) < 12, 'same row');
   assert.ok(b.x > a.x, 'after the model chip');
-  // Sonnet has no effort by default: the select says Default.
-  assert.equal(await effort.inputValue(), '');
+  // Sonnet 5.6 runs at medium by default.
+  assert.equal(await effort.inputValue(), 'medium');
   // Fable runs at low by default, and the select shows that.
   await model.selectOption('claude-fable-5-2');
   await until(async () => (await model.inputValue()) === 'claude-fable-5-2', 'model shows Fable 5.2');
@@ -1568,10 +1639,10 @@ test('PM effort select sits next to the model: low for Fable, changing it sends 
   await page.locator('#pm-effort-note').waitFor({ state: 'hidden', timeout: 5000 });
   assert.equal(await effort.inputValue(), 'max');
   assert.equal(await effort.isDisabled(), false);
-  // A model change without an effort clears it, so Sonnet shows Default again.
-  await model.selectOption('claude-sonnet-5-5');
-  await until(() => mock.state.pm.model === 'claude-sonnet-5-5', 'back on Sonnet');
-  await until(async () => (await effort.inputValue()) === '', 'Sonnet shows Default');
+  // A model change without an effort clears it, so Sonnet shows medium again.
+  await model.selectOption('claude-sonnet-5-6');
+  await until(() => mock.state.pm.model === 'claude-sonnet-5-6', 'back on Sonnet');
+  await until(async () => (await effort.inputValue()) === 'medium', 'Sonnet shows medium');
 });
 
 test('headed agent opens a terminal tab: output shows and typing echoes', async () => {
@@ -1670,7 +1741,7 @@ test('settings modal opens, edits and saves with PUT /api/settings', async () =>
   await page.waitForSelector('.modal.wide');
   await shot('08-settings');
   const selects = page.locator('.modal select');
-  await selects.nth(0).selectOption('claude-opus-5-5');            // PM model
+  await selects.nth(0).selectOption('claude-opus-5-6');            // PM model
   await page.locator('.modal input[type=range]').nth(0).fill('1.25'); // speed
   await page.locator('.modal .key-capture').nth(0).click();         // PTT key capture
   await page.keyboard.press('F9');
@@ -1682,12 +1753,12 @@ test('settings modal opens, edits and saves with PUT /api/settings', async () =>
   await page.locator('.modal .modal-actions button', { hasText: 'Save' }).click();
   await page.waitForSelector('.modal', { state: 'detached' });
   const put = await until(() => mock.seen.settingsPuts.at(-1), 'settings PUT');
-  assert.equal(put.pm.model, 'claude-opus-5-5');
+  assert.equal(put.pm.model, 'claude-opus-5-6');
   assert.equal(put.voice.speed, 1.25);
   assert.equal(put.voice.pttKey, 'F9');
   assert.equal(put.voice.toggleShortcut, 'CommandOrControl+Shift+V');
   assert.equal(put.ui.terminalFontSize, 17);
-  assert.equal(mock.state.settings.pm.model, 'claude-opus-5-5');
+  assert.equal(mock.state.settings.pm.model, 'claude-opus-5-6');
   // put the hold-to-talk key back for the voice tests
   await openDrawer();
   await page.click('#btn-settings');
@@ -1817,16 +1888,22 @@ test('hands-free and the speaker toggle talk to the backend', async () => {
   await until(() => mock.state.settings.voice.speak === true, 'speak on saved');
 });
 
-test('the driving toggle saves to the backend and follows server changes', async () => {
+test('the driving toggle shows only while the mode is on, and a click turns it off', async () => {
   const driveOn = () => page.locator('#drive-btn').evaluate((b) => b.classList.contains('on') && b.getAttribute('aria-pressed') === 'true');
-  await page.click('#drive-btn');
-  await until(() => mock.state.settings.pm.driving === true, 'driving saved');
+  const shows = () => page.locator('#drive-btn').isVisible();
+  assert.equal(await shows(), false, 'no driving button while the mode is off');
+  mock.setSettings({ pm: { driving: true } });
+  await until(shows, 'the driving button shows once the mode is on');
   await until(driveOn, 'driving button is on');
   await page.locator('#pm-composer').screenshot({ path: path.join(SHOTS, 'drive-desktop.png') });
-  // The server turns it off by itself (a change from another page or the Android Auto app): the button follows, no click.
+  await page.click('#drive-btn');
+  await until(() => mock.state.settings.pm.driving === false, 'driving off saved');
+  await until(async () => !(await shows()), 'the button goes away with the mode');
+  // On and off again by the server (a change from another page): the button follows, no click.
+  mock.setSettings({ pm: { driving: true } });
+  await until(shows, 'the button follows the server on');
   mock.setSettings({ pm: { driving: false } });
-  await until(async () => !(await driveOn()), 'driving button follows the server');
-  assert.equal(mock.state.settings.pm.driving, false);
+  await until(async () => !(await shows()), 'the button follows the server off');
 });
 
 test('Pop out opens a real terminal window attached to the agent tmux session', async () => {
@@ -1965,9 +2042,9 @@ test('usage strip: one segment per AI provider, inside the top bar in its own ro
   await page.waitForSelector('#usage-strip .usage-seg');
   const ids = await page.locator('#usage-strip .usage-seg').evaluateAll((els) => els.map((e) => e.dataset.provider));
   // The default providers (ui.usageProviders) that have a segment here. ElevenLabs is in the default list too, but the mock has
-  // no ElevenLabs key file, so the backend sends no ElevenLabs segment and the strip skips it. DeepSeek, Nemotron and Meta are off until ticked.
-  // Claude first, then Gemini and the other providers in order, and each local GPU is its own item (data-gpu). Items that do not fit stay in the DOM, hidden.
-  assert.deepEqual(ids, ['claude', 'gemini', 'openrouter', 'runpod', 'local', 'local']);
+  // no ElevenLabs key file, so the backend sends no ElevenLabs segment and the strip skips it.
+  // Codex first, then Gemini and the other providers in order, and each local GPU is its own item (data-gpu). Items that do not fit stay in the DOM, hidden.
+  assert.deepEqual(ids, ['codex', 'gemini', 'openrouter', 'runpod', 'local', 'local']);
   assert.deepEqual(await page.locator('#usage-strip .usage-seg[data-provider="local"]').evaluateAll((els) => els.map((e) => e.dataset.gpu)), ['0', '1']);
   assert.equal(await page.locator('#topbar #usage-strip').count(), 1, 'the strip is inside the top bar');
   const bar = await page.locator('#topbar').boundingBox();
@@ -1993,25 +2070,24 @@ test('usage strip: one segment per AI provider, inside the top bar in its own ro
   assert.ok(appBox.y >= bar.y + bar.height - 0.5, 'the app starts below the bar: ' + JSON.stringify(appBox));
   assert.equal(await stripOnTop(), true);
   // Every visible item fits on the strip: nothing scrolls sideways or gets cut off on the right, every visible item lies inside
-  // the strip box, and the visible items share one row. Claude's item is always among them.
+  // the strip box, and the visible items share one row. The first item (Codex) is always among them.
   const fit = await usageFit();
   assert.ok(fit.sw <= fit.cw, 'strip scrolls sideways: ' + JSON.stringify(fit));
   assert.deepEqual(fit.outside, [], 'a visible item is cut off by the strip: ' + JSON.stringify(fit));
   assert.ok(fit.rowSpread <= 2, 'the visible items share one row: ' + JSON.stringify(fit));
-  assert.equal(await usageSeg('claude').evaluate((e) => getComputedStyle(e).display !== 'none'), true, 'Claude is never hidden');
+  assert.equal(await usageSeg('codex').evaluate((e) => getComputedStyle(e).display !== 'none'), true, 'the first provider is never hidden');
   await shot('usage-desktop');
 });
 
-test('usage strip: Claude shows the 7d window and the Fable window as percents only', async () => {
-  const text = await usageText('claude');
-  assert.match(text, /Claude 92%/, 'the 7d window is the weekly percent: ' + text);
-  assert.match(text, /Fable 10%/, 'the 7d Fable window is on the strip: ' + text);
-  // No 5h window, no reset time, no bar and no other model window on the strip; they stay in the panel and the tooltip.
-  assert.doesNotMatch(text, /5h/, 'no 5h segment on the strip (the plan has no 5h limit): ' + text);
+test('usage strip: the first provider (Codex) shows its 7d window as a percent only, and there is no Claude item', async () => {
+  const text = await usageText('codex');
+  assert.match(text, /Codex 92%/, 'the 7d window is the weekly percent: ' + text);
+  assert.equal(await usageSeg('claude').count(), 0, 'Anvil has no Claude usage');
+  // No 5h window, no reset time and no bar on the strip; they stay in the panel and the tooltip.
+  assert.doesNotMatch(text, /5h/, 'no 5h segment on the strip: ' + text);
   assert.doesNotMatch(text, /7d/, 'no 7d label on the strip, only the percent: ' + text);
   assert.doesNotMatch(text, /↻/, 'no reset time on the strip: ' + text);
-  assert.doesNotMatch(text, /Opus/, 'no other model window on the strip: ' + text);
-  assert.equal(await usageSeg('claude').locator('.usage-win.sev-critical').count(), 1, 'the 7d window is critical');
+  assert.equal(await usageSeg('codex').locator('.usage-win.sev-critical').count(), 1, 'the 7d window is critical');
 });
 
 test('usage strip: RunPod is stale (dimmed, tagged) and keeps its numbers; OpenRouter and Local say their piece', async () => {
@@ -2036,31 +2112,29 @@ test('usage strip: RunPod is stale (dimmed, tagged) and keeps its numbers; OpenR
   assert.doesNotMatch(await gpu0.textContent(), /Local/, 'no Local name on the GPU item');
 });
 
-test('usage strip: DeepSeek, Nemotron and Meta are off the strip until ticked in Settings > Interface, and the tick shows after Save', async () => {
-  for (const id of ['deepseek', 'nemotron', 'meta']) assert.equal(await usageSeg(id).count(), 0, id + ' is not on the strip by default');
+test('usage strip: a provider unticked in Settings > Interface leaves the strip after Save', async () => {
   await openDrawer();
   await page.click('#btn-settings');
   await page.waitForSelector('.modal.wide');
-  // The switch rows sit in the Usage strip field; clicking the row ticks its box.
+  // The switch rows sit in the Usage strip field; clicking the row unticks its box.
   const row = (name) => page.locator('.modal .field', { hasText: 'Usage strip shows' }).locator('label.switch-row', { hasText: name });
-  assert.equal(await row('DeepSeek').locator('input').isChecked(), false, 'DeepSeek is unticked by default');
-  assert.equal(await row('Claude').locator('input').isChecked(), true, 'Claude is ticked by default');
-  await row('DeepSeek').click();
+  assert.equal(await row('Codex').locator('input').isChecked(), true, 'Codex is ticked by default');
+  assert.equal(await row('Claude').count(), 0, 'no Claude switch');
+  assert.equal(await row('ElevenLabs').count(), 0, 'no ElevenLabs switch without its key');
+  assert.equal(await row('RunPod').locator('input').isChecked(), true, 'RunPod is ticked by default');
+  await row('RunPod').click();
   await page.locator('.modal .modal-actions button', { hasText: 'Save' }).click();
   await page.waitForSelector('.modal', { state: 'detached' });
   const put = await until(() => mock.seen.settingsPuts.at(-1), 'settings PUT');
-  // Saved in the Settings order (Claude, Codex, Gemini, OpenRouter, RunPod, DeepSeek, Nemotron, Meta, Local, ElevenLabs), not the tick order.
-  // Codex and ElevenLabs stay ticked because the defaults include them.
-  assert.deepEqual(put.ui.usageProviders, ['claude', 'codex', 'gemini', 'openrouter', 'runpod', 'deepseek', 'local', 'elevenlabs']);
-  await until(() => usageSeg('deepseek').count().then((n) => n === 1), 'DeepSeek on the strip after Save');
-  assert.match(await usageText('deepseek'), /DS n\/a/);
+  // Saved in the Settings order. ElevenLabs is not listed, so it keeps its default (ticked).
+  assert.deepEqual(put.ui.usageProviders, ['codex', 'gemini', 'openrouter', 'local', 'elevenlabs']);
+  await until(() => usageSeg('runpod').count().then((n) => n === 0), 'RunPod off the strip after Save');
   const ids = await page.locator('#usage-strip .usage-seg').evaluateAll((els) => els.map((e) => e.dataset.provider));
-  assert.deepEqual(ids, ['claude', 'gemini', 'openrouter', 'runpod', 'deepseek', 'local', 'local'], 'the strip keeps the saved order (each GPU is an item)');
-  assert.equal(await usageSeg('nemotron').count(), 0, 'Nemotron stays off');
-  await shot('usage-strip-deepseek');
+  assert.deepEqual(ids, ['codex', 'gemini', 'openrouter', 'local', 'local'], 'the strip keeps the saved order (each GPU is an item)');
+  await shot('usage-strip-unticked');
   // Back to the defaults for the tests after this one.
-  mock.setSettings({ ui: { usageProviders: ['claude', 'gemini', 'openrouter', 'runpod', 'local', 'elevenlabs'] } });
-  await until(() => usageSeg('deepseek').count().then((n) => n === 0), 'DeepSeek off the strip again');
+  mock.setSettings({ ui: { usageProviders: ['codex', 'gemini', 'openrouter', 'runpod', 'local', 'elevenlabs'] } });
+  await until(() => usageSeg('runpod').count().then((n) => n === 1), 'RunPod on the strip again');
 });
 
 test('usage strip stays visible when Settings opens and when the tabs change', async () => {
@@ -2087,7 +2161,7 @@ test('usage strip: a click opens the full panel, Refresh now asks the backend, E
   await page.locator('#usage-strip').click();
   await panel.waitFor({ state: 'visible' });
   const body = await panel.textContent();
-  for (const name of ['Claude', 'Gemini', 'OpenRouter', 'RunPod', 'DeepSeek', 'Nemotron', 'Meta', 'Local']) assert.ok(body.includes(name), name + ' in the panel');
+  for (const name of ['Codex', 'Gemini', 'OpenRouter', 'RunPod', 'Local']) assert.ok(body.includes(name), name + ' in the panel');
   assert.match(body, /12k tokens · 8 turns/, 'Gemini 5h usage in the panel');
   assert.match(body, /184k tokens · 64 turns/, 'Gemini 7d usage in the panel');
   assert.match(body, /Neon/, 'Gemini Neon family in the panel');
@@ -2115,16 +2189,15 @@ test('usage strip: a usage message from the backend redraws the strip', async ()
   const next = structuredClone(original);
   const week = next.providers[0].windows.find((w) => w.label === '7d');
   week.percent = 42;
-  week.severity = null; // no severity from the backend: colour by percent
   mock.setUsage(next);
-  await until(async () => (await usageText('claude')).includes('Claude 42%'), 'strip redrawn from a usage message');
+  await until(async () => (await usageText('codex')).includes('Codex 42%'), 'strip redrawn from a usage message');
   mock.setUsage(original);
-  await until(async () => (await usageText('claude')).includes('Claude 92%'), 'strip back to the first numbers');
+  await until(async () => (await usageText('codex')).includes('Codex 92%'), 'strip back to the first numbers');
 });
 
 test('usage strip: Gemini shows rolling 5h usage, Neon/Carbon tooltip breakdown, and explicit 429 reset countdown', async () => {
   const gem = usageSeg('gemini');
-  assert.match(await usageText('gemini'), /Gemini 12k\/5h/, 'Gemini compact 5h usage right next to Claude');
+  assert.match(await usageText('gemini'), /Gemini 12k\/5h/, 'Gemini compact 5h usage right next to Codex');
   const tip = await gem.getAttribute('title');
   assert.match(tip, /5h: 12k tokens · 8 turns/, 'tooltip shows 5h tokens and turns');
   assert.match(tip, /7d: 184k tokens · 64 turns/, 'tooltip shows 7d tokens and turns');
@@ -2178,6 +2251,8 @@ const rowInView = (id) => page.evaluate((id) => {
   return r.top >= sc.top && r.bottom <= sc.bottom;
 }, id);
 const unreadIds = () => mock.state.unread.items.map((i) => i.id);
+// The group a routine row is in.
+const foldWith = (id) => page.locator('.fold', { has: page.locator(`.row[data-id="${id}"]`) });
 // Waits until the PM has finished its reply (a late echo would add an unread one mid-test), then clears the list.
 const clearUnread = async () => {
   await until(() => mock.state.pm.status === 'idle', 'the PM is idle');
@@ -2284,15 +2359,15 @@ test('unread: a reply flagged for Morgan is amber and sticky; the Needs you pill
   await setFocus(null);
 });
 
-test('unread: a reply on screen with the window focused is read after a second, quiet and question replies too; one out of view stays unread until scrolled into view', async () => {
+test('unread: a reply on screen with the window focused is read after a second, question replies, quiet ones too; one out of view stays unread until scrolled into view', async () => {
   await clearUnread();
   await setFocus(false);
   await scrollChatToEnd();
   const plain = mock.pmEntry('A plain reply Morgan will see.');
-  const quiet = mock.pmEntry('A quiet reply, kept for later.', { quiet: true });
+  const quiet = mock.pmEntry('A quiet question, kept for later?', { quiet: true });
   const question = mock.pmEntry('Shall I go ahead with the build?');
   await until(() => rowHasClass(plain.id, 'unread'), 'the plain reply is marked');
-  await until(() => rowHasClass(quiet.id, 'unread-sticky'), 'the quiet reply is marked');
+  await until(() => rowHasClass(quiet.id, 'unread-sticky'), 'the quiet question is marked');
   await until(() => rowHasClass(question.id, 'unread'), 'the question is marked');
   // Everything is on screen, but the window has no focus: nothing is read.
   await sleep(1500);
@@ -2301,7 +2376,9 @@ test('unread: a reply on screen with the window focused is read after a second, 
   await setFocus(true);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await until(async () => !(await rowHasClass(plain.id, 'unread')), 'the plain reply read on screen with focus');
-  await until(async () => !(await rowHasClass(quiet.id, 'unread')), 'the quiet reply read on screen with focus');
+  await until(async () => !(await rowHasClass(quiet.id, 'unread')), 'the quiet question read on screen with focus');
+  // The question may be under the end of the screen: it is brought on screen.
+  await scrollChatToEnd();
   await until(async () => !(await rowHasClass(question.id, 'unread')), 'the question read on screen with focus');
   assert.deepEqual(unreadIds(), [], 'the server list is empty');
 
@@ -2343,7 +2420,7 @@ test('unread list: the pill opens every unread reply, oldest first, with its tim
   await setFocus(false);
   await scrollChatToEnd();
   const first = mock.pmEntry('First unread: the build passed.');
-  const quiet = mock.pmEntry('Second unread: a quiet note.', { quiet: true });
+  const quiet = mock.pmEntry('Second unread: a quiet question?', { quiet: true });
   const last = mock.pmEntry('Third unread: shall I deploy?');
   await until(() => page.locator('#unread-count').innerText().then((t) => t === '3'), 'three unread');
   await page.locator('#unread-pill').click();
@@ -2396,13 +2473,28 @@ const popoverRows = () => page.locator('#pins-menu .pins-row').evaluateAll((els)
 const popoverOpen = () => page.locator('#pins-menu').isVisible();
 const popoverRow = (id) => page.locator(`#pins-menu .pins-row[data-id="${id}"]`);
 const pinBtn = (id) => pmRow(id).locator('.pin-btn');
+// Clicks a message's pin once the chat stands still with the row in view. A new message makes the chat glide down to it, and a click
+// sent during the glide lands where the pin was a moment before.
+async function clickPin(id) {
+  await until(() => pmRow(id).evaluate(async (row) => {
+    const sc = document.getElementById('pm-scroll');
+    const top = row.getBoundingClientRect().top;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      if (row.getBoundingClientRect().top !== top) return false;
+    }
+    const at = row.getBoundingClientRect(), box = sc.getBoundingClientRect();
+    return at.top >= box.top && at.bottom <= box.bottom;
+  }), 'the chat stands still with the message in view');
+  await pinBtn(id).click();
+}
 
 test('pins: the pin in a time line pins a reply or a picture from Morgan; the Pinned pill counts them; the popover lists the newest pin first', async () => {
   await clearUnread();
   await clearPins();
   assert.equal(await page.locator('#pins-pill').isVisible(), false, 'no Pinned pill with no pins');
   const reply = mock.pmEntry('A reply worth keeping: the install steps are in the next line.');
-  await pinBtn(reply.id).click();
+  await clickPin(reply.id);
   await until(() => pinCount().then((t) => t === '1'), 'one pin counted');
   assert.equal(await page.locator('#pins-pill').isVisible(), true, 'the Pinned pill shows');
   assert.equal(await pinBtn(reply.id).getAttribute('aria-pressed'), 'true');
@@ -2414,7 +2506,7 @@ test('pins: the pin in a time line pins a reply or a picture from Morgan; the Pi
   assert.equal(up.status, 200, JSON.stringify(up.body));
   const owner = mock.ownerEntry('Here is the screenshot I mean.', { images: [{ id: up.body.id, type: 'image/png' }] });
   await pmRow(owner.id).locator('.bubble-pic').waitFor();
-  await pinBtn(owner.id).click();
+  await clickPin(owner.id);
   await until(() => pinCount().then((t) => t === '2'), 'two pins counted');
   assert.deepEqual(pinIds(), [owner.id, reply.id], 'Morgan\'s message is the newest pin');
   // The popover: newest first, with who wrote it and the one-line preview.
@@ -2478,7 +2570,7 @@ test('pins: Jump closes the popover, moves the chat to the pinned reply and flas
   assert.equal(await pinBtn(owner.id).getAttribute('aria-pressed'), 'false', 'the bubble\'s pin is empty again');
   assert.equal(await pinBtn(owner.id).locator('.ico').count(), 1);
   // Unpin from the bubble: the popover closes with the click outside, and the count drops again.
-  await pinBtn(reply.id).click();
+  await clickPin(reply.id);
   await until(() => pinCount().then((t) => t === '1'), 'the bubble unpin counted');
   await until(() => popoverOpen().then((v) => !v), 'a click outside closes the popover');
   assert.equal(await pinBtn(reply.id).getAttribute('aria-pressed'), 'false');

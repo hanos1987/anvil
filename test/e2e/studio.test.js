@@ -16,7 +16,7 @@ const SHOTS = '/tmp/anvil-e2e';
 const DESK = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const SEED_TITLE = 'Getting started';
-const MODES = [['home', 'Home'], ['game', 'Game Studio'], ['doc', 'Doc'], ['web', 'Web'], ['image', 'Image'], ['3d', '3D'], ['views', 'Views'], ['app', 'App'], ['cad', 'CAD']];
+const MODES = [['home', 'Home'], ['web', 'Web'], ['image', 'Image'], ['3d', '3D'], ['views', 'Views']];
 
 let h, desk, deskPage;
 
@@ -91,7 +91,7 @@ const barWithPills = async (pg) => {
     pillMids: pills.map((p) => Math.round(r(p).top + r(p).height / 2)),
     menuMid: Math.round(menu.top + menu.height / 2),
   };
-  // The first AI provider in the strip (Claude's) keeps its whole width beside the switcher and the pills.
+  // The first AI provider in the strip keeps its whole width beside the switcher and the pills.
   const first = document.querySelector('#usage-strip .usage-seg.usage-first');
   out.firstWhole = !first || r(first).right <= strip.right + 0.5;
   out.first = first ? [r(first).left, r(first).right, strip.left, strip.right] : null;
@@ -133,11 +133,11 @@ after(async () => {
   if (h) await h.close();
 });
 
-test('the switcher shows Home, Game Studio and Studios on one row beside the wordmark, Home on', async () => {
+test('the switcher shows Home and Studios on one row beside the wordmark, Home on', async () => {
   const pg = deskPage;
-  // The bar: Home, Game Studio and the Studios button. The Studios modes are in its menu (closed), in the same order as before.
+  // The bar: Home and the Studios button. The Studios modes are in its menu (closed).
   const tabs = pg.locator('#mode-tabs > *');
-  assert.deepEqual(await tabs.allTextContents(), ['Home', 'Game Studio', 'Studios']);
+  assert.deepEqual(await tabs.allTextContents(), ['Home', 'Studios']);
   assert.deepEqual(await pg.locator('#mode-switch .mode-tab[data-mode]').evaluateAll((els) => els.map((e) => e.dataset.mode)), MODES.map((m) => m[0]));
   assert.ok(!(await pg.locator('#studios-menu').isVisible()), 'the Studios menu starts closed');
   assert.equal(await pg.locator('#mode-tabs').getAttribute('role'), 'tablist');
@@ -187,7 +187,7 @@ test('Web hides #main and shows the workspace with the PM docked on the right', 
   assert.equal(await pg.locator('#studios-btn').textContent(), 'Studios: Web', 'the Studios button names the mode');
   assert.equal((await pg.locator('#studio-mode-name').textContent()).trim(), 'Web');
   assert.ok(await pg.locator('#web-work').isVisible(), 'Web mode shows its own work area');
-  assert.ok(!(await pg.locator('.studio-card').isVisible()), 'and not the card a mode to come shows');
+  assert.ok(!(await pg.locator('.studio-card').isVisible()), 'and not the card of a mode that did not load');
   for (const name of ['Page', 'History', 'Commands']) assert.ok(await pg.locator(`.studio-left-tab:text-is("${name}")`).isVisible(), name + ' tab');
   assert.equal(await pg.locator('#studio-media-head').getAttribute('aria-expanded'), 'false', 'Media starts folded');
   // The chat is a column on the right of the work column.
@@ -202,7 +202,7 @@ test('Web hides #main and shows the workspace with the PM docked on the right', 
   await shot(pg, 'studio-02-web.png');
 });
 
-test('Web to Image keeps the PM view where it is; Image and 3D are built, App and CAD say they are coming later', async () => {
+test('Web to Image keeps the PM view where it is; Image and 3D show their own work area', async () => {
   const pg = deskPage;
   // Any child added to or taken out of the workspace body or the chat's slot would be a release and a re-attach.
   await pg.evaluate(() => {
@@ -215,14 +215,10 @@ test('Web to Image keeps the PM view where it is; Image and 3D are built, App an
   });
   await clickMode(pg, 'image');
   assert.ok(await pg.locator('#image-work').isVisible(), 'Image mode shows its editor');
-  assert.ok(!(await pg.locator('#studio-card').isVisible()), 'and no coming-later card');
-  await clickMode(pg, 'app');
-  assert.equal((await pg.locator('#studio-card-text').textContent()).trim(), 'App mode is coming later.');
-  await clickMode(pg, 'cad');
-  assert.equal((await pg.locator('#studio-card-text').textContent()).trim(), 'CAD mode is coming later.');
+  assert.ok(!(await pg.locator('.studio-card').isVisible()), 'and no card');
   await clickMode(pg, '3d');
   assert.ok(await pg.locator('#three-work').isVisible(), '3D mode shows its view');
-  assert.ok(!(await pg.locator('#studio-card').isVisible()), 'and no coming-later card');
+  assert.ok(!(await pg.locator('.studio-card').isVisible()), 'and no card');
   await clickMode(pg, 'image');
   const kept = await pg.evaluate(() => {
     window.__obs.disconnect();
@@ -233,9 +229,9 @@ test('Web to Image keeps the PM view where it is; Image and 3D are built, App an
   const w = await where(pg);
   assert.equal(w.mode, 'image');
   assert.ok(w.pmInStudio && w.pmShown);
-  // The arrow keys move along the bar: Home and Game Studio pick the mode, and the Studios button only takes the focus. In its menu
+  // The arrow keys move along the bar: Home picks its mode, and the Studios button only takes the focus. In its menu
   // the arrows move from item to item, and Enter picks.
-  await pg.locator('#mode-tabs .mode-tab[data-mode="game"]').focus();
+  await pg.locator('#mode-tabs .mode-tab[data-mode="home"]').focus();
   await pg.keyboard.press('ArrowRight');
   assert.equal((await where(pg)).mode, 'image', 'the Studios button takes the focus without a pick');
   await pg.keyboard.press('ArrowDown');
@@ -314,9 +310,26 @@ test('on a phone the top bar has no switcher (the drawer\'s select picks the mod
   assert.ok(!(await pg.locator('#mode-switch').isVisible()), 'the top bar has no switcher on a phone');
   assert.ok(!(await pg.locator('#mode-tabs').isVisible()), 'the segmented row is hidden on a phone');
   assert.deepEqual(await pg.locator('#drawer-mode-select option').allTextContents(), MODES.map((m) => m[1]));
-  // The top bar is the one from before the modes: the strip has its old width (244 px at 390) and the wordmark shows.
-  const strip = await pg.locator('#usage-strip').evaluate((el) => el.getBoundingClientRect().width);
-  assert.ok(strip >= 240, `the usage strip keeps its width on a phone (${strip} px)`);
+  // The top bar is the one from before the modes: the strip has its old room (244 px at 390) and the wordmark shows. The strip is
+  // as wide as the items it shows, so its room is measured with the strip stretched over its whole place in the bar. The first
+  // provider is whole, with its name, and an item is hidden only when it does not fit that room.
+  const strip = await pg.locator('#usage-strip').evaluate((el) => {
+    const width = (n) => n.getBoundingClientRect().width;
+    const out = { own: width(el) };
+    const first = el.querySelector('.usage-seg.usage-first');
+    out.firstWhole = first.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5 && width(first.querySelector('.usage-name')) > 0;
+    el.style.width = '100%';
+    out.room = width(el);
+    const next = el.querySelector('.usage-seg.usage-off');
+    if (next) next.classList.remove('usage-off');
+    out.nextFits = !!next && el.scrollWidth <= el.clientWidth;
+    if (next) next.classList.add('usage-off');
+    el.style.width = '';
+    return out;
+  });
+  assert.ok(strip.room >= 240, `the usage strip keeps its room on a phone (${JSON.stringify(strip)})`);
+  assert.ok(strip.firstWhole, `the first provider is whole, with its name (${JSON.stringify(strip)})`);
+  assert.ok(!strip.nextFits, `the strip hides no item that would fit (${JSON.stringify(strip)})`);
   assert.ok(await pg.locator('#wordmark').isVisible(), 'the wordmark shows beside the menu button');
   const bar = await pg.locator('#topbar').evaluate((el) => el.getBoundingClientRect().height);
   assert.ok(bar <= 46, `the phone top bar stays one row (${bar} px)`);

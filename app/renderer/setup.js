@@ -1,37 +1,35 @@
 'use strict';
 // Anvil renderer: the first-run flow. While GET /api/setup says setup is not done (done: false), the page shows this
-// full-page flow instead of the normal UI: step 1 plugs in an agent (one card per carrier, each with its login), step 2
-// chooses what Anvil may do (PUT /api/setup/permissions), step 3 picks the PM's model and starts (POST /api/setup/done).
-// Settings has a First run section that opens steps 1 and 2 again (A.setup.open); then the flow closes after step 2.
+// full-page flow instead of the normal UI: step 1 is the list of AI names (server/carrier-defs.js), step 2 chooses what Anvil
+// may do (PUT /api/setup/permissions), step 3 picks the PM's model and starts (POST /api/setup/done). A click on a name steps
+// aside for a terminal tab that installs and signs in (server/carrier-connect.js), with a slim bar above it; the flow comes back
+// by itself after the sign-in. Settings has a First run section that opens steps 1 and 2 again (A.setup.open); then the list has
+// its "More" part too, a sign-in returns to the list, and the flow closes after step 2.
 (function (A) {
   const S = (A.setup = {});
-  // The cards in the order the owner sees them. A carrier the server adds later goes after these.
-  const ORDER = ['claude', 'codex', 'agy', 'opencode', 'muse', 'openrouter', 'local'];
-  // The CLI login of each agent, named on its card as the command to run in a terminal (the plan's First run table).
-  const LOGIN_CMD = { claude: 'claude auth login', codex: 'codex login --device-auth', agy: 'agy login --no-browser', opencode: 'opencode auth login', muse: 'muse login' };
-  const STEP_NAMES = ['Plug in your agent', 'Choose what Anvil may do', 'Start'];
-  // The sign-in states that are still going on; the others end the session.
-  const OPEN = ['waiting-link', 'show-link', 'show-code', 'need-paste'];
+  const STEP_NAMES = ['Pick your AI', 'Choose what Anvil may do', 'Start'];
   const POLL_MS = 1000;
+  const FEW = 4; // models shown for one AI before "Show all"
 
   let data = null;       // the last GET /api/setup
   let step = 1;
   let reopened = false;  // opened from Settings: the flow closes after step 2 instead of going on
   let root = null;       // the overlay
-  let cards = null;      // carrier id -> card, made once per open of the flow
+  let cards = null;      // carrier id -> its row in the list, made once per open of the flow
   let perm = null;       // step 2: { values, list } built from GET /api/setup
   let pmPick = null;     // step 3: the model id picked
-  const sessions = {};   // carrier id -> the sign-in going on: { session, state, url, code, message, timer, busy }
+  let chosen = null;     // the AI signed in to last: step 3 picks its model first
+  let live = null;       // the login tab on show: { id, options, agentId, timer, busy, bar }
   const keyOpen = {};    // carrier id -> true once its "use an API key" box is opened
 
   const byId = (id) => ((data && data.carriers) || []).find((c) => c.id === id);
-  const connected = () => ((data && data.carriers) || []).filter((c) => c.connected);
+  // The first run shows the main names only; opened from Settings, all of them.
+  const shown = () => ((data && data.carriers) || []).filter((c) => reopened || c.firstRun);
+  // The AIs signed in to that can run the PM: a key for the usage meter does not count.
+  const connected = () => shown().filter((c) => c.connected && isCli(c));
   const carrierName = (id) => (byId(id) || {}).name || id;
-  // The model ids name their agent by prefix ("codex/..."); a plain id is Claude's.
-  const carrierOf = (id) => (id.includes('/') ? id.split('/')[0] : 'claude');
-  // A CLI carrier (not a key or a URL) that is not installed: its card shows the install command and stays grey.
-  const isCli = (c) => c.flow !== 'key' && c.flow !== 'url';
-  const missing = (c) => c.installed === false && isCli(c);
+  // A CLI (not only a key): it is installed and signed in to in a terminal tab.
+  const isCli = (c) => c.flow === 'terminal';
   const hint = (text) => A.el('p', { class: 'setup-hint', text });
 
   // Called once at startup (app.js). Shows the flow when the server says setup is not done. Any other answer, or no answer
@@ -47,6 +45,7 @@
   // Opens the flow at step 1 or 2 from Settings.
   S.open = async (n) => {
     try { data = await A.get('/api/setup'); } catch (err) { A.toast('error', 'Could not load the first-run steps: ' + err.message); return; }
+    if (live) endConnect(live);
     reopened = true;
     step = n === 2 ? 2 : 1;
     show();
@@ -66,7 +65,6 @@
     render();
   }
   function hide() {
-    for (const id of Object.keys(sessions)) endSession(id, true);
     if (root) root.classList.add('hidden');
   }
   function goTo(n) {
@@ -93,10 +91,12 @@
     const h = root.querySelector('h1');
     if (h) { h.setAttribute('tabindex', '-1'); h.focus({ preventScroll: true }); }
   }
-  // Next on step 1 waits for one connected agent.
+  // Next on step 1 waits for one AI that is signed in.
   function updateNav() {
     const go = root && root.querySelector('#setup-next');
     if (go && step === 1) go.disabled = !connected().length;
+    // Start waits for the lists of models (loadModels).
+    if (go && step === 3) go.disabled = true;
   }
   const showErr = (msg) => {
     const e = root.querySelector('#setup-error');
@@ -105,180 +105,172 @@
     e.classList.toggle('hidden', !msg);
   };
 
-  // ---- step 1: the agent cards ------------------------------------------------------------------------
+  // ---- step 1: the list of names -----------------------------------------------------------------------
   function stepAgents() {
-    const ids = [...ORDER, ...((data && data.carriers) || []).map((c) => c.id)].filter((id, i, all) => byId(id) && all.indexOf(id) === i);
+    const rows = (first) => shown().filter((c) => !!c.firstRun === first).map((c) => cardFor(c.id).el);
+    const more = rows(false);
     return A.el('section', { class: 'setup-step', 'aria-labelledby': 'setup-h' },
-      A.el('h1', { id: 'setup-h', text: 'Plug in your agent' }),
-      A.el('p', { class: 'setup-lead', text: 'Log in to at least one agent. You pick the Project Manager\'s model in the last step.' }),
-      A.el('div', { class: 'setup-cards' }, ids.map((id) => cardFor(id).el)));
+      A.el('h1', { id: 'setup-h', text: 'Pick your AI' }),
+      A.el('p', { class: 'setup-lead', text: 'Click a name. Anvil opens a terminal and runs the commands shown under it, and you sign in there. You only need one.' }),
+      A.el('div', { class: 'setup-list' }, rows(true)),
+      ...(more.length ? [A.el('h2', { class: 'setup-more', text: 'More' }), A.el('div', { class: 'setup-list' }, more)] : []));
   }
 
-  // One card, made once. Its inputs stay in the page while its state changes, so typing is not lost.
-  // Text with a CLI command inside it. The command is a <code> in the monospace font, so "--device-auth" keeps both dashes.
-  function withCmd(before, cmd, after) {
-    return A.el('span', {}, before, A.el('code', { class: 'setup-inline-cmd', text: cmd }), after);
-  }
-
+  // One row, made once. Its inputs stay in the page while its state changes, so typing is not lost.
   function cardFor(id) {
     if (cards[id]) return cards[id];
-    const name = A.el('h2', { class: 'setup-card-name' });
+    const name = A.el('span', { class: 'setup-ai-name' });
     const chip = A.el('span', { class: 'setup-chip' });
+    const pick = A.el('button', { class: 'setup-ai-pick', type: 'button', onclick: () => pickAi(id) }, name, chip, A.el('span', { class: 'setup-ai-go', 'aria-hidden': 'true', text: '\u203a' }));
     const note = A.el('p', { class: 'setup-note' });
-    const detail = A.el('p', { class: 'setup-detail' });
-    const cliCmd = A.el('code', { class: 'setup-cmd' });
-    const cliRow = A.el('div', { class: 'setup-row' }, cliCmd,
-      copyButton(() => (byId(id) || {}).installCmd || ''),
-      A.el('button', { class: 'btn small', type: 'button', onclick: () => reload() }, 'Check again'));
-    const loginBtn = A.el('button', { class: 'btn primary small', type: 'button', onclick: () => startLogin(id) }, 'Log in');
-    const keyToggle = A.el('button', { class: 'btn small', type: 'button', onclick: () => { keyOpen[id] = true; paintCard(id); cards[id].key.input.focus(); } }, 'Use an API key instead');
-    const actions = A.el('div', { class: 'setup-row' }, loginBtn, keyToggle);
-    const sess = A.el('div', { class: 'setup-session' });
-    const paste = pasteBox(id);
+    const cmds = A.el('code', { class: 'setup-cmd' });
+    const again = A.el('button', { class: 'btn small', type: 'button', onclick: () => connect(id, { again: true }) }, 'Sign in again');
+    const keyToggle = A.el('button', { class: 'btn small', type: 'button', onclick: () => useKey(id) }, 'Use an API key instead');
+    const actions = A.el('div', { class: 'setup-row' }, again, keyToggle);
     const key = keyBox(id);
-    const url = urlBox(id);
-    const term = A.el('div', { class: 'setup-term' },
-      A.el('button', { class: 'btn small', type: 'button', onclick: () => openTerminal(id) }, 'Open in a terminal'),
-      A.el('span', { class: 'setup-hint' }, LOGIN_CMD[id] ? withCmd('Runs ', LOGIN_CMD[id], ' in a terminal tab on this PC.') : 'Opens a terminal tab on this PC.'));
-    const msg = A.el('p', { class: 'setup-msg', role: 'status' });
-    const el = A.el('article', { class: 'setup-card', dataset: { carrier: id } },
-      A.el('div', { class: 'setup-card-head' }, name, chip),
-      note, detail, cliRow, actions, sess, paste.el, key.el, url.el, term, msg);
-    cards[id] = { id, el, name, chip, note, detail, cliCmd, cliRow, loginBtn, keyToggle, actions, sess, paste, key, url, term, msg };
+    const msg = A.el('p', { class: 'setup-msg is-error hidden', role: 'alert' });
+    const el = A.el('article', { class: 'setup-ai', dataset: { carrier: id } }, pick,
+      A.el('div', { class: 'setup-ai-body' }, A.el('div', { class: 'setup-ai-info' }, note, actions), cmds, key.el, msg));
+    cards[id] = { el, name, chip, cmds, note, again, keyToggle, actions, key, msg };
     return cards[id];
   }
 
   function paintAll() {
-    for (const c of (data && data.carriers) || []) cardFor(c.id);
-    for (const id of Object.keys(cards)) paintCard(id);
+    for (const c of (data && data.carriers) || []) { cardFor(c.id); paintCard(c.id); }
   }
 
-  // Shows what the server says about one card. Rebuilds only the parts that change: the sign-in area and the buttons.
+  // Shows what the server says about one row: its state, and the commands a click runs now.
   function paintCard(id) {
     const card = cards[id];
     const c = byId(id);
     if (!card || !c) return;
-    const s = sessions[id];
-    const cli = missing(c);
-    const working = !!s && OPEN.includes(s.state);
+    const cli = isCli(c);
     const keyFlow = c.flow === 'key';
-    const keyShown = keyFlow || (!!c.keyOption && !cli && !!keyOpen[id]);
-    card.el.classList.toggle('is-missing', cli);
     card.el.classList.toggle('is-connected', !!c.connected);
-    card.name.textContent = c.name || id;
-    card.chip.textContent = c.connected ? 'Connected' : cli ? 'Not installed' : 'Not connected';
-    card.chip.className = 'setup-chip' + (c.connected ? ' ok' : cli ? ' off' : '');
-    card.note.textContent = c.note || '';
-    card.detail.textContent = c.detail || '';
-    card.detail.classList.toggle('hidden', !c.detail);
-    card.cliCmd.textContent = c.installCmd || '';
-    card.cliRow.classList.toggle('hidden', !cli);
-    card.loginBtn.textContent = c.connected ? 'Log in again' : 'Log in';
-    card.loginBtn.classList.toggle('hidden', cli || !isCli(c) || working);
-    card.keyToggle.classList.toggle('hidden', !(c.keyOption && !keyFlow && !cli && !keyOpen[id]));
-    card.actions.classList.toggle('hidden', card.loginBtn.classList.contains('hidden') && card.keyToggle.classList.contains('hidden'));
-    card.key.el.classList.toggle('hidden', !keyShown);
-    card.url.el.classList.toggle('hidden', c.flow !== 'url');
-    const srv = (data && data.localServer) || {};
-    if (c.flow === 'url' && !card.url.input.value && srv.url) card.url.input.value = srv.url;
-    const pasteOn = !!s && s.state === 'need-paste';
-    if (pasteOn && card.paste.el.classList.contains('hidden')) setTimeout(() => card.paste.input.focus(), 0);
-    card.paste.el.classList.toggle('hidden', !pasteOn);
-    paintSession(id, card, s);
+    card.name.textContent = c.name;
+    card.chip.textContent = c.detail || (c.connected ? 'Connected' : 'Not connected');
+    card.chip.className = 'setup-chip' + (c.connected ? ' ok' : '');
+    card.note.textContent = [c.pays, c.note].filter(Boolean).join(' ');
+    // One command on each line, in the order they run. Signed in: a click runs nothing.
+    card.cmds.textContent = [...(c.installed ? [] : [c.installCmd]), c.loginCmd, c.statusCmd].join('\n');
+    card.cmds.classList.toggle('hidden', !cli || !!c.connected);
+    card.again.classList.toggle('hidden', !(cli && c.connected));
+    card.keyToggle.classList.toggle('hidden', !(c.keyOption && !keyFlow && !keyOpen[id]));
+    card.actions.classList.toggle('hidden', card.again.classList.contains('hidden') && card.keyToggle.classList.contains('hidden'));
+    card.key.el.classList.toggle('hidden', !(keyFlow || (c.keyOption && keyOpen[id])));
   }
 
-  // The sign-in area of a card: the link, the code, the messages and the buttons for the state it is in.
-  function paintSession(id, card, s) {
-    card.sess.replaceChildren();
-    if (!s) return;
-    const open = OPEN.includes(s.state);
-    const kids = [];
-    if (s.state === 'waiting-link') kids.push(hint('Starting the login...'));
-    if (s.state === 'show-link') kids.push(hint('Open the login page and sign in. The page gives you a code to paste here.'));
-    if (s.state === 'show-code') {
-      kids.push(hint('Open the login page and type this code there. Anvil waits for you.'));
-      if (s.code) kids.push(A.el('div', { class: 'setup-row' }, A.el('code', { class: 'setup-code', text: s.code }), copyButton(() => s.code)));
+  // A click on a name. Signed in already: go on with it. A key: its box. Else the terminal tab.
+  function pickAi(id) {
+    const c = byId(id);
+    if (!isCli(c)) { cards[id].key.input.focus(); return; }
+    if (!c.connected) { connect(id, {}); return; }
+    chosen = id;
+    if (reopened) rereadModels(id);
+    else goTo(2);
+  }
+  // The key box needs the program, so a missing one is installed first, in the terminal tab.
+  function useKey(id) {
+    if (!byId(id).installed) { connect(id, { installOnly: true }); return; }
+    openKey(id);
+  }
+  function openKey(id) {
+    keyOpen[id] = true;
+    paintCard(id);
+    cards[id].key.input.focus();
+  }
+  async function rereadModels(id) {
+    try {
+      const r = await A.post(`/api/setup/models/${A.enc(id)}`);
+      A.toast('info', r.listed ? `${carrierName(id)}: ${r.models.length} models in the list.` : r.note, 4000);
+    } catch (err) { A.toast('error', 'Could not read the models: ' + err.message); }
+  }
+
+  // ---- the login tab ----------------------------------------------------------------------------------------
+  // Opens the terminal tab and steps aside: the flow hides, so the terminal is what is on screen, under a slim bar.
+  // options: again (sign in anew), installOnly (stop once the program is there).
+  async function connect(id, options) {
+    if (live) return;
+    const l = (live = { id, options, agentId: null, timer: null, busy: false, bar: null });
+    cards[id].msg.classList.add('hidden');
+    hide();
+    paintBar(l, 'starting', `Opening ${carrierName(id)}...`);
+    try {
+      l.agentId = (await A.post(`/api/setup/connect/${A.enc(id)}`, options)).agentId;
+      // The tab opens by agent id, and the live message about the new agent may still be on its way.
+      const agent = live === l ? await A.get(`/api/agents/${A.enc(l.agentId)}`) : null;
+      // "Back to the list" was pressed while the tab was opening.
+      if (live !== l) { endConnect(l); return; }
+      if (!A.state.agents.some((a) => a.id === agent.id)) A.state.agents.push(agent);
+      A.tabs.open(agent.id);
+      l.timer = setInterval(() => poll(l), POLL_MS);
+    } catch (err) {
+      if (live !== l) return;
+      await Promise.all([endConnect(l), reload()]);
+      show();
+      const { msg } = cards[id];
+      msg.textContent = `Could not open the terminal (${err.message}). You can run the commands above in your own terminal.`;
+      msg.classList.remove('hidden');
     }
-    if (s.state === 'need-paste') kids.push(hint('Paste the code the login page shows into the box below.'));
-    if (s.message) kids.push(A.el('p', { class: s.state === 'error' ? 'setup-msg is-error' : 'setup-msg', role: 'status', text: s.message }));
-    if (open && s.url) kids.push(A.el('a', { class: 'btn primary small setup-link', href: s.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the login page'));
-    const btns = [];
-    if (open) btns.push(A.el('button', { class: 'btn small', type: 'button', onclick: () => cancelLogin(id) }, 'Cancel'));
-    if (s.state === 'error') btns.push(A.el('button', { class: 'btn small primary', type: 'button', onclick: () => { endSession(id, false); startLogin(id); } }, 'Try again'));
-    if (btns.length) kids.push(A.el('div', { class: 'setup-row' }, ...btns));
-    card.sess.append(...kids);
   }
 
-  function copyButton(textOf) {
-    return A.el('button', {
-      class: 'btn small', type: 'button',
-      onclick: () => {
-        const t = textOf();
-        if (!t) return;
-        navigator.clipboard.writeText(t).then(() => A.toast('info', 'Copied.', 2000), () => A.toast('info', t));
-      },
-    }, 'Copy');
+  async function poll(l) {
+    if (l.busy) return;
+    l.busy = true;
+    let r = null;
+    try {
+      r = await A.get(`/api/setup/connect/${A.enc(l.id)}`);
+    } catch (err) {
+      // 404: the server restarted. Anything else is a lost connection, and the next poll asks again.
+      if (err.status === 404) r = { stage: 'closed', message: 'Anvil restarted before the sign-in finished.' };
+    }
+    l.busy = false;
+    if (live !== l || !r) return;
+    if (r.stage === 'done') { finished(l, r.message); return; }
+    // The x on the tab only hides it, so the page sees that by itself.
+    if (r.stage !== 'failed' && r.stage !== 'models' && !A.tabs.map.has(l.agentId)) r = { stage: 'closed', message: 'The terminal tab was closed.' };
+    paintBar(l, r.stage, r.message);
   }
 
-  // ---- logins -------------------------------------------------------------------------------------------
-  async function startLogin(id) {
-    const s = { session: null, state: 'waiting-link', url: '', code: '', message: '', timer: null, busy: false };
-    sessions[id] = s;
-    paintCard(id);
-    let r;
-    try { r = await A.post(`/api/setup/login/${A.enc(id)}/start`); } catch (err) { r = { state: 'error', message: err.message }; }
-    if (sessions[id] !== s) return;
-    s.session = r.session || null;
-    applySession(id, s, r);
-  }
-  // Takes a reply (from start, a poll or a paste) into the session. A finished one ends; an open one is polled once a second.
-  function applySession(id, s, r) {
-    if (sessions[id] !== s) return;
-    s.state = r.state || 'error';
-    s.url = r.url || s.url;
-    s.code = r.code || s.code;
-    s.message = r.message || '';
-    if (s.state === 'done') { endSession(id, false); reload(); return; }
-    if (s.state === 'cancelled') { endSession(id, false); paintCard(id); return; }
-    if (OPEN.includes(s.state) && s.session && !s.timer) s.timer = setInterval(() => pollOnce(id, s), POLL_MS);
-    if (!OPEN.includes(s.state)) { clearInterval(s.timer); s.timer = null; }
-    paintCard(id);
-  }
-  async function pollOnce(id, s) {
-    if (s.busy) return;
-    s.busy = true;
-    let r;
-    try { r = await A.get(`/api/setup/login/${A.enc(id)}/${A.enc(s.session)}`); } catch (err) { r = { state: 'error', message: err.message }; }
-    s.busy = false;
-    applySession(id, s, r);
-  }
-  // Drops a sign-in from the page; with cancel set it also asks the server to stop it.
-  function endSession(id, cancel) {
-    const s = sessions[id];
-    if (!s) return;
-    clearInterval(s.timer);
-    delete sessions[id];
-    if (cancel && s.session) A.post(`/api/setup/login/${A.enc(id)}/${A.enc(s.session)}/cancel`).catch(() => {});
-  }
-  function cancelLogin(id) {
-    const s = sessions[id];
-    endSession(id, true);
-    if (s && cards[id]) paintCard(id);
+  // The bar sits between the tab strip and the view, so it covers nothing.
+  function paintBar(l, stage, message) {
+    if (!l.bar) {
+      l.text = A.el('span', { class: 'setup-bar-text', role: 'status' });
+      l.retry = A.el('button', { class: 'btn primary small hidden', type: 'button', id: 'setup-bar-retry', onclick: () => endConnect(l).then(() => connect(l.id, l.options)) }, 'Try again');
+      l.bar = A.el('div', { class: 'setup-bar', id: 'setup-bar', role: 'region', 'aria-label': 'Sign-in' }, l.text, l.retry,
+        A.el('button', { class: 'btn small', type: 'button', id: 'setup-bar-back', onclick: () => backToList(l) }, 'Back to the list'));
+      A.$('#views').before(l.bar);
+    }
+    const stopped = stage === 'failed' || stage === 'closed';
+    if (l.text.textContent !== message) l.text.textContent = message;
+    l.bar.classList.toggle('is-error', stopped);
+    l.retry.classList.toggle('hidden', !stopped);
   }
 
-  function pasteBox(id) {
-    const input = A.el('input', { class: 'input', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: 'Paste the code', 'aria-label': 'Code from the login page' });
-    const form = A.el('form', { class: 'setup-form hidden', novalidate: true }, input, A.el('button', { class: 'btn primary small', type: 'submit' }, 'Send code'));
-    form.addEventListener('submit', (e) => {
-      e.preventDefault();
-      const code = input.value.trim();
-      input.value = '';   // the code does not stay in the page
-      const s = sessions[id];
-      if (!code || !s || !s.session) return;
-      A.post(`/api/setup/login/${A.enc(id)}/${A.enc(s.session)}/paste`, { code })
-        .then((r) => applySession(id, s, r), (err) => applySession(id, s, { state: s.state, message: err.message }));
-    });
-    return { el: form, input };
+  // Drops the bar and closes the login tab, here and on the server (which also ends what runs in it).
+  function endConnect(l) {
+    clearInterval(l.timer);
+    if (l.bar) l.bar.remove();
+    if (live === l) live = null;
+    if (!l.agentId) return Promise.resolve();
+    A.tabs.close(l.agentId);
+    return A.post(`/api/setup/connect/${A.enc(l.id)}/close`).catch(() => {});
+  }
+  async function backToList(l) {
+    const closed = endConnect(l);
+    step = 1;
+    show();
+    await closed;
+    reload();
+  }
+  // Signed in: the first run goes on to the permissions; opened from Settings, back to the list.
+  async function finished(l, message) {
+    await Promise.all([endConnect(l), reload()]);
+    step = reopened || l.options.installOnly ? 1 : 2;
+    show();
+    if (l.options.installOnly) { openKey(l.id); return; }
+    chosen = l.id;
+    if (reopened) A.toast('info', message, 4000);
   }
 
   // The API key box. The key is sent and then cleared; after the save only the fingerprint stays on the page.
@@ -296,6 +288,7 @@
       try {
         const r = await A.post(`/api/setup/key/${A.enc(id)}`, { key });
         status.textContent = 'Saved. Key fingerprint: ' + r.fingerprint;
+        chosen = id;
         await reload();
       } catch (err) {
         status.textContent = err.message;
@@ -306,51 +299,10 @@
     return { el: form, input, status };
   }
 
-  // The address box of a local model server (flow url).
-  function urlBox(id) {
-    const input = A.el('input', { class: 'input', type: 'url', autocomplete: 'off', spellcheck: 'false', placeholder: 'http://127.0.0.1:8080/v1', 'aria-label': 'Server address' });
-    const status = A.el('p', { class: 'setup-hint', role: 'status' });
-    const go = A.el('button', { class: 'btn primary small', type: 'submit' }, 'Check and save');
-    const form = A.el('form', { class: 'setup-form hidden', novalidate: true }, input, go, status);
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const url = input.value.trim();
-      if (!url) { status.textContent = 'Type the address first.'; return; }
-      go.disabled = true;
-      status.textContent = 'Checking...';
-      try {
-        const r = await A.put('/api/setup/local-server', { url });
-        const n = Array.isArray(r.models) ? r.models.length : 0;
-        status.textContent = n ? `Connected. ${n} model${n === 1 ? '' : 's'} found.` : 'Connected.';
-        await reload();
-      } catch (err) {
-        status.textContent = err.message;
-      } finally {
-        go.disabled = false;
-      }
-    });
-    return { el: form, input, status };
-  }
-
-  // "Open in a terminal": the server opens the CLI's login in a terminal tab. When it cannot, the card says the command to run.
-  async function openTerminal(id) {
-    const card = cards[id];
-    card.msg.classList.remove('is-error');
-    card.msg.textContent = 'Opening a terminal...';
-    try {
-      const r = await A.post(`/api/setup/login/${A.enc(id)}/terminal`);
-      card.msg.textContent = 'Opened in a terminal tab. Come back here when the login is done.';
-      if (r && r.agentId) A.tabs.open(r.agentId);
-    } catch (err) {
-      card.msg.classList.add('is-error');
-      card.msg.replaceChildren(`Could not open a terminal from here (${err.message}). Run `, A.el('code', { class: 'setup-inline-cmd', text: LOGIN_CMD[id] || 'the login command' }), ' in a terminal on this PC.');
-    }
-  }
-
-  // Fetches the state again and repaints the cards and the Next button.
+  // Fetches the state again and repaints the list and the Next button.
   async function reload() {
     try { data = await A.get('/api/setup'); } catch (err) { A.toast('error', 'Could not reach the server: ' + err.message); return; }
-    if (!root || root.classList.contains('hidden')) return;
+    if (!S.isOpen()) return;
     paintAll();
     updateNav();
   }
@@ -450,27 +402,47 @@
 
   // ---- step 3: the PM's model and the start -----------------------------------------------------------
   function stepStart() {
-    const ok = connected().map((c) => c.id);
-    // A short list: up to three models for each connected agent, in the order the settings list them.
-    const perAgent = {};
-    const picks = (A.PM_MODELS || []).filter(([id]) => ok.includes(carrierOf(id))).filter(([id]) => {
-      const k = carrierOf(id);
-      perAgent[k] = (perAgent[k] || 0) + 1;
-      return perAgent[k] <= 3;
-    });
-    if (!picks.some(([id]) => id === pmPick)) pmPick = picks.length ? picks[0][0] : null;
-    const radios = picks.map(([id, label]) => {
-      const input = A.el('input', { type: 'radio', name: 'setup-pm', value: id });
-      input.checked = id === pmPick;
-      input.addEventListener('change', () => { pmPick = input.value; });
-      return A.el('label', { class: 'setup-model' }, input, A.el('span', { text: label }), A.el('small', { text: carrierName(carrierOf(id)) }));
-    });
+    const box = A.el('div', { class: 'setup-models', role: 'radiogroup', 'aria-label': 'Project Manager model' }, hint('Reading the lists of models...'));
+    loadModels(box);
     return A.el('section', { class: 'setup-step', 'aria-labelledby': 'setup-h' },
       A.el('h1', { id: 'setup-h', text: 'Start' }),
       A.el('p', { class: 'setup-lead', text: 'Pick the model the Project Manager runs on. You can change it later in Settings.' }),
-      radios.length
-        ? A.el('div', { class: 'setup-models', role: 'radiogroup', 'aria-label': 'Project Manager model' }, radios)
-        : A.el('p', { class: 'setup-warn', text: 'None of the models in the list come from the agents you connected. Start anyway and pick one in Settings.' }));
+      box);
+  }
+
+  // One group for each AI signed in to, with where its list comes from. One model is picked already: the one Anvil prefers of the
+  // AI signed in to last.
+  async function loadModels(box) {
+    let groups = [];
+    let problem = 'There are no models to show.';
+    try {
+      const ids = connected().map((c) => c.id);
+      groups = (await A.get('/api/setup/models')).groups.filter((g) => ids.includes(g.carrier));
+    } catch (err) { problem = `Could not read the lists of models (${err.message}).`; }
+    if (!box.isConnected) return;
+    for (const g of groups) g.models.sort((a, b) => (b.id === g.prefer) - (a.id === g.prefer));
+    if (!groups.some((g) => g.models.some((m) => m.id === pmPick))) {
+      const first = groups.find((g) => g.carrier === chosen) || groups[0];
+      pmPick = first ? first.models[0].id : null;
+    }
+    box.replaceChildren(...(groups.length ? groups.map(modelGroup)
+      : [A.el('p', { class: 'setup-warn', text: `${problem} Start anyway and pick one in Settings.` })]));
+    root.querySelector('#setup-next').disabled = false;
+  }
+
+  function modelGroup(g) {
+    const rows = g.models.map((m) => {
+      const known = A.PM_MODELS.find(([id]) => id === m.id);
+      const input = A.el('input', { type: 'radio', name: 'setup-pm', value: m.id });
+      input.checked = m.id === pmPick;
+      input.addEventListener('change', () => { pmPick = input.value; });
+      return A.el('label', { class: 'setup-model' }, input, A.el('span', { text: known ? known[1] : m.label || m.id }), A.el('small', { text: m.id }));
+    });
+    const picked = g.models.findIndex((m) => m.id === pmPick);
+    const rest = picked >= FEW ? [] : rows.slice(FEW);
+    for (const row of rest) row.classList.add('hidden');
+    const all = A.el('button', { class: 'btn small', type: 'button', onclick: () => { for (const row of rest) row.classList.remove('hidden'); all.remove(); } }, `Show all ${rows.length}`);
+    return A.el('div', { class: 'setup-model-group', dataset: { carrier: g.carrier } }, A.el('h2', { class: 'setup-ai-name', text: g.name }), hint(g.note), ...rows, rest.length ? all : null);
   }
 
   async function start() {

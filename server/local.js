@@ -4,8 +4,7 @@
 // Keys: env (ANVIL_ settings, used only where the real environment does not set them), ownerName (the name the PM and the
 // labels use), promptsDir (the folder of the owner's prompt notes, see prompt-template.js), settingsDefaults (the defaults
 // of the settings, under the code defaults in settings.js), ownerPronouns (the owner's subject, object and possessive words,
-// he/him/his or she/her/her, for the prompt placeholders; they/them/their when not set). Keys starting with "_" are comments
-// and are ignored.
+// he/him/his or she/her/her, for the prompt placeholders; they/them/their when not set). Keys starting with "_" are comments and are ignored.
 const fs = require('fs');
 const path = require('path');
 

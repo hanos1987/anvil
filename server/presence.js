@@ -1,6 +1,6 @@
 'use strict';
 // The owner's current view, as the last device that reported it says: a doc (or one of its sub-pages), the Project Manager tab,
-// an agent, a website, a project's PM tab (ppm, project PM pilot), or a Studio mode (studio: Doc, Web, Image, 3D, App, CAD or Game Studio). Every device reports its view (POST /api/view), so the
+// an agent, a website, a project's PM tab (ppm, project PM pilot), or a Studio mode (studio: Web, Image, 3D or Views). Every device reports its view (POST /api/view), so the
 // device the owner is using wins: only the latest report counts. The voice decision reads chatKeyOfView, which has no age limit.
 // docId() (the view header and the PM tag on pictures) expires a doc view after DOC_VIEW_MS. Kept in memory: a restart
 // drops it; the next report sets it.
@@ -11,7 +11,7 @@ const DOC_VIEW_MS = 30 * 60 * 1000;
 const KINDS = ['doc', 'pm', 'agent', 'web', 'ppm', 'studio'];
 // The Studio modes (app/renderer/studio.js); Home is the tabs, so it is never a studio view.
 // 'views' is the live Iteration Viewer (app/renderer/iterations.js): it has no PM chat beside it.
-const STUDIO_MODES = ['doc', 'web', 'image', '3d', 'app', 'cad', 'views', 'game'];
+const STUDIO_MODES = ['web', 'image', '3d', 'views'];
 // The most of a studio view's pointed element that is kept (its short description, like <h1.title> "Hello").
 const SELECTED_MAX = 160;
 

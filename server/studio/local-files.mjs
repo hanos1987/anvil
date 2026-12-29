@@ -1,5 +1,5 @@
 // Files on this computer that Studio may copy into the media pane (asset_add_file, and 3d_add_model with a path). They come from
-// the same folders as the Iteration Viewer (config.iterationRoots, read through server/iterations.js). A file is only read,
+// the same folders as the Iteration Viewer (rootsNow in server/iterations.js). A file is only read,
 // never changed. It must be a regular file whose real path is inside one of those folders, with a glTF, picture, sound or
 // video extension (the given path, its real path and any name must agree on the kind), start like that kind of file, and be
 // at most 200 MB. The bytes are read from one open file with a cap, so a file that grows is refused, and a pipe or a device

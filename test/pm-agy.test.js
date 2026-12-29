@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('node:events');
 const pmModule = require('../server/pm.js');
 const usageModule = require('../server/usage.js');
@@ -26,7 +27,7 @@ let harness;
 
 /** A PM set to the agy model, with the fake runner from config.agyBin. */
 function setup(pmOverrides = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-agy-test-'));
+  const home = tempDir('anvil-agy-test-');
   const bus = new EventEmitter();
   let settings = { pm: { model: MODEL, autoEvents: true, driving: false, digestMinutes: 0, ...pmOverrides } };
   const ctx = {
@@ -224,11 +225,11 @@ test('a hung agy turn is cut off by the watchdog, and the next message still get
   }
 });
 
-test('settings: the agy models are picker ids, and the default PM is Claude Sonnet 5.5', () => {
-  assert.equal(DEFAULTS.pm.model, 'claude-sonnet-5-5');
+test('settings: the agy models are picker ids, and the default PM is Claude Sonnet 5.6', () => {
+  assert.equal(DEFAULTS.pm.model, 'claude-sonnet-5-6');
   assert.ok(PM_MODELS.includes('agy/gemini-4-carbon-medium'));
   assert.ok(PM_MODELS.includes('agy/gpt-oss-120b-medium'));
-  assert.equal(PM_MODELS.filter((m) => m.startsWith('agy/')).length, 27, 'every id from agy models');
+  assert.equal(PM_MODELS.filter((m) => m.startsWith('agy/')).length, 21, 'current agy models');
 });
 
 test('effort: agy models take no effort flag, and a Fable-style default never applies to them', () => {
@@ -242,13 +243,10 @@ test('usage: agy PM turns and 429 quota resets are persisted into agy-usage.json
   const h = setup();
   const agyUsageFile = path.join(h.home, 'agy-usage.json');
   const meter = usageModule.create(h.ctx, {
-    claudeCredentials: path.join(h.home, 'no-claude'),
     openrouterKeyFiles: [path.join(h.home, 'no-or')],
     runpodKeyFile: path.join(h.home, 'no-rp'),
     elevenlabsKeyFile: path.join(h.home, 'no-el'),
-    opencodeBin: path.join(h.home, 'no-oc'),
     opencodeConfigs: [],
-    metaKeyFile: path.join(h.home, 'no-meta'),
     nvidiaSmi: path.join(h.home, 'no-smi'),
     agyBin: FAKE,
     agyUsageFile,

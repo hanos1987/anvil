@@ -75,7 +75,7 @@ async function withServer(env, token, fn) {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [BIN],
-    env: { ANVIL_LOCAL_FILE: '/nonexistent-anvil-local', ANVIL_URL: stubUrl, ANVIL_TOKEN: token, ...env },
+    env: { ANVIL_LOCAL_FILE: '/nonexistent-anvil-local', ANVIL_EXTRAS: 'wrappit,desktop', ANVIL_URL: stubUrl, ANVIL_TOKEN: token, ...env },
   });
   const client = new Client({ name: 'anvil-mcp-test', version: '0.0.0' });
   await client.connect(transport);
@@ -157,12 +157,11 @@ test('a project PM that calls ask_project_pm is refused, and the backend is not 
   });
 });
 
-test('the main PM with ANVIL_PM_PROJECTS unset is offered the same 58 tools as before (with set_owner_name), the six game tools and the 76 Studio tools, without ask_project_pm or project_state', async () => {
+test('the main PM with ANVIL_PM_PROJECTS unset is offered the same 58 tools as before (with set_owner_name) and the 76 Studio tools, without ask_project_pm or project_state', async () => {
   await withServer({}, MAIN_TOKEN, async (client) => {
     const names = await toolNames(client);
-    assert.equal(names.length, 140);
+    assert.equal(names.length, 134);
     assert.equal(names.filter((n) => n.startsWith('studio_')).length, 76);
-    assert.ok(names.includes('game_where') && names.includes('game_new'), 'the Game Studio tools');
     assert.ok(names.includes('iteration_view_set'));
     assert.ok(names.includes('set_project_chat'));
     assert.ok(names.includes('secret_copy'));
@@ -178,7 +177,7 @@ test('the main PM with ANVIL_PM_PROJECTS unset is offered the same 58 tools as b
 test('the main PM with ANVIL_PM_PROJECTS=1 is also offered ask_project_pm and project_state', async () => {
   await withServer({ ANVIL_PM_PROJECTS: '1' }, MAIN_TOKEN, async (client) => {
     const names = await toolNames(client);
-    assert.equal(names.length, 142);
+    assert.equal(names.length, 136);
     assert.ok(names.includes('ask_project_pm'));
     assert.ok(names.includes('project_state'));
     assert.ok(!names.includes('report_up'));

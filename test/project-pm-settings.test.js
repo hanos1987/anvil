@@ -3,15 +3,13 @@
 // pm.projectPmIdleMinutes): their defaults, the good values that are saved, and the bad values that are refused with status 400.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('node:events');
 const settings = require('../server/settings');
 
 // A fresh settings store in its own data folder, so nothing from the real Anvil is read or written.
 function fresh() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-project-pm-settings-'));
+  const home = tempDir('anvil-project-pm-settings-');
   return settings.create({ config: { home }, bus: new EventEmitter() });
 }
 
@@ -29,13 +27,13 @@ test('the project PM pilot is off by default, with the other defaults set', () =
   assert.equal(pm.projectPms, false);
   assert.deepEqual(pm.projectPmProjects, []);
   assert.equal(pm.projectPmDocTrees, true);
-  assert.equal(pm.projectPmModel, 'claude-sonnet-5-5');
+  assert.equal(pm.projectPmModel, 'claude-sonnet-5-6');
   assert.equal(pm.projectPmIdleMinutes, 15);
   const saved = fresh().get().pm;
   assert.equal(saved.projectPms, false);
   assert.deepEqual(saved.projectPmProjects, []);
   assert.equal(saved.projectPmDocTrees, true);
-  assert.equal(saved.projectPmModel, 'claude-sonnet-5-5');
+  assert.equal(saved.projectPmModel, 'claude-sonnet-5-6');
   assert.equal(saved.projectPmIdleMinutes, 15);
   assert.equal(saved.drivingVoice, 'main-only', 'the existing defaults are unchanged');
 });
@@ -100,7 +98,7 @@ test('pm.projectPmModel refuses empty names, opencode and agy models and non-str
   for (const bad of ['', '   ', 'opencode/glm-5.3-flash-free', ' opencode/glm-5.3-flash-free', 'agy/gemini-4-carbon-medium', null, 5]) {
     refuses(s, { pm: { projectPmModel: bad } }, message);
   }
-  assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-5', 'the saved value is kept');
+  assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-6', 'the saved value is kept');
 });
 
 test('pm.projectPmIdleMinutes saves numbers from 1 to 1440', () => {
@@ -138,7 +136,7 @@ test('the local model is a PM model, and project PMs and carrier models refuse i
   assert.ok(PM_MODELS.includes('local/qwen4-35b-a3b'), 'the id is in PM_MODELS');
   const s = fresh();
   refuses(s, { pm: { projectPmModel: 'local/qwen4-35b-a3b' } }, 'pm.projectPmModel must be a model name that does not start with opencode/, agy/, codex/, muse/, claude2/ or local/');
-  assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-5', 'the saved project model is kept');
+  assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-6', 'the saved project model is kept');
   assert.throws(() => s.update({ agents: { carrierModels: { local: 'local/qwen4-35b-a3b' } } }), (e) => e.status === 400);
 });
 

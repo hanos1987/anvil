@@ -80,6 +80,8 @@ async function openDrawer(pg) {
   if (await drawerShown(pg)) return;
   await pg.locator('#btn-menu').click();
   await pg.locator('#drawer').waitFor({ state: 'visible' });
+  // Its slide is over, so a click does not go to where a row was a moment before.
+  await pg.locator('#drawer').evaluate((d) => Promise.all(d.getAnimations().map((a) => a.finished.catch(() => {}))));
 }
 async function closeDrawer(pg) {
   if (!(await drawerShown(pg))) return;
@@ -227,6 +229,19 @@ async function closeContext(c) {
   if (!c) return;
   openContexts.delete(c.ctx);
   await c.ctx.close().catch(() => {});
+}
+
+// Clicks something that has just opened over a website's frame. The browser gives a click to what it drew last at that spot, so on
+// a busy computer a click right after the opening goes to the website under it. The mouse moves over the thing until the page feels
+// it there, then it is clicked.
+async function clickOverFrame(pg, selector) {
+  const { x, y, width, height } = await pg.locator(selector).boundingBox();
+  let n = 0;
+  await until(async () => {
+    await pg.mouse.move(x + width / 2 + (n++ % 2), y + height / 2);
+    return pg.locator(selector).evaluate((el) => el.matches(':hover'));
+  }, `the mouse is felt on ${selector}`);
+  await pg.locator(selector).click();
 }
 
 // Starts the Electron app against the mock backend, with the same launch arguments and environment as ui.test.js.
@@ -773,37 +788,33 @@ test('phone: the top bar is one row with the first AI provider and the wordmark,
     // One row: the whole top bar is at most 56 px tall, at the top of the window.
     const bar = await boxOf(pp, '#topbar');
     assert.ok(bar.y <= 0.5 && bar.height <= 56, 'the top bar is one row at the top: ' + JSON.stringify(bar));
-    // The items: Claude's first and drawn, then the others in order. The visible items are the first of the item order (the
+    // The items: Codex first and drawn, then the others in order. The visible items are the first of the item order (the
     // hidden ones sit at the end), and the +N more chip counts the hidden ones, so visible + chip == total.
     const items = await pp.evaluate(() => [...document.querySelectorAll('#usage-strip .usage-seg')].map((e) => ({
       id: e.dataset.provider, shown: getComputedStyle(e).display !== 'none' && e.getBoundingClientRect().width > 0,
     })));
     const order = items.map((i) => i.id);
     const shown = items.filter((i) => i.shown).map((i) => i.id);
-    assert.equal(order[0], 'claude', 'Claude is the first item: ' + order.join(','));
-    assert.equal(shown[0], 'claude', 'Claude is the first item shown');
+    assert.equal(order[0], 'codex', 'Codex is the first item: ' + order.join(','));
+    assert.equal(shown[0], 'codex', 'Codex is the first item shown');
     assert.deepEqual(shown, order.slice(0, shown.length), 'the visible items are a prefix of the item order: ' + JSON.stringify(items));
-    assert.equal(await pp.locator('#usage-strip .usage-first').getAttribute('data-provider'), 'claude', 'the shown segment is the first one');
-    // Claude's 7d percent always shows. Fable shows too, or it is counted in the chip when the phone is too narrow for it beside
-    // the chip (on a phone Fable comes after the short items, and before the chip is needed).
+    assert.equal(await pp.locator('#usage-strip .usage-first').getAttribute('data-provider'), 'codex', 'the shown segment is the first one');
+    // The first provider's 7d percent always shows.
     const wins = await pp.locator('#usage-strip .usage-first .usage-win').evaluateAll((els) => els.map((e) => ({ text: e.textContent, shown: getComputedStyle(e).display !== 'none' })));
-    assert.equal(wins.length, 2, 'Claude has its 7d and Fable windows: ' + JSON.stringify(wins));
-    assert.equal(wins[0].shown, true, 'Claude 7d window always shows on the phone: ' + JSON.stringify(wins));
-    const fableHidden = wins[1].shown ? 0 : 1;
-    // The chip shows only when something is hidden. It counts the hidden short items and Fable, and reads "+N more" or, when
+    assert.equal(wins.length, 1, 'Codex has its 7d window: ' + JSON.stringify(wins));
+    assert.equal(wins[0].shown, true, 'the 7d window always shows on the phone: ' + JSON.stringify(wins));
+    // The chip shows only when something is hidden. It counts the hidden short items, and reads "+N more" or, when
     // it has to be narrower, "+N".
     const more = pp.locator('#usage-strip .usage-more');
     const chipShown = await more.evaluate((e) => getComputedStyle(e).display !== 'none');
     const chipText = chipShown ? (await more.innerText()).trim() : '';
     const chipN = chipShown ? Number(chipText.match(/^\+(\d+)( more)?$/)?.[1]) : 0;
-    const hiddenTotal = (items.length - shown.length) + fableHidden;
+    const hiddenTotal = items.length - shown.length;
     assert.equal(chipShown, hiddenTotal > 0, 'the +N chip shows only when something is hidden');
-    assert.equal(chipN, hiddenTotal, 'the chip counts the hidden short items and Fable: ' + JSON.stringify({ chipText, hiddenTotal }));
-    // Visible items (Fable counted as one) plus the chip's count is the total: the short items plus Fable.
-    assert.equal(shown.length + (fableHidden ? 0 : 1) + chipN, items.length + 1, 'visible items plus the chip is the total: ' + JSON.stringify({ shown, chipN, total: items.length + 1 }));
+    assert.equal(chipN, hiddenTotal, 'the chip counts the hidden short items: ' + JSON.stringify({ chipText, hiddenTotal }));
     // Everything on the bar sits inside the 16 px gutters, and the strip does not scroll sideways.
     const first = await boxOf(pp, '#usage-strip .usage-first');
-    assert.ok(first.x >= 15.5 && first.x + first.width <= PHONE.width - 15.5, 'the Claude segment is inside the 16 px gutters: ' + JSON.stringify(first));
+    assert.ok(first.x >= 15.5 && first.x + first.width <= PHONE.width - 15.5, 'the first segment is inside the 16 px gutters: ' + JSON.stringify(first));
     if (chipShown) {
       const moreBox = await boxOf(pp, '#usage-strip .usage-more');
       const stripBox = await boxOf(pp, '#usage-strip');
@@ -822,7 +833,7 @@ test('phone: the top bar is one row with the first AI provider and the wordmark,
     assert.ok(fit.rowSpread <= 2, 'the visible items share one row on the phone: ' + JSON.stringify(fit));
     assert.ok(fit.stripH <= 26, 'the strip is one line tall on the phone: ' + JSON.stringify(fit));
     assert.ok(fit.stripW <= 760, 'the strip is no wider than the chat column: ' + JSON.stringify(fit));
-    t.diagnostic(`phone 390 px usage strip: ${fit.stripW.toFixed(1)} px wide, Fable ${fableHidden ? 'in the chip' : 'shown'}, chip '${chipText}', shown ${shown.join(',')}`);
+    t.diagnostic(`phone 390 px usage strip: ${fit.stripW.toFixed(1)} px wide, chip '${chipText}', shown ${shown.join(',')}`);
     const sw = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
     assert.ok(sw.sw <= sw.iw, 'no sideways scroll on the phone: ' + JSON.stringify(sw));
     await shot(pp, 'usage-phone.png');
@@ -845,7 +856,7 @@ test('phone: the top bar is one row with the first AI provider and the wordmark,
     const d = await boxOf(pp, '#usage-detail');
     assert.ok(d.x >= 15.5 && d.x + d.width <= PHONE.width - 15.5, 'panel keeps the 16 px gutter: ' + JSON.stringify(d));
     const body = await pp.locator('#usage-detail').textContent();
-    for (const name of ['Claude', 'OpenRouter', 'RunPod', 'DeepSeek', 'Nemotron', 'Meta', 'Local']) assert.ok(body.includes(name), name + ' in the panel on the phone');
+    for (const name of ['Codex', 'OpenRouter', 'RunPod', 'Local']) assert.ok(body.includes(name), name + ' in the panel on the phone');
     await shot(pp, 'usage-phone-detail.png');
     await pp.keyboard.press('Escape');
     await pp.locator('#usage-detail').waitFor({ state: 'hidden' });
@@ -899,7 +910,7 @@ test('phone (390 px): the tabs open on the desktop show on the phone, the phone 
     await dp.locator('#btn-new-tab').click();
     // The desktop's list of docs comes with its snapshot, so the dialog waits for the doc to be in it.
     await until(() => dp.evaluate((id) => A.state.docs.some((d) => d.id === id), made.id), 'the desktop knows the doc');
-    await dp.locator('#nt-doc').click();
+    await clickOverFrame(dp, '#nt-doc');
     await sleep(500);
     await dp.locator(`.doc-pick[data-doc="${made.id}"]`).click();
     await until(() => dp.locator(`#tabbar .tab[data-id="${made.id}"]`).count().then((n) => n === 1), 'the doc tab on the desktop');
@@ -1010,9 +1021,9 @@ test('desktop browser: the usage strip fits the 760 px chat column at 1280 and 1
       assert.deepEqual(fit.outside, [], `${w}: a visible usage item is cut off by the strip: ${JSON.stringify(fit)}`);
       assert.ok(fit.rowSpread <= 2, `${w}: the usage items share one row: ${JSON.stringify(fit)}`);
       assert.ok(fit.stripH <= 26, `${w}: the usage strip is one row tall (the 26 px top row): ${JSON.stringify(fit)}`);
-      // Claude's item is whole on the desktop: its 7d percent and Fable's percent both show.
+      // The first item is whole on the desktop: its 7d percent shows.
       const wins = await pg.locator('#usage-strip .usage-first .usage-win').evaluateAll((els) => els.filter((e) => getComputedStyle(e).display !== 'none').map((e) => e.textContent));
-      assert.deepEqual(wins, ['92%', 'Fable 10%'], `${w}: Claude's 7d and Fable percents show whole: ${JSON.stringify(wins)}`);
+      assert.deepEqual(wins, ['92%'], `${w}: the 7d percent shows whole: ${JSON.stringify(wins)}`);
       const bar = await boxOf(pg, '#topbar');
       assert.ok(Math.round(bar.height) === 71, `${w}: the top bar stays 71 px: ${bar.height}`);
       t.diagnostic(`${w} px usage strip: ${fit.stripW.toFixed(1)} px wide, ${fit.visible} items drawn`);
@@ -1364,6 +1375,46 @@ test('phone: a file tile in the tray and a file chip in the transcript fit the p
   }
 });
 
+test('phone: a download whose connection drops goes on by itself; one that keeps failing shows Retry, which goes on from there', { timeout: 120000 }, async () => {
+  const ph = await openPage('phone-download', { viewport: PHONE, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  try {
+    const pp = ph.page;
+    await pp.locator('#tab-pm').tap();
+    const data = crypto.randomBytes(3 * 1024 * 1024);
+    mock.pmShareFile({ name: 'reel.bin', type: 'application/octet-stream', data, caption: 'A big one for the phone.' });
+    const chip = pp.locator('.bubble.pm', { hasText: 'A big one for the phone.' }).locator('.file-chip');
+    await chip.waitFor({ timeout: 8000 });
+    const id = await chip.getAttribute('data-id');
+    const readsOf = () => mock.seen.mediaReads.filter((r) => r.id === id);
+
+    // Cut once after 1 MB: the page asks for the rest and the saved file is whole.
+    mock.breakRaw(id, [1048576]);
+    const [dl] = await Promise.all([pp.waitForEvent('download', { timeout: 30000 }), chip.tap()]);
+    assert.ok(fs.readFileSync(await dl.path()).equals(data), 'the saved file has the same bytes');
+    const reads = readsOf();
+    assert.equal(reads.length, 2, 'two reads: ' + JSON.stringify(reads));
+    assert.equal(reads[1].status, 206);
+    assert.match(reads[1].range, /^bytes=[1-9]\d*-$/, 'the second one starts where the first broke');
+
+    // Cut after 1 MB, then refused every time: the chip says where it stopped and offers Retry.
+    mock.breakRaw(id, [1048576, ...Array(20).fill(0)]);
+    await chip.tap();
+    await chip.locator('.dl-on').waitFor();
+    await chip.locator('.dl-retry').waitFor({ state: 'visible', timeout: 60000 });
+    assert.match(await chip.locator('.file-chip-size').innerText(), /^Stopped at \d+%$/);
+    await shot(pp, 'web-download-phone-stopped.png');
+    const box = await chip.boundingBox();
+    assert.ok(box.x >= -0.5 && box.x + box.width <= PHONE.width + 0.5, 'the chip with Retry fits the phone: ' + JSON.stringify(box));
+    mock.breakRaw(id, []);
+    const [dl2] = await Promise.all([pp.waitForEvent('download', { timeout: 30000 }), chip.tap()]);
+    assert.ok(fs.readFileSync(await dl2.path()).equals(data), 'Retry saved the whole file');
+    assert.match(readsOf().at(-1).range, /^bytes=[1-9]\d*-$/, 'Retry did not start over');
+    assert.equal(await chip.locator('.dl-retry').isVisible(), false);
+  } finally {
+    await closeContext(ph);
+  }
+});
+
 // ---- unread replies --------------------------------------------------------------------------
 // The same unread list through the gateway (server/web.js). The pages are kept from thinking they have focus, so only a
 // tick or Mark all read clears a reply here.
@@ -1375,6 +1426,128 @@ const clearUnread = async () => {
   await until(() => mock.state.pm.status === 'idle', 'the PM is idle');
   await mockApi('POST', '/api/pm/unread/read-all');
 };
+
+for (const [device, opts] of [['phone', { viewport: PHONE, isMobile: true, hasTouch: true }], ['desktop', { viewport: DESK }]]) {
+  for (const scenario of ['wake', 'manual']) {
+    test(`agent alerts: ${device} ${scenario} fallback shows each pending prompt once`, async () => {
+      await clearUnread();
+      const saved = { ...mock.state.agents.find((a) => a.name === 'anvil-1') };
+      const transcriptLength = mock.state.transcript.length;
+      const savedPm = mock.state.pm;
+      const h = require('../fake/agent-alerts')([saved]);
+      const client = await openPage('agent-alerts-' + scenario, opts);
+      const pg = client.page;
+      try {
+        await pg.locator('#agent-list .agent-card', { hasText: saved.name }).waitFor({ state: 'attached' });
+        await pg.evaluate(() => {
+          document.hasFocus = () => false;
+          window.notifications = [];
+          window.Notification = class { constructor(title, { body }) { window.notifications.push(body); } };
+        });
+        // Forward the real agent and PM bus messages in order, including metadata-only updates.
+        h.bus.on('pm.entry', (e) => mock.rawEntry(e.role, e.text));
+        h.bus.on('pm.status', mock.pmStatus);
+        h.bus.on('agent.update', (a) => mock.update(a.name, { pmNotified: undefined, attentionId: undefined, ...a }));
+        const warnings = pg.locator('.toast.warn', { hasText: saved.name + ' needs you' });
+        const ask = (command) => h.ask(saved.id, command);
+        // SessionStart sends a normal update. Wait for it to ensure all earlier messages have rendered.
+        const sync = async (session) => {
+          h.agents.handleHook('SessionStart', { anvilAgentId: saved.id, session_id: session });
+          await pg.waitForFunction((s) => A.state.agents.some((a) => a.sessionId === s), session);
+        };
+        const wake = scenario === 'wake';
+        h.settings.autoEvents = wake;
+        ask('npm run build');
+        if (wake) {
+          await sync('starting');
+          assert.equal(await warnings.count(), 0, 'the PM is still waking');
+          await h.finish({ ok: false, text: 'Qwen4 could not wake. The request is queued.' });
+        } else {
+          ask('npm run build');
+          ask('npm run test');
+        }
+        await sync('pending');
+        await shot(pg, `agent-alerts-${device}-${scenario}.png`);
+        const expected = ['Codex wants to run: npm run build'];
+        if (!wake) expected.push('Codex wants to run: npm run test');
+        assert.equal(await warnings.count(), expected.length);
+        assert.deepEqual(await pg.evaluate(() => window.notifications), expected);
+        h.settings.autoEvents = false;
+        ask(wake ? 'npm run build' : 'npm run test');
+        await sync('repeat');
+        assert.equal(await warnings.count(), expected.length, 'metadata does not reset duplicate suppression');
+        const prefix = 'echo ' + 'x'.repeat(310);
+        ask(prefix + '1');
+        ask(prefix + '2');
+        ask(prefix + '2');
+        await sync('clipped');
+        assert.equal(await warnings.count(), expected.length + 2, 'changes beyond the displayed prefix count');
+        assert.equal(await pg.evaluate(() => window.notifications.length), expected.length + 2);
+      } finally {
+        h.pm.shutdown();
+        await closeContext(client);
+        mock.pmStatus({ local: undefined, ...savedPm });
+        mock.update(saved.name, { pmNotified: undefined, attentionId: undefined, ...saved });
+        mock.state.transcript.splice(transcriptLength);
+      }
+    });
+  }
+
+  test(`agent alerts: ${device} leaves permission prompts to the PM and still shows an explicit escalation`, async () => {
+    await clearUnread();
+    const transcriptLength = mock.state.transcript.length;
+    const client = await openPage('agent-alerts-' + device, opts);
+    const pg = client.page;
+    const saved = { ...mock.state.agents.find((a) => a.name === 'anvil-1'), pmNotified: undefined };
+    try {
+      const card = pg.locator('#agent-list .agent-card', { hasText: saved.name });
+      await card.waitFor({ state: 'attached' });
+      // Exercise the unfocused desktop notification path too, without touching OS permissions.
+      await pg.evaluate(() => {
+        document.hasFocus = () => false;
+        window.notifications = [];
+        window.Notification = class { constructor(title) { window.notifications.push(title); } };
+      });
+      const warnings = pg.locator('.toast.warn', { hasText: saved.name + ' needs you' });
+      const ask = (attention, pmNotified) => mock.update(saved.name, { status: 'attention', attention, pmNotified });
+      const command = 'Codex wants to run: npm run build';
+      mock.rawEntry('event', `[Anvil event] Agent "${saved.name}" (${saved.id}, project anvil, headed) needs permission.\n${command}`);
+      ask(command, true);
+      await card.locator('.agent-msg', { hasText: command }).waitFor({ state: 'attached' });
+      await shot(pg, `agent-alerts-${device}.png`);
+      assert.equal(await warnings.count(), 0, 'no direct popup for a PM-handled request');
+
+      ask(command, true);
+      mock.update(saved.name, { status: 'working', attention: '', pmNotified: undefined });
+      ask('Claude needs your permission to use Edit', true);
+      await card.locator('.agent-msg', { hasText: 'permission to use Edit' }).waitFor({ state: 'attached' });
+      assert.equal(await card.locator('.chip.s-attention').count(), 1, 'the prompt remains available for manual review');
+      assert.equal(await warnings.count(), 0, 'repeated requests stay quiet');
+      assert.deepEqual(await pg.evaluate(() => window.notifications), []);
+
+      // With the PM idle the mock adds a fresh reply instead of flagging an earlier turn.
+      assert.equal(mock.state.pm.status, 'idle');
+      const summary = 'Should I approve the build?';
+      assert.equal((await mockApi('POST', '/api/pm/attention', { summary })).status, 200);
+      await pg.locator('#attention-pill').waitFor();
+      await pg.locator('.row.attention', { hasText: summary }).waitFor();
+      assert.equal(await pg.locator('#attention-count').innerText(), '1');
+      await shot(pg, `agent-alerts-${device}-pm.png`);
+
+      // A new request can lose its PM even without an intervening status change.
+      ask(command, false);
+      await warnings.waitFor({ timeout: 4000 });
+      assert.deepEqual(await pg.evaluate(() => window.notifications), [saved.name + ' needs you']);
+      mock.update(saved.name, { status: 'error', lastMessage: 'Build failed' });
+      await pg.locator('.toast.error', { hasText: saved.name + ' failed' }).waitFor();
+    } finally {
+      await closeContext(client);
+      mock.update(saved.name, saved);
+      mock.state.transcript.splice(transcriptLength);
+      await clearUnread();
+    }
+  });
+}
 
 test('browser: unread replies come through the gateway: the pill counts them, a tick clears one, and Mark all read clears the rest', async () => {
   await clearUnread();
@@ -1475,33 +1648,45 @@ test('desktop browser: the unread pills keep the usage strip on screen at 1200 t
   }
 });
 
-test('phone: a run of tool chips is one row whose summary is cut to one line, the page does not scroll sideways, and a tap opens the chips on the screen', async () => {
+test('phone: a run of tool steps is one row without the names, which come back cut to fit where there is room; the page does not scroll sideways, and a tap opens the steps on the screen', async () => {
   const ph = await openPage('phone-tool-run', { viewport: PHONE, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   try {
     const pp = ph.page;
     mock.ownerEntry('Phone run.');
     const long = 'mcp__anvil__an_extremely_long_tool_name_for_the_summary_test';
     for (const name of ['doc_create', 'doc_add_block', 'doc_add_block', long, long]) mock.tool(name, name);
-    const run = pp.locator('.tool-group').last();
-    await until(() => run.locator('.tool-item').count().then((n) => n === 5), 'five chips on the phone');
-    const sum = run.locator(':scope > .tool-sum');
-    const fit = await pp.evaluate(() => {
-      const sumEl = [...document.querySelectorAll('.tool-group')].at(-1).querySelector(':scope > .tool-sum');
-      const span = sumEl.querySelector('span');
+    const run = pp.locator('.fold').last();
+    await until(() => run.locator('.fold-body > .row').count().then((n) => n === 5), 'five steps on the phone');
+    const sum = run.locator('.fold-sum');
+    const measure = () => pp.evaluate(() => {
+      const sumEl = [...document.querySelectorAll('.fold')].at(-1).querySelector('.fold-sum');
+      const words = sumEl.querySelector('.fold-text');
+      const names = sumEl.querySelector('.fold-names');
+      const time = sumEl.querySelector('.fold-time').getBoundingClientRect();
       const r = sumEl.getBoundingClientRect();
       const scroll = document.querySelector('.transcript-scroll') || document.documentElement;
       return { sw: document.documentElement.scrollWidth, iw: window.innerWidth, chat: scroll.scrollWidth - scroll.clientWidth,
-        left: r.left, right: r.right, cut: span.scrollWidth > span.clientWidth, ellipsis: getComputedStyle(span).textOverflow, title: sumEl.title };
+        left: r.left, right: r.right, height: r.height, timeRight: time.right, wordsCut: words.scrollWidth > words.clientWidth,
+        names: getComputedStyle(names).display !== 'none', cut: names.scrollWidth > names.clientWidth, ellipsis: getComputedStyle(names).textOverflow, title: sumEl.title };
     });
+    const fit = await measure();
     assert.ok(fit.sw <= fit.iw && fit.chat <= 0, 'no sideways scroll on the phone: ' + JSON.stringify(fit));
-    assert.ok(fit.left >= 0 && fit.right <= PHONE.width, 'the summary is inside the screen: ' + JSON.stringify(fit));
-    assert.ok(fit.cut && fit.ellipsis === 'ellipsis', 'the long summary is cut with an ellipsis: ' + JSON.stringify(fit));
+    assert.ok(fit.left >= 0 && fit.right <= PHONE.width, 'the line is inside the screen: ' + JSON.stringify(fit));
+    assert.ok(fit.height < 30 && fit.timeRight <= fit.right, 'it is one row with its time on it: ' + JSON.stringify(fit));
+    assert.ok(!fit.names && !fit.wordsCut, 'a phone has no room for the names, and its count is whole: ' + JSON.stringify(fit));
     assert.match(fit.title, /an_extremely_long_tool_name_for_the_summary_test ×2/, 'the full text is in the title');
+    // A column with room for them shows the names, and these are too long for it.
+    await pp.setViewportSize({ width: 600, height: PHONE.height });
+    await until(async () => (await measure()).names, 'the names show at 600 px');
+    const wide = await measure();
+    assert.ok(wide.cut && wide.ellipsis === 'ellipsis' && !wide.wordsCut, 'the long names are cut with an ellipsis: ' + JSON.stringify(wide));
+    assert.ok(wide.height < 30 && wide.timeRight <= wide.right && wide.right <= 600, 'still one row with its time on it: ' + JSON.stringify(wide));
+    await pp.setViewportSize(PHONE);
     assert.equal(await sum.getAttribute('aria-expanded'), 'false', 'collapsed on the phone too');
     await sum.tap();
     await until(() => sum.getAttribute('aria-expanded').then((v) => v === 'true'), 'a tap opens the run');
-    const right = await run.locator('.tool-chip').evaluateAll((els) => Math.max(...els.map((e) => e.getBoundingClientRect().right)));
-    assert.ok(right <= PHONE.width, 'the open chips stay on the screen: ' + right);
+    const right = await run.locator('.fold-line').evaluateAll((els) => Math.max(...els.map((e) => e.getBoundingClientRect().right)));
+    assert.ok(right > 0 && right <= PHONE.width, 'the open steps stay on the screen: ' + right);
     await shot(pp, 'tool-run-phone.png');
   } finally {
     await closeContext(ph);
@@ -1516,7 +1701,8 @@ test('phone: the unread pills sit in the one-row top bar, the page never scrolls
     await until(() => pp.locator('#usage-strip .usage-seg').count().then((n) => n > 0), 'usage strip on the phone');
     await pp.evaluate(() => { document.hasFocus = () => false; });
     mock.pmEntry('A plain phone reply.');
-    mock.pmEntry('A quiet phone reply.', { quiet: true });
+    mock.pmEntry('A quiet phone question?', { quiet: true });
+    mock.pmEntry('A routine quiet reply, which does not count.', { quiet: true });
     const flag = await mockApi('POST', '/api/pm/attention', { summary: 'Pick a deploy time' });
     assert.equal(flag.status, 200);
     await until(() => pp.locator('#attention-pill').isVisible(), 'the Needs you pill shows on the phone');
@@ -1556,6 +1742,19 @@ const clearPins = async () => {
   for (const i of mock.state.pins.items) await mockApi('DELETE', '/api/pm/pins/' + i.id);
 };
 const pinRow = (pg, id) => pg.locator(`#pm-scroll .row[data-id="${id}"]`);
+// Clicks a message's pin once the chat has stopped gliding down to a new message (see clickPin in ui.test.js).
+async function clickPin(pg, id) {
+  await until(() => pinRow(pg, id).evaluate(async (row) => {
+    const top = row.getBoundingClientRect().top;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => requestAnimationFrame(r));
+      if (row.getBoundingClientRect().top !== top) return false;
+    }
+    const at = row.getBoundingClientRect(), box = document.getElementById('pm-scroll').getBoundingClientRect();
+    return at.top >= box.top && at.bottom <= box.bottom;
+  }), 'the chat stands still with the message in view');
+  await pinRow(pg, id).locator('.pin-btn').click();
+}
 const popoverRow = (pg, id) => pg.locator(`#pins-menu .pins-row[data-id="${id}"]`);
 // A small real PNG (the app icon) as base64, for a picture the owner sends.
 const picB64 = fs.readFileSync(path.join(ROOT, 'app', 'icon.png')).toString('base64');
@@ -1573,8 +1772,8 @@ test('browser: a pin from the page goes through the gateway: the pin, the Pinned
     assert.equal(up.status, 200, JSON.stringify(up.body));
     const owner = mock.ownerEntry('Here is the screen I mean.', { images: [{ id: up.body.id, type: 'image/png' }] });
     await pinRow(pg, owner.id).locator('.bubble-pic').waitFor();
-    await pinRow(pg, reply.id).locator('.pin-btn').click();
-    await pinRow(pg, owner.id).locator('.pin-btn').click();
+    await clickPin(pg, reply.id);
+    await clickPin(pg, owner.id);
     await until(() => pg.locator('#pins-count').innerText().then((t) => t === '2'), 'two pins counted through the gateway');
     assert.deepEqual(mock.state.pins.items.map((i) => i.id), [owner.id, reply.id], 'the backend has the same pins, newest first');
     assert.equal(await pinRow(pg, owner.id).locator('.pin-btn').getAttribute('aria-pressed'), 'true');
@@ -1654,6 +1853,11 @@ test('phone: the Pinned pill sits in the one-row top bar with the unread pills, 
     const sw = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
     assert.ok(sw.sw <= sw.iw, 'no sideways scroll on the phone with the pins: ' + JSON.stringify(sw));
     // Every time line stays on one line inside the gutters, with its pin (the attention reply's marker too).
+    // A quiet reply's time line shows once its group and its own line are open, so all of them are opened first.
+    await pp.evaluate(() => {
+      document.querySelectorAll('.fold:not(.open):has(.bubble.quiet) .fold-sum').forEach((b) => b.click());
+      document.querySelectorAll('.fold-body > .row:not(.open):has(.bubble.quiet) > .fold-line').forEach((b) => b.click());
+    });
     const metas = await pp.locator('#pm-scroll .bubble-meta').evaluateAll((els) => els.map((e) => {
       const r = e.getBoundingClientRect();
       return { h: Math.round(r.height), left: r.left, right: r.right, text: e.innerText };
@@ -1665,15 +1869,15 @@ test('phone: the Pinned pill sits in the one-row top bar with the unread pills, 
     const strip = await boxOf(pp, '#usage-strip');
     const first = await boxOf(pp, '#usage-strip .usage-seg.usage-first');
     assert.ok(first.x >= strip.x - 0.5 && first.x + first.width <= strip.x + strip.width + 0.5, 'the first AI provider is cut off by the pills: ' + JSON.stringify({ first, strip }));
-    // With the pills, Claude's 7d window still shows, the chip (if anything is hidden) fits inside the strip, and nothing is cut off.
+    // With the pills, the first provider's 7d window still shows, the chip (if anything is hidden) fits inside the strip, and nothing is cut off.
     const pillFit = await usageFit(pp);
     assert.deepEqual(pillFit.outside, [], 'a visible usage item is cut off beside the pills: ' + JSON.stringify(pillFit));
     assert.ok(pillFit.sw <= pillFit.cw, 'the strip scrolls sideways beside the pills: ' + JSON.stringify(pillFit));
     const pillChip = await pp.evaluate(() => { const c = document.querySelector('#usage-strip .usage-more'); const r = c.getBoundingClientRect(); const sr = document.getElementById('usage-strip').getBoundingClientRect(); return { shown: getComputedStyle(c).display !== 'none', inside: r.right <= sr.right + 0.5, text: c.textContent }; });
     assert.ok(!pillChip.shown || pillChip.inside, 'the +N chip fits inside the strip beside the pills: ' + JSON.stringify(pillChip));
     const pillWins = await pp.locator('#usage-strip .usage-first .usage-win').evaluateAll((els) => els.map((e) => getComputedStyle(e).display !== 'none'));
-    assert.equal(pillWins[0], true, 'Claude 7d shows beside the pills');
-    t.diagnostic(`phone 390 px with pills: strip ${pillFit.stripW.toFixed(1)} px wide, Fable ${pillWins[1] ? 'shown' : 'in the chip'}, chip '${pillChip.text}'`);
+    assert.equal(pillWins[0], true, 'the 7d percent shows beside the pills');
+    t.diagnostic(`phone 390 px with pills: strip ${pillFit.stripW.toFixed(1)} px wide, chip '${pillChip.text}'`);
     // The popover opens under the pill and fits the screen.
     await pp.locator('#pins-pill').tap();
     await pp.locator('#pins-menu').waitFor();
@@ -1692,15 +1896,16 @@ test('phone: the Pinned pill sits in the one-row top bar with the unread pills, 
   }
 });
 
-test('phone: the driving toggle sits on the control row beside hands-free, is 40 px or more, and the page does not scroll sideways (drive-phone.png)', async () => {
+test('phone: with driving mode on its toggle sits on the control row beside hands-free, is 40 px or more, and the page does not scroll sideways (drive-phone.png)', async () => {
   const ph = await openPage('phone-drive', { viewport: PHONE, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
   try {
     const pp = ph.page;
     await pp.locator('#tab-pm').tap();
+    await pp.locator('#hf-btn').waitFor({ state: 'visible' });
+    assert.equal(await pp.locator('#drive-btn').isVisible(), false, 'no driving button while the mode is off');
+    mock.setSettings({ pm: { driving: true } });
     await pp.locator('#drive-btn').waitFor({ state: 'visible' });
-    await pp.locator('#drive-btn').tap();
     await until(() => pp.locator('#drive-btn').evaluate((b) => b.classList.contains('on')), 'driving on the phone');
-    await until(() => mock.state.settings.pm.driving === true, 'driving saved from the phone');
     const d = await boxOf(pp, '#drive-btn');
     const hf = await boxOf(pp, '#hf-btn');
     assert.ok(d.width >= 40 && d.height >= 40, 'the driving toggle is a 40 px tap target: ' + JSON.stringify(d));
@@ -1711,9 +1916,10 @@ test('phone: the driving toggle sits on the control row beside hands-free, is 40
     const sw = await pp.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
     assert.ok(sw.sw <= sw.iw, 'no sideways scroll with the driving toggle: ' + JSON.stringify(sw));
     await pp.locator('#pm-composer').screenshot({ path: path.join(SHOTS, 'drive-phone.png') });
-    // Off again, so the other phone checks start from the default.
+    // A tap turns it off, and the button goes away.
     await pp.locator('#drive-btn').tap();
     await until(() => mock.state.settings.pm.driving === false, 'driving off again');
+    await pp.locator('#drive-btn').waitFor({ state: 'hidden' });
   } finally {
     await closeContext(ph);
   }

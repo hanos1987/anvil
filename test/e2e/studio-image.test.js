@@ -311,6 +311,33 @@ test('Edit on an uploaded picture in the Media strip opens it in Image mode; Exp
   await shot(pg, 'studio-image-04-edit.png');
 });
 
+test('going from Image to Web is reported, and Edit switches back even when the server still thinks the page is in Image mode', async () => {
+  const pg = deskPage;
+  const lastMode = () => (h.mock.seen.posts.filter((p) => p.path === '/api/view').at(-1) || { body: { view: {} } }).body.view.mode;
+  await enterImage(pg);
+  await until(() => lastMode() === 'image', 'Image mode is reported');
+  await pg.evaluate(() => window.A.studio.setMode('web'));
+  await until(() => lastMode() === 'web', 'Web mode is reported');
+  await enterImage(pg);
+  await until(() => lastMode() === 'image', 'Image mode is reported again');
+  // The report of the next switch does not get through.
+  const view = '**/api/view';
+  await pg.route(view, (r) => r.abort());
+  try {
+    await closeImage();
+    await pg.evaluate(() => window.A.studio.setMode('web'));
+    const edit = pg.locator('.web-asset').filter({ hasText: 'green.png' }).locator('.web-asset-edit').first();
+    if (!(await edit.isVisible())) await pg.locator('#studio-media-head').click();
+    await edit.click();
+    await until(async () => (await pg.evaluate(() => window.A.studio.mode)) === 'image', 'the page switched to Image mode');
+    assert.equal(lastMode(), 'image');
+    await until(async () => { const im = await imageOf(); return im && im.title === 'green'; }, 'the picture is open');
+  } finally {
+    await pg.unroute(view);
+  }
+  await pg.locator('#studio-media-head').click();
+});
+
 test('a linked web address is not opened (Anvil never downloads it)', async () => {
   await assert.rejects(h.mock.studioAction('image_open', { source: 'https://example.com/a.png' }, 'PM'), /link to a picture on the web|isn't a picture|Studio shows/i);
 });

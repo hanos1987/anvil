@@ -473,7 +473,7 @@
     const desc = A.el('textarea', { class: 'input', rows: 3, placeholder: 'What is it for? (optional)', id: 'np-desc' });
     const path = A.el('input', { class: 'input', type: 'text', placeholder: '/path/to/your/project', autocomplete: 'off', spellcheck: 'false', id: 'np-path' });
     const newBox = A.el('div', { class: 'form-stack' },
-      A.field('Name', name, 'Lowercase letters, numbers and dashes. It is created under ' + (A.state.settings.agents.projectsRoot || '/opt') + '.'),
+      A.field('Name', name, 'Lowercase letters, numbers and dashes. It is created under ' + (A.state.settings.agents.projectsRoot || 'your projects folder') + '.'),
       A.field('What is it?', desc));
     const addBox = A.el('div', { class: 'form-stack hidden' }, A.field('Folder path', path, 'An existing folder on this computer.'));
     const err = A.el('div', { class: 'form-error hidden' });
@@ -536,7 +536,7 @@
     const proj = A.el('select', { class: 'input', id: 'na-project' }, projects.map((p) => A.el('option', { value: p.path, text: p.name })));
     proj.value = preselect || A.state.selectedProject || projects[0].path;
     const model = A.el('select', { class: 'input', id: 'na-model' }, A.MODELS.map((x) => A.el('option', { value: x, text: x })));
-    model.value = (set.agents && set.agents.model) || A.MODELS[1];
+    A.selectModel(model, (set.agents && set.agents.model) || A.MODELS[0]);
     let mode = (set.agents && set.agents.defaultMode) || 'headed';
     const headed = A.el('button', { class: 'seg', type: 'button', id: 'na-headed' }, A.icon('terminal', 18), 'Headed');
     const headless = A.el('button', { class: 'seg', type: 'button', id: 'na-headless' }, A.icon('cog', 18), 'Headless');
@@ -588,6 +588,23 @@
     });
   };
 
+  // Drawing a list makes all its rows again, and a click is lost when the row it went down on is gone before it comes up. So a change
+  // that arrives while the mouse or a finger is down in the drawer is drawn just after the click (or after 2 s at the latest).
+  let pressTimer = null;
+  const waitingDraws = new Set();
+  function press(ms) {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      const draws = [...waitingDraws];
+      waitingDraws.clear();
+      for (const draw of draws) draw();
+    }, ms);
+  }
+  function afterPress(...draws) {
+    for (const draw of draws) if (pressTimer) waitingDraws.add(draw); else draw();
+  }
+
   G.init = () => {
     A.$('#btn-add-project').append(A.icon('plus', 20));
     A.$('#btn-settings').prepend(A.icon('gear', 18));
@@ -596,12 +613,14 @@
     A.$('#btn-settings').addEventListener('click', () => A.settings.open());
     A.$('#btn-sort').addEventListener('click', () => { A.local.set('projectSort', sortMode() === 'az' ? 'recent' : 'az'); G.renderProjects(); });
     A.$('#archived-toggle').addEventListener('click', () => { A.local.set('archivedOpen', !A.local.get('archivedOpen', false)); G.renderProjects(); });
-    A.on('settings', () => G.renderProjects());
+    A.on('settings', () => afterPress(G.renderProjects));
     // A project PM's state changes its drawer chip (asleep, awake, working).
-    A.on('ppm.status', () => G.renderProjects());
-    A.on('projects', () => { G.renderProjects(); G.renderAgents(); });
-    A.on('agents', () => { G.renderProjects(); G.renderAgents(); });
-    A.on('snapshot', () => { G.renderProjects(); G.renderAgents(); });
-    A.on('tabs', () => G.renderAgents());
+    A.on('ppm.status', () => afterPress(G.renderProjects));
+    A.on('projects', () => afterPress(G.renderProjects, G.renderAgents));
+    A.on('agents', () => afterPress(G.renderProjects, G.renderAgents));
+    A.on('snapshot', () => afterPress(G.renderProjects, G.renderAgents));
+    A.on('tabs', () => afterPress(G.renderAgents));
+    A.$('#drawer').addEventListener('pointerdown', (e) => { if (e.button === 0) press(2000); }, true);
+    for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, () => { if (pressTimer) press(50); }, true);
   };
 })(window.A);

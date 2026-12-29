@@ -1,72 +1,92 @@
 # Anvil
 
-Anvil is a desktop app for working with coding agents. You talk to a Project Manager agent, by voice or by text.
-The Project Manager runs coding agents in your project folders: Claude Code, Codex, Antigravity (agy), opencode and
-Muse. You see what they do in the same window.
+Anvil is a desktop app for Linux that runs AI coding agents for you. You talk to one of them, the Project Manager. It starts
+the others in your project folders, and you watch them work in the same window.
 
-Anvil also has:
+It runs on your own AI account: Claude, Codex, Antigravity (Google Gemini) or Muse. One is enough.
 
-- Docs, written and read next to your code.
-- Terminals, in the same window.
-- Studio modes for Doc, Web, Image, 3D, Views, App and CAD.
-- Game Studio, for building a game in steps.
-- Iteration Viewer, for comparing versions of a result.
+## What's in it
 
-## First run
+- A chat with the Project Manager.
+- Coding agents, each in a terminal tab or working in the background.
+- Documents you and the agents write together.
+- Studios for a web page, an image or a 3D scene, and one for comparing versions of a result.
+- Voice, once you add the speech files by hand ([INSTALL.md](INSTALL.md), section 5).
 
-1. Log in to an agent. Each login card uses that agent's own sign-in. You can start with one agent and add more later.
-2. Choose permissions. A permissions step lists what Anvil can do on your machine, such as running commands,
-   reading and writing files in your project folders, and using the browser. Allow what you are happy with. You can
-   change these later.
-3. Talk to the Project Manager. Anvil starts with no memory of you. The agent learns how you like to work from what
-   you tell it, and keeps its own notes.
+## What it costs you
 
-## Requirements
+Anvil is free and MIT licensed. The AI isn't part of it. You sign in with your own account and that company bills you:
 
-- Linux with systemd, Node 22, git, tmux, and the build tools that `node-pty` needs. INSTALL.md lists the packages.
-- A GPU is optional. It is used for voice when it is there. Voice also runs on the CPU.
-- Mac: run the server with `npm run server` and the app with `npm run app`. The Mac needs a few environment variables
-  first (INSTALL.md, section 9). Desktop control (computer use) is for Linux only and stays off.
-- Windows: use WSL2 and follow the Linux steps inside it.
+| You pick | What you need |
+|---|---|
+| Claude | A paid Claude plan or a Console account |
+| Codex | A paid ChatGPT plan, or an OpenAI API key billed by use |
+| Antigravity | A Google account. There is a free tier and there are paid plans |
+| Muse | A Muse subscription, or a Meta API key billed by use |
+
+Agents use up your plan's limits or API credit. Several working at once use it faster.
+
+## Which computers it runs on
+
+| System | State |
+|---|---|
+| Ubuntu 24.04 | Tested: a clean install, up to the sign-in screen |
+| Other Linux (Debian, Fedora, Arch) | Not tested |
+| Windows | Does not run natively |
+| Windows with WSL2 | Not tested |
+| Mac | Not tested. There is no installer |
+
+A graphics card is not needed.
 
 ## Install
 
-The full guide is in [INSTALL.md](INSTALL.md). In short:
+You need Node 22, git, tmux, curl and a C compiler. [INSTALL.md](INSTALL.md) section 1.1 has the commands for Ubuntu.
 
 Copy the HTTPS address from the green **Code** button on this page, then:
 
 ```
 git clone <clone URL> anvil
-cd anvil && sudo env ANVIL_USER=<you> ./scripts/install.sh
+cd anvil
+sudo ./scripts/install.sh
 ```
 
-Put your own user name in place of `<you>`, and have Node 22 first on PATH. Running the server as your user is
-recommended. INSTALL.md, section 1.3.1, says what does not work that way (computer use, for one).
+The server runs as you, the user who typed `sudo`, not as root. Then open **Anvil** from the application menu.
 
-The install script sets up a systemd service named `anvil`, which runs the server. Then open Anvil from the application
-menu. The window is the app. The server on port 11460 answers API calls only.
+## First run
 
-The comments at the top of `scripts/install.sh` list the settings it reads.
+1. **Pick your AI.** Click a name. A terminal tab opens in Anvil, installs that company's command line tool if you don't have
+   it, and starts its sign-in. The commands are shown before you click. To see whether you're signed in, Anvil asks the tool. It
+   doesn't read or store your login. Codex and Muse also take an API key, which you paste into a hidden box.
+2. **Choose what Anvil may do.** One screen of switches: project folders, running commands, git commits, the microphone and so on.
+3. **Start.** Pick a model. The Project Manager opens and learns how you like to work from what you tell it.
 
-## Security
+## Changing Anvil itself
 
-Anvil is an agent. An agent can run commands and change files as the user the server runs as. So:
+You can ask the Project Manager to change or fix Anvil. It can start an agent in Anvil's own folder, on a new git branch, and
+run the tests. Your AI writes the change, so it can get it wrong.
 
-- The install script runs the server as root by default. Set `ANVIL_USER=<you>` to run it as your own user instead,
-  which is recommended (INSTALL.md, sections 1.3.1 and 4).
-- Keep Anvil on your own machine. The server listens on 127.0.0.1 only.
-- Allow only the permissions you need. Read what an agent asks to do before you approve it.
+Out of the box no agent can start there, because Anvil's folder is not one of your projects. Before you ask, do this once:
 
-## Project folders
+1. Press **+** (Add project), choose **Add existing folder**, and enter the folder you cloned Anvil into.
+2. Open **Settings**, then **First run**, then **Choose what Anvil may do**. Add the same folder under **Project folders**.
+3. On that screen, leave **Start coding agents** and **Run commands** on something other than Off.
+4. Set **Commit with git** to On if you want the change committed. It is Off by default.
 
-Anvil works in the project folders you give it, such as `~/anvil-projects`. Keep your projects there or in any folder
-you choose.
+To apply a change to the server, restart it yourself with `sudo systemctl restart anvil`. For a change to the window, close
+Anvil and open it again. If a change breaks something, run `git stash -u && git checkout main` in the Anvil folder, then
+restart.
+
+## Safety
+
+An agent can run commands and change files as the user Anvil runs as. Run it as yourself, not as root. Allow only what you
+need, and read what an agent asks before you approve it. Anvil can't enforce every switch on every AI. The setup screen
+greys out the ones it can't. The server listens on 127.0.0.1 only.
 
 ## For developers
 
-- Run the server: `npm run server`. Run the app: `npm run app`.
+- Run the server: `npm run server`. Run the window: `npm run app`.
 - Unit tests: `npm test`.
-- Browser tests: `npm run e2e`. This needs `xvfb-run`.
+- Browser tests: `npm run e2e` (needs `xvfb-run`).
 
 ## Credits
 

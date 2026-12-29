@@ -21,6 +21,7 @@ const audio = require('../server/stream-audio');
 const REPO_DIR = path.join(__dirname, '..');
 const video = require('../server/stream-video');
 const config = require('../server/config');
+const { ALL_ON } = require('./fixtures/all-on-permissions');
 
 const CHROME = process.env.ANVIL_STREAM_CHROME || '/usr/bin/google-chrome';
 const SKIP_CHROME = fs.existsSync(CHROME) ? false : `no Chrome at ${CHROME}`;
@@ -478,6 +479,18 @@ function unitPids(unit) {
   const cg = execFileSync('systemctl', ['show', '-p', 'ControlGroup', '--value', unit], { encoding: 'utf8' }).trim();
   return fs.readFileSync(path.join('/sys/fs/cgroup', cg, 'cgroup.procs'), 'utf8').split('\n').filter(Boolean).map(Number);
 }
+// The same, once the list stands still for half a second: a starting browser has helpers that end at once, and one of those could
+// be gone before it is looked at.
+async function settledPids(unit) {
+  let last = '';
+  let since = Date.now();
+  await until(() => {
+    const now = unitPids(unit).join();
+    if (now !== last) { last = now; since = Date.now(); }
+    return Date.now() - since > 500;
+  }, 'the processes of the browser stand still');
+  return last.split(',').map(Number);
+}
 // One field of /proc/<pid>/status (Uid's first number is the real uid).
 function procField(pid, key) {
   const m = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
@@ -497,7 +510,14 @@ function listeningInodes() {
 // The inode numbers of the sockets one process holds open.
 function socketsOf(pid) {
   const out = [];
-  for (const fd of fs.readdirSync(`/proc/${pid}/fd`)) {
+  let fds = [];
+  try {
+    fds = fs.readdirSync(`/proc/${pid}/fd`);
+  } catch (e) {
+    if (e.code !== 'ENOENT' && e.code !== 'ESRCH') throw e;
+    // the process ended meanwhile, so it holds nothing
+  }
+  for (const fd of fds) {
     try {
       const m = /^socket:\[(\d+)\]$/.exec(fs.readlinkSync(`/proc/${pid}/fd/${fd}`));
       if (m) out.push(m[1]);
@@ -538,7 +558,7 @@ test('the browser runs as anvil-stream with its sandbox on: every process is tha
 
   // Every process of the browser runs as the user, with no more privileges than that.
   const uid = idOf('-u');
-  const pids = unitPids(st.unit);
+  const pids = await settledPids(st.unit);
   assert.ok(pids.includes(main));
   for (const p of pids) {
     assert.equal(procField(p, 'Uid').split(/\s+/)[0], String(uid), `pid ${p} runs as ${STREAM_USER}`);
@@ -561,7 +581,7 @@ test('the browser runs as anvil-stream with its sandbox on: every process is tha
 
   // No TCP listener belongs to any process of the browser.
   const listening = listeningInodes();
-  for (const p of pids) {
+  for (const p of unitPids(st.unit)) {
     for (const ino of socketsOf(p)) assert.ok(!listening.has(ino), `pid ${p} holds no listening TCP socket`);
   }
   c.ws.close();
@@ -858,6 +878,9 @@ test('the real backend: /stream is the owner only and never on the guest server,
     ANVIL_GUEST_PORT: '0',
     ANVIL_TEST: '1',
   };
+  // The shared browser is off on a fresh install, and /stream is refused then: this backend has it on.
+  fs.mkdirSync(env.ANVIL_HOME, { recursive: true });
+  fs.writeFileSync(path.join(env.ANVIL_HOME, 'settings.json'), JSON.stringify({ permissions: ALL_ON }));
   const handle = await start({ env, log: () => {} });
   t.after(async () => {
     await handle.close();
@@ -923,7 +946,7 @@ test('the real backend: /stream is the owner only and never on the guest server,
 
 // Whether a command is on the path here (the sound server needs all of these; the tests that need them are skipped without).
 const hasCmd = (name) => spawnSync('sh', ['-c', `command -v ${name}`]).status === 0;
-const SOUND_TOOLS = ['pipewire', 'pipewire-pulse', 'wireplumber', 'dbus-daemon', 'ffmpeg', 'pw-cli'];
+const SOUND_TOOLS = ['pipewire', 'pipewire-pulse', 'wireplumber', 'dbus-daemon', 'ffmpeg', 'pw-link'];
 const SKIP_SOUND = SOUND_TOOLS.every(hasCmd) ? false : `the sound server needs ${SOUND_TOOLS.join(', ')}`;
 const SKIP_SOUND_RUN = SKIP_CHROME_RUN || SKIP_SOUND;
 const FFMPEG_OPUS = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=duration=0.5', '-c:a', 'libopus', '-f', 'ogg', 'pipe:1'], { maxBuffer: 1 << 20 });
@@ -1068,6 +1091,35 @@ test('fail-safe: when the sound server cannot come up, the browser starts with -
   assert.equal(r.stderr.split('\n')[0], audio.STATUS_OFF, 'the first line on the unit stderr says the sound is unavailable');
   const argv = fs.readFileSync(out, 'utf8').split('\n').filter(Boolean);
   assert.deepEqual(argv, ['--headless=new', '--remote-debugging-pipe', '--mute-audio'], 'Chrome is muted, and gets no autoplay flag');
+});
+
+test('WirePlumber and the sound capture are started again when they do not do their work', { timeout: 60000 }, () => {
+  // The real handoff and sound prelude with stand-ins for the sound tools. The first WirePlumber
+  // gives the sink no port, the second one does. ffmpeg fails twice, then sends its bytes and ends the loop.
+  const dir = tmp('anvil-audio-again-');
+  const bin = path.join(dir, 'bin');
+  const runDir = path.join(dir, 'run');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(runDir);
+  const tool = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  tool('dbus-daemon', 'exit 0');
+  tool('wireplumber', 'echo run >> "$PLUMBER"; [ "$(wc -l < "$PLUMBER")" -ge 2 ] && : > "$XDG_RUNTIME_DIR/ports"');
+  tool('pipewire', ': > "$XDG_RUNTIME_DIR/pipewire-0"');
+  tool('pipewire-pulse', 'mkdir -p "$XDG_RUNTIME_DIR/pulse"; : > "$XDG_RUNTIME_DIR/pulse/native"');
+  tool('pw-link', '[ -e "$XDG_RUNTIME_DIR/ports" ] && echo anvil_sink:monitor_FL');
+  tool('ffmpeg', 'echo run >> "$RUNS"; [ "$(wc -l < "$RUNS")" -lt 3 ] && exit 1; printf SOUND; kill "$PPID"');
+  tool('chrome', 'exit 0');
+  const runs = path.join(dir, 'runs.txt');
+  const plumber = path.join(dir, 'plumber.txt');
+  const r = spawnSync('/bin/sh', ['-c', audio.wrap(stream.PIPE_HANDOFF), path.join(bin, 'chrome')], {
+    env: { PATH: `${bin}:/usr/bin:/bin`, XDG_RUNTIME_DIR: runDir, HOME: dir, RUNS: runs, PLUMBER: plumber },
+    input: '',
+    encoding: 'utf8',
+    timeout: 50000,
+  });
+  assert.equal(r.stderr, `${audio.STATUS_ON}\nSOUND`, 'the status line, then the sound of the third start');
+  assert.equal(fs.readFileSync(plumber, 'utf8'), 'run\nrun\n', 'WirePlumber was started twice');
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'run\nrun\nrun\n', 'ffmpeg was started three times');
 });
 
 // Passes the sound state to the app: the first status line, then the packets are kept apart from the text messages.

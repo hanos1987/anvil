@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+'use strict';
+// The script in the first run's login tab: installs a carrier's CLI when it is missing, signs in with the CLI's own login
+// command, and checks with its own status command. Each command is shown before it runs. After a failure Enter tries again.
+// It never sees what the user types into the CLI: the CLI has the terminal to itself while it runs.
+//
+//   anvil-connect <carrier> [--again] [--install-only] [--report <file>]
+//
+// --again signs in even when signed in already. --report is the file the server reads (server/carrier-connect.js).
+const fs = require('fs');
+const { spawn, spawnSync } = require('child_process');
+const { CARRIERS, isCli } = require('../server/carrier-defs');
+const { addUserBin, findOnPath, isSignedIn } = require('../server/carrier-login');
+const connect = require('../server/carrier-connect');
+
+// How long the tab stays after a sign-in when nobody closes it (Anvil closes it at once when its page is open).
+const STAY_MS = 60000;
+const CHECKS = 3; // status checks after a login, a second apart: a CLI may still be writing its login
+
+const [id, ...flags] = process.argv.slice(2);
+if (!isCli(id)) {
+  console.error(`Usage: anvil-connect <${Object.keys(CARRIERS).filter(isCli).join('|')}>`);
+  process.exit(2);
+}
+const def = CARRIERS[id];
+const again = flags.includes('--again');
+const installOnly = flags.includes('--install-only');
+const reportFile = flags.includes('--report') ? flags[flags.indexOf('--report') + 1] : null;
+
+const say = (text) => console.log(text);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Ctrl+C ends the command that is running, not this script, so the user can try again.
+const ignore = () => {};
+
+/** Shows a command, then runs it with this terminal. Resolves 'ok', 'failed' or 'cancelled' (Ctrl+C). */
+function run(shown, file, args) {
+  say(`\n$ ${shown}\n`);
+  process.on('SIGINT', ignore);
+  return new Promise((resolve) => {
+    const child = spawn(file, args, { stdio: 'inherit' });
+    child.on('error', () => resolve('failed'));
+    child.on('close', (code, signal) => resolve(signal === 'SIGINT' || code === 130 ? 'cancelled' : code === 0 ? 'ok' : 'failed'));
+  }).finally(() => process.removeListener('SIGINT', ignore));
+}
+
+/** Installs the CLI when it is missing. Resolves null, or the reason it is not there. */
+async function install() {
+  if (findOnPath(def.bin)) return null;
+  connect.report(reportFile, 'installing');
+  if (!findOnPath(def.install.split(' ')[0])) return 'no-installer';
+  // pipefail: a download that fails must not look like an install that worked.
+  const ended = await run(def.install, 'bash', ['-o', 'pipefail', '-c', def.install]);
+  if (ended !== 'ok') return ended === 'cancelled' ? 'cancelled' : 'install-failed';
+  return findOnPath(def.bin) ? null : 'not-found';
+}
+
+/** Signs in when needed. Resolves null when the CLI says it is signed in, or the reason it is not. */
+async function signIn() {
+  connect.report(reportFile, 'checking');
+  if (!again && (await isSignedIn(id))) return null;
+  connect.report(reportFile, 'login');
+  const ended = await run(def.login.join(' '), def.login[0], def.login.slice(1));
+  if (ended === 'cancelled') return 'cancelled';
+  if (ended === 'failed' && again) return 'login-failed';
+  connect.report(reportFile, 'checking');
+  for (let i = 0; i < CHECKS; i += 1) {
+    if (i) await sleep(1000);
+    if (await isSignedIn(id)) return null;
+  }
+  return ended === 'failed' ? 'login-failed' : 'not-signed-in';
+}
+
+/** Waits for Enter. Ctrl+C or a closed terminal ends the script here. */
+async function waitForEnter() {
+  // A CLI that was stopped can leave the terminal in raw mode, where Enter and Ctrl+C do nothing useful.
+  spawnSync('stty', ['sane'], { stdio: 'inherit' });
+  const buf = Buffer.alloc(256);
+  for (;;) {
+    try {
+      const n = fs.readSync(0, buf);
+      if (n === 0) process.exit(1);
+      if (buf.subarray(0, n).includes('\n')) return;
+    } catch (err) {
+      // The CLI left the terminal non-blocking: nothing typed yet.
+      if (err.code !== 'EAGAIN') throw err;
+      await sleep(100);
+    }
+  }
+}
+
+async function main() {
+  addUserBin();
+  for (;;) {
+    const reason = (await install()) || (installOnly ? null : await signIn());
+    if (!reason) break;
+    connect.report(reportFile, 'failed', reason);
+    say(`\n${connect.reasonText(id, reason)}\nPress Enter to try again.`);
+    await waitForEnter();
+  }
+  say(`\n${installOnly ? `${def.name} is installed.` : `Signed in to ${def.name}.`} You can close this tab.`);
+  connect.report(reportFile, 'done');
+  if (reportFile) await sleep(STAY_MS);
+}
+
+main().catch((err) => {
+  console.error(err.message);
+  process.exit(1);
+});

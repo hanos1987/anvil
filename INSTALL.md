@@ -23,6 +23,7 @@ Contents
 
 ### 1.1 What you need
 
+- **curl.** The next step and the agent installs use it. A new desktop Ubuntu does not have it: `sudo apt install curl`
 - **Node 22, on your PATH.** Check with `node --version`. It must say v22 or later. The install script uses the `node`
   it finds on PATH, and the service runs that one. Ubuntu 24.04's own `nodejs` package is Node 18, which is too old. On
   Ubuntu, get Node 22 from NodeSource:
@@ -48,7 +49,7 @@ Contents
     libxcomposite1 libxdamage1 libxfixes3 libpango-1.0-0 libcairo2 libatspi2.0-0t64
   ```
 
-Fedora: `sudo dnf install git tmux gcc-c++ make python3`. Arch: `sudo pacman -S git tmux base-devel python`.
+Fedora: `sudo dnf install curl git tmux gcc-c++ make python3`. Arch: `sudo pacman -S curl git tmux base-devel python`.
 Install Node 22 on either one too.
 
 Check the tools:
@@ -71,26 +72,28 @@ cd anvil
 
 ### 1.3 Install
 
-Run this from the `anvil` folder. Put your own user name in place of `<you>`:
+Run this from the `anvil` folder, as your normal user:
 
 ```
-sudo env ANVIL_USER=<you> ./scripts/install.sh
+sudo ./scripts/install.sh
 ```
 
-This runs the server as your user. We recommend it. Section 1.3.1 says what that changes and what does not work.
-To run the server as root instead, leave out `ANVIL_USER=<you>`: `sudo ./scripts/install.sh`.
+The server then runs as your user, not as root. Section 1.3.1 says what that changes and what does not work. If you run the
+script from a root shell, there is no such user, so the server runs as root and the script warns you. To pick the user
+yourself, set `ANVIL_USER`: `sudo env ANVIL_USER=<user> ./scripts/install.sh`. `ANVIL_USER=root` runs the server as root.
 
-The script assumes your desktop login is user ID 1000, which is the first user you made on Ubuntu. If it is not,
-add `ANVIL_DESKTOP_USER=<your user>` (section 4).
+The Anvil window runs as your desktop login and must be able to read a token file. The script gives that file to the group
+of the user the server runs as, or of the user who ran `sudo` when the server runs as root. If you log in to the desktop as
+someone else, add `ANVIL_DESKTOP_USER=<that user>` (section 4).
 
 The script must run as root, so use `sudo`. Node 22 must be first on PATH. `sudo` keeps only its own PATH, so a Node
-from nvm is not found under plain `sudo`. In that case run `sudo env PATH="$PATH" ANVIL_USER=<you> ./scripts/install.sh`.
+from nvm is not found under plain `sudo`. In that case run `sudo env PATH="$PATH" ./scripts/install.sh`.
 The script is safe to run again. Each step checks what is already there. It does this:
 
 1. Runs `npm ci` to install the packages in `package-lock.json`. It skips this when `node_modules/ws` and
    `node_modules/electron` are already there.
 2. Makes Electron's sandbox helper owned by root and setuid (`node_modules/electron/dist/chrome-sandbox`).
-3. Creates the data folder `/var/lib/anvil`, mode 0700. It belongs to root, or to `ANVIL_USER` when that is set.
+3. Creates the data folder `/var/lib/anvil`, mode 0700. It belongs to the user the service runs as.
 4. Creates the token files `/etc/anvil/token` and `/etc/anvil/client-token` if they are missing. The first is the
    server's secret, mode 0600, and it belongs to the user the service runs as. The second is the copy the app reads.
 5. Writes the service `/etc/systemd/system/anvil.service` from `deploy/anvil.service`, with the path of the `node` it
@@ -109,18 +112,18 @@ It should say `active (running)`.
 
 ### 1.3.1 Running as your user
 
-With `ANVIL_USER=<you>`, the server, the Project Manager and the agents run as your user. Your user must be able to
+The server, the Project Manager and the agents run as your user. Your user must be able to
 read and write your project folders. Folders in your home folder are normally fine. The install script gives your user
 the data folder and the server's token file. systemd makes the tmux folder `/run/anvil` for your user. Each agent's
-sign-in is kept for the user the service runs as, so with `ANVIL_USER=<you>` it is yours.
+sign-in is kept for the user the service runs as, so it is yours.
 
-If Anvil already ran as root, restart it so it runs as your user: `sudo systemctl restart anvil`. The install script
-does not restart a service that is already running.
+Running the script again keeps the user the service already has. If your Anvil runs as root and you want it to run as you,
+run `sudo env ANVIL_USER=<you> ./scripts/install.sh`, then `sudo systemctl restart anvil`. The install script does not
+restart a service that is already running.
 
 What does not work when the service runs as a user other than root:
 
-- **Computer use (desktop control)** stays off, and its status says it needs root. It starts the X tools as your
-  desktop user, which only root can do.
+- **Computer use (desktop control)** is not offered. It starts the X tools as your desktop user, which only root can do.
 - **A secret file that must belong to another user** cannot be saved. Changing the owner needs root.
 - **Starting and stopping the local model server** through systemd needs root. We have not tried this as a user.
 - **The shared browser** runs as your user, not as its own locked account (`anvil-stream`, which
@@ -140,14 +143,26 @@ The window opens on the first-run screen (section 2).
 
 The first-run screen shows until you finish it once. The header says `Step 1 of 3`, `2 of 3` or `3 of 3`.
 
-### Step 1: Plug in your agent
+### Step 1: Pick your AI
 
-There is one card for each agent (section 3). Log in to at least one. **Next** stays off until one agent is connected.
-You can add the others later.
+The screen is a list: Claude, Codex, Antigravity (Google Gemini) and Muse. Under each name you see the exact commands a
+click runs, and at the right whether it is **Not installed**, **Not signed in** or **Signed in**. You only need one. You can add
+the others later.
+
+Click a name. Then:
+
+1. Anvil opens a terminal tab. It installs the program if it is missing, then starts the program's own sign-in.
+2. Sign in the way the terminal says. Usually you open a link, and some ask you to paste a code back into the terminal.
+3. Anvil sees that you are signed in, closes the tab and goes to step 2 by itself.
+
+A bar above the terminal has **Back to the list**. If something fails, the terminal says why and the bar shows **Try again**.
+
+Codex and Muse also have **Use an API key instead**. If the program is missing, Anvil installs it first. Then you paste the
+key in a box that hides it.
 
 ### Step 2: Choose what Anvil may do
 
-Ten switches. The defaults are what you get if you change nothing.
+Nine switches. The defaults are what you get if you change nothing.
 
 | Switch | What it does | Default |
 |---|---|---|
@@ -156,18 +171,22 @@ Ten switches. The defaults are what you get if you change nothing.
 | Start coding agents | Lets the PM start workers. Ask before edits: a worker in a terminal asks before each edit. A background worker edits only inside its project folder. Off: the PM cannot start workers. | Ask before edits |
 | Read outside project folders | Off: Anvil does not start an agent in a folder outside your project folders. | off |
 | Internet access for agents | Off: stops web search and web fetch for Claude. | on |
-| Commit with git | On: agents may commit. Ask: agents may not commit. Off: no commits. Push is never allowed unless this is On. | Ask |
-| Desktop control | Lets the PM see your screen and move the mouse and keyboard. Linux with X11 only. | off |
+| Commit with git | On: agents may commit and push. Off: they may do neither. | Off |
 | Shared browser | A browser the agent drives and you watch in Anvil. | off |
 | Microphone and voice | Talk to the PM and hear its replies. Off: Anvil does not open the microphone. The voice service still starts unless `ANVIL_VOICE=off` (section 5). | off |
 | Guest page and outside access | Lets other people or devices reach Anvil through the guest page. Off: they cannot reach it. Takes effect at the next start. | off |
+
+A tenth switch, **Desktop control** (the PM sees your screen and moves the mouse and keyboard, Linux with X11 only), appears
+only when the service runs as root (`ANVIL_USER=root`, section 1.3) and has `Environment=ANVIL_DESKTOP=on`
+(`sudo systemctl edit anvil`, then restart).
 
 Click **Save and continue** to save. You can change any switch later in Settings.
 
 ### Step 3: Start
 
-Pick the model the PM runs on. The list shows up to three models for each agent you connected. Then click **Start**.
-Start needs the agent that runs the picked model to be connected.
+Pick the model the PM runs on. One is already picked. The list shows the models of each AI you signed in to, and says where
+each list came from. Some lists are not checked against your account, so a model on them may not run for you. If the
+PM's model does not run, pick another one in Settings. Then click **Start**.
 
 After Start, the PM's chat opens. The PM greets you the first time. It learns how you like to work from what you tell it.
 Its notes go in `~/.claude/projects/` under the home folder of the user the service runs as.
@@ -177,43 +196,44 @@ if you do not want it.
 
 ### Come back to the first-run screen
 
-Open the menu (the three lines at the top left), click **Settings** at the bottom of it, then go to **First run**. **Plug in an agent** opens step 1.
-**Choose what Anvil may do** opens step 2. **Back to Anvil** closes it.
+Open the menu (the three lines at the top left), click **Settings** at the bottom of it, then go to **First run**. **Add an AI**
+opens step 1. There the list also has **More**, with OpenRouter for the usage meter. **Choose what Anvil may do** opens step 2.
+**Back to Anvil** closes it.
 
 ## 3. The agent tools
 
-Each card on step 1 checks two things. First, whether the program is on the service's PATH. Second, whether you are
-signed in, using the program's own status command. The card then shows one of:
+Clicking a name on step 1 runs the commands in this table. You can also run them yourself, as the user the service runs
+as. Then open step 1 again.
 
-- **Not installed**: the program is not on the service's PATH. Install it (table below), then click **Check again**.
-- **Not signed in**: click **Log in** on the card.
-- **Signed in**: ready.
+| Name | Install | Sign in | Check |
+|---|---|---|---|
+| Claude | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude auth login` | `claude auth status` |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| CODEX_NON_INTERACTIVE=1 sh` | `codex login --device-auth` | `codex login status` |
+| Antigravity (Google Gemini) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy login --no-browser` | `agy login --status` |
+| Muse | `curl -fsSL https://dev.meta.ai/install.sh \| bash` | `muse login` | `muse exec --list-models` |
+| OpenRouter (under More, usage meter only) | none | Paste an API key. | the key file |
 
-| Card | Program | Install | Log in (what the card runs) | Status check (what the card runs) |
-|---|---|---|---|---|
-| Claude | `claude` | `npm install -g @anthropic-ai/claude-code` | `claude auth login` | `claude auth status` |
-| Codex | `codex` | `npm install -g @openai/codex` | `codex login --device-auth` | `codex login status` |
-| Antigravity (agy) | `agy` | Install it with the tool's own instructions. | `agy login --no-browser` | `agy login --status` |
-| opencode | `opencode` | `npm install -g opencode-ai` | A menu. Use **Open in a terminal** and run `opencode auth login`. | `opencode auth list` |
-| Muse | `muse` | Install it with the tool's own instructions. | `muse login` | `muse usage --json` |
-| OpenRouter | none | none | none. Paste an API key on the card. | the key file |
-| Local model server | none | Your own server. It must speak the OpenAI API. | none. Paste its address. | `<address>/models` answers |
+What each one needs:
+
+- **Claude**: a paid Claude plan or a Console account.
+- **Codex**: a paid ChatGPT plan, or an OpenAI API key you pay for by use. Before you sign in with a plan, turn on device
+  login in your ChatGPT security settings.
+- **Antigravity**: a Google account. There is a free tier, and paid plans. This is how Anvil runs Gemini models.
+- **Muse**: a Muse subscription, or a Meta API key you pay for by use. A subscription lets Meta train on your
+  prompts and code ("Contributor mode"). Anvil runs Muse with that switched off, by the line
+  `Environment=MUSE_CONTRIBUTOR_MODE=0` in its service file. If you take the line out, Meta may train on them. The line does
+  not cover Muse that you start yourself outside Anvil.
 
 Notes:
 
-- `npm install -g` needs Node and npm. Node 22 comes with npm. With a distro or NodeSource Node, global installs go to
-  `/usr/lib/node_modules`, so run them with `sudo` (for example `sudo npm install -g @openai/codex`).
-- The service looks for programs in its own PATH. That is the service user's `~/.local/bin`, then `/usr/local/bin`,
-  `/usr/bin` and `/bin` (see `deploy/anvil.service`). A program that is only on your shell's PATH, for example one from
-  nvm, shows **Not installed**. Section 8 has the fix.
-- Codex and Muse also have **Use an API key instead** on their cards. Anvil passes the key to the program's own login
-  command. It does not keep the key in a file of its own.
-- **Local model server**: paste a full `http://` or `https://` address, for example `http://127.0.0.1:8080/v1`. Anvil asks
-  `<address>/models` for the model list. The address must be the one where that list answers.
+- These installs go in `~/.local/bin` in the home folder of the user the service runs as. They do not need `sudo`. If your
+  own terminal does not find a program, add `~/.local/bin` to your PATH.
+- Anvil does not read or keep your sign-in. Each program keeps its own. An API key goes straight to the program's own command.
+- **The models.** After you sign in, Anvil asks the program for its models and adds them to the PM's model menu. Claude has
+  no such command here, so it uses Anvil's own list. Codex gives its whole catalog, not only what your account can run.
 - **OpenRouter**: paste your OpenRouter key. Anvil saves it to `~/.openrouter_key`, readable by your user only. The usage
   meter reads that file. Get a key on the OpenRouter keys page, `https://openrouter.ai/settings/keys`.
-- **The PM's model list.** Step 3 only offers the PM models of the connected cards (Claude, Codex, Antigravity, Muse,
-  opencode, and the built-in local model). The OpenRouter and Local model server cards add no models to that list.
+  This entry adds no models to the PM's list, and it does not finish the first run.
 
 ## 4. Settings the install script reads, and the port
 
@@ -225,13 +245,13 @@ sudo env ANVIL_GROUP=<your group> ANVIL_DESKTOP_USER=<your user> ./scripts/insta
 
 | Variable | Default | What it does |
 |---|---|---|
-| `ANVIL_DESKTOP_USER` | the user with uid 1000, if there is one | The script uses this user's main group when `ANVIL_GROUP` is not set. The service does not get this variable. The server looks up uid 1000 by itself. |
+| `ANVIL_DESKTOP_USER` | the user the service runs as when it is not root, else the user who ran `sudo`, else the user with uid 1000 | The script uses this user's main group when `ANVIL_GROUP` is not set. It also goes into the service, so the server lets this user, and no other, into the agent sessions. After a change, run `sudo systemctl restart anvil`. |
 | `ANVIL_GROUP` | the main group of `ANVIL_DESKTOP_USER` | The group allowed to read `/etc/anvil/client-token`. The Anvil window reads that file, so your desktop login must be in this group. |
-| `ANVIL_USER` | `root` | The user the service runs as. The user must exist. We recommend your own user. Section 1.3.1 lists what does not work outside root. |
+| `ANVIL_USER` | the user an installed service already has, else the user who ran `sudo`, else root | The user the service runs as. The user must exist. `ANVIL_USER=root` runs it as root. Section 1.3.1 lists what does not work outside root. |
 
-**What `ANVIL_USER` changes.** The script gives the data folder `/var/lib/anvil` (mode 0700), the token file
-`/etc/anvil/token` (mode 0600) and the tmux folder `/run/anvil` to that user. With the default, root, the script does not
-change the owners of these.
+**What the service user changes.** The script gives the data folder `/var/lib/anvil` (mode 0700), the token file
+`/etc/anvil/token` (mode 0600) and the tmux folder `/run/anvil` to that user. When the service runs as root, the script
+does not change the owners of these.
 
 **The port.** The server listens on port 11460 (`ANVIL_PORT` in `server/config.js`). It listens on `127.0.0.1` only, so
 nothing outside your machine can reach it. The guest page listens on 127.0.0.1 port 11461, and only while the
@@ -353,7 +373,7 @@ Then `sudo rm -rf /run/anvil`.
 the app can no longer connect until you install again.
 
 These steps do not remove: your project folders, the PM's notes in `~/.claude/projects/`, the agents' own sign-in
-files (for example in `~/.claude`), `~/.openrouter_key`, or the npm packages you installed with `npm install -g`.
+files (for example in `~/.claude`), `~/.openrouter_key`, or the agent programs in `~/.local/bin`.
 Remove those yourself if you want them gone.
 
 ## 8. Troubleshooting
@@ -370,7 +390,7 @@ that is not version 22. The unit runs the path in its `ExecStart=` line: check i
 run the install script again (it writes the new path into the service), then run `sudo systemctl restart anvil`.
 
 **The log says permission denied on `/etc/anvil/token`, `/var/lib/anvil` or `/run/anvil`.** The install script set those
-up for another user. Run it again with the same `ANVIL_USER` the service runs as, then `sudo systemctl restart anvil`.
+up for another user. Run it again with `ANVIL_USER` set to the user the service runs as, then `sudo systemctl restart anvil`.
 
 **The window says Anvil cannot read its access token.** Check the file with `ls -l /etc/anvil/client-token`. Your user
 must be in the group on that file. Find your group with `id -gn` (run it as your user). Then run the install again with
@@ -378,8 +398,10 @@ must be in the group on that file. Find your group with `id -gn` (run it as your
 
 **The window says the token does not match the server's.** Run `sudo systemctl restart anvil`, then reopen the window.
 
-**A card says Not installed.** Your program is not on the service's PATH (section 3). Check with `command -v claude`
-in a new terminal. If it shows a path, the service cannot see that folder. Add it to the service's PATH:
+**The list says Not installed, but you installed the program yourself.** The service looks in `~/.local/bin`,
+`/usr/local/bin`, `/usr/bin` and `/bin`. A program somewhere else, for example one from nvm, is not found. Clicking
+the name installs it where the service looks. To use your own copy, check where it is with `command -v claude` in a
+new terminal. If it shows a path, the service cannot see that folder. Add it to the service's PATH:
 
 ```
 sudo systemctl edit anvil
@@ -394,8 +416,10 @@ Environment=PATH=<folder that holds the program>:/usr/local/bin:/usr/bin:/bin
 
 Write the full folder path in place of `<folder that holds the program>`. Then `sudo systemctl restart anvil`.
 
-**A card says Not signed in after you click Log in.** Click **Try again** on the card. If the login is a menu (opencode),
-use **Open in a terminal**. Anvil does not read the agents' credential files.
+**The sign-in did not finish.** The terminal tab says why. Press Enter there, or click **Try again** in the bar. If it still
+fails, run the sign-in command from section 3 in your own terminal, as the user the service runs as.
+
+**Codex refuses the sign-in.** Turn on device login in your ChatGPT security settings, then click **Try again**.
 
 **Step 3 says the agent is not connected.** The agent that runs the picked model must be connected. Go back to step 1.
 
@@ -434,7 +458,7 @@ Only part of Anvil works on a Mac. The install script needs systemd, so it does 
 **What does not work.**
 
 - No systemd service, so Anvil does not start by itself.
-- Desktop control stays off. It is for Linux with X11 only.
+- Desktop control is not offered. It is for Linux with X11 only.
 
 We have not tested the Mac steps.
 

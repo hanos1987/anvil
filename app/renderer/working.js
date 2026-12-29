@@ -29,12 +29,19 @@
       A.el('span', { class: 'working-rest', text: rest ? ', ' + rest : '' }));
   }
 
+  // The label's parts stay the same elements: when the one under a resting mouse is taken away, the browser says the mouse came in
+  // again, and a list that was just closed with Escape or a click opened once more.
+  const dot = A.el('i', { class: 'dot s-working' });
+  const text = A.el('span', { class: 'working-text' });
+  label.replaceChildren(text);
+
   // Redraws the label and the list from the agent list. The list is redrawn even when it is shut, so it is right when opened.
   function render() {
     const agents = working();
     const n = agents.length;
-    const text = A.el('span', { class: 'working-text', text: countText(n) });
-    label.replaceChildren(...(n ? [A.el('i', { class: 'dot s-working' })] : []), text);
+    if (text.textContent !== countText(n)) text.textContent = countText(n);
+    if (!n) dot.remove();
+    else if (!dot.isConnected) label.prepend(dot);
     label.classList.toggle('is-empty', n === 0);
     list.replaceChildren(...(n ? agents.map(rowFor) : [A.el('div', { class: 'working-row', role: 'listitem', text: 'No agents working' })]));
     if (open) place();

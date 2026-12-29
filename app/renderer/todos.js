@@ -1,6 +1,7 @@
 'use strict';
 // Anvil renderer: the "To do" section at the top of the right panel. It shows the selected project's
-// open to-dos (Wrappit's To do list), lets the owner tick one off, add one, and show the finished ones.
+// open to-dos (Wrappit's To do list), lets the owner tick one off, add one, and show the finished ones. Without the wrappit
+// command on the server (A.extras.wrappit) there are no to-dos, and the section stays hidden.
 (function (A) {
   const D = (A.todos = { showDone: false, items: [], project: null });
   let seq = 0; // newest request wins when the project changes quickly
@@ -11,7 +12,7 @@
   D.load = async () => {
     const panel = A.$('#todo-panel');
     const p = selected();
-    if (!p) { D.project = null; panel.classList.add('hidden'); return; }
+    if (!p || !A.extras.wrappit) { D.project = null; panel.classList.add('hidden'); return; }
     D.project = p.path;
     panel.classList.remove('hidden');
     const my = ++seq;

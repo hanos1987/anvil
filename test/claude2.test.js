@@ -21,7 +21,7 @@ const unreadModule = require('../server/unread.js');
 const pinsModule = require('../server/pins.js');
 
 const REPO = path.join(__dirname, '..');
-const CLAUDE_IDS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2'];
+const CLAUDE_IDS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-sonnet-5-6', 'claude-opus-5-6'];
 
 // A temp folder that stands for the second account: signed in (a .credentials.json of "{}") or not.
 function fakeAccount(root, name, signedIn = true) {
@@ -152,12 +152,13 @@ test('config: the second account folder defaults to .claude-second in the home f
 
 // ---- settings (server/settings.js) ----
 
-test('settings: the five claude2 models are PM models, and only the claude2 ones are added', () => {
-  const ids = settings.PM_MODELS;
-  for (const id of CLAUDE_IDS) assert.ok(ids.includes(`claude2/${id}`), `claude2/${id} is a PM model`);
-  assert.ok(ids.includes('claude-opus-5-5'), 'the claude ids stay');
-  assert.deepEqual(ids.slice(-5), CLAUDE_IDS.map((id) => `claude2/${id}`), 'the claude2 ids come last');
-  assert.equal(ids.filter((m) => m.startsWith('claude2/')).length, 5);
+test('settings: both accounts offer the same Claude models', () => {
+  const ids = settings.ACCEPTED_PM_MODELS;
+  for (const id of CLAUDE_IDS) assert.ok(ids.includes(id), `${id} is a PM model`);
+  assert.deepEqual(ids.filter((id) => id.startsWith('claude2/')).sort(), CLAUDE_IDS.map((id) => `claude2/${id}`).sort());
+  const offered = settings.PM_MODELS.filter((id) => id.startsWith('claude-'));
+  assert.deepEqual(offered, ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2']);
+  assert.deepEqual(settings.PM_MODELS.slice(-offered.length), offered.map((id) => `claude2/${id}`));
 });
 
 test('settings: choosing a claude2 PM model needs the account signed in (400), and a signed-in account is accepted', () => {
@@ -170,7 +171,7 @@ test('settings: choosing a claude2 PM model needs the account signed in (400), a
     const off = settings.create({ config: { home, claude2Dir: out }, bus });
     assert.throws(() => off.update({ pm: { model: 'claude2/claude-opus-5-5' } }),
       (e) => e.status === 400 && e.message === 'Claude 2 is not signed in yet');
-    assert.equal(off.get().pm.model, 'claude-sonnet-5-5', 'nothing is saved');
+    assert.equal(off.get().pm.model, 'claude-sonnet-5-6', 'nothing is saved');
     const on = settings.create({ config: { home: path.join(root, 'home2'), claude2Dir: inn }, bus });
     assert.equal(on.update({ pm: { model: 'claude2/claude-fable-5-2' } }).pm.model, 'claude2/claude-fable-5-2');
   } finally {
@@ -183,21 +184,8 @@ test('settings: a claude2 model is refused as the project PM model and as a carr
   try {
     const s = settings.create({ config: { home: root, claude2Dir: root }, bus: new EventEmitter() });
     assert.throws(() => s.update({ pm: { projectPmModel: 'claude2/claude-sonnet-5-5' } }), (e) => e.status === 400);
-    assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-5');
+    assert.equal(s.get().pm.projectPmModel, 'claude-sonnet-5-6');
     assert.throws(() => s.update({ agents: { carrierModels: { codex: 'claude2/claude-opus-5-5' } } }), (e) => e.status === 400);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('settings: ui.claude2Usage is off by default and must be true or false', () => {
-  assert.equal(settings.DEFAULTS.ui.claude2Usage, false);
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-ui-'));
-  try {
-    const s = settings.create({ config: { home: root, claude2Dir: root }, bus: new EventEmitter() });
-    assert.equal(s.update({ ui: { claude2Usage: false } }).ui.claude2Usage, false);
-    assert.throws(() => s.update({ ui: { claude2Usage: 'yes' } }), (e) => e.status === 400);
-    assert.equal(s.get().ui.claude2Usage, false, 'a refused value saves nothing');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -2,9 +2,10 @@
 // The live Iteration Viewer's server side (app/renderer/iterations.js). A viewer pairs a reference picture with a watch glob:
 // the pictures the glob matches in one folder, oldest first, so the newest one is the latest iteration. A viewer is
 // { id, name, reference_path, watch_glob }, kept in <home>/iterations.json. Pictures are only read and sent, never written.
-// Every path is checked against the allowed roots (config.iterationRoots) when a viewer is set and again each time a picture
-// is sent, so a symlink that leads out of the roots is refused.
+// Every path is checked against the allowed roots (config.iterationRoots, and the projects folders in the settings) when a
+// viewer is set and again each time a picture is sent, so a symlink that leads out of the roots is refused.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const STORE = 'iterations.json';
@@ -125,9 +126,14 @@ function statOf(p) {
   }
 }
 
-/** True when a real path is one of the roots or inside one. */
+/** True when a real path is the folder dir or inside it. */
+function within(real, dir) {
+  return real === dir || real.startsWith(dir.endsWith(path.sep) ? dir : dir + path.sep);
+}
+
+/** True when a real path is inside one of the roots: a folder, or { dir, except } where the except folders inside dir are closed. */
 function inside(real, roots) {
-  return roots.some((r) => real === r || real.startsWith(r.endsWith(path.sep) ? r : r + path.sep));
+  return roots.some((r) => (typeof r === 'string' ? within(real, r) : within(real, r.dir) && !r.except.some((s) => within(real, s))));
 }
 
 /** The picture type from a file's first bytes (PNG, JPEG, WebP or GIF), or null. */
@@ -185,12 +191,33 @@ function isWhole(real, size) {
   }
 }
 
-/** The names of the allowed roots as real paths. A root that does not exist is left out. */
-function rootsNow(config) {
-  const out = [];
-  for (const r of config.iterationRoots) {
-    const real = realOf(r);
-    if (real) out.push(real);
+// The folders of the home folder that hold keys and logins.
+const SECRET_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.config', '.claude', '.codex', '.gemini', '.muse', '.meta'];
+
+/** The folders that stay closed inside a projects folder (someone may list the whole home folder): keys, logins and Anvil's own data. */
+function secretDirs(config) {
+  const dirs = [
+    ...SECRET_HOME_DIRS.map((d) => path.join(os.homedir(), d)),
+    config.claude2Dir, config.codexHome, config.secretsDir, config.home, '/var/lib/anvil', '/etc', '/proc',
+  ].filter(Boolean).map((d) => path.resolve(d));
+  // Both the path as written and where it really is, in case one is a link.
+  return [...new Set([...dirs, ...dirs.map(realOf).filter(Boolean)])];
+}
+
+/**
+ * The allowed roots as real paths, for inside(). A root that does not exist is left out. With settings, the owner's projects
+ * folders (agents.projectsRoot and permissions.projectFolders) are roots too, without the secret folders in them, unless
+ * ANVIL_ITERATION_ROOTS set the list (config.iterationRootsSet). Looked up on every call, so a settings change needs no restart.
+ */
+function rootsNow(config, settings) {
+  const out = config.iterationRoots.map(realOf).filter(Boolean);
+  if (!settings || config.iterationRootsSet) return out;
+  const { agents = {}, permissions = {} } = settings.get();
+  const folders = [agents.projectsRoot, ...(permissions.projectFolders || [])];
+  const except = secretDirs(config);
+  for (const folder of new Set(folders)) {
+    const dir = typeof folder === 'string' && path.isAbsolute(folder) ? realOf(folder) : null;
+    if (dir) out.push({ dir, except });
   }
   return out;
 }
@@ -218,7 +245,8 @@ function validViewer(v) {
 }
 
 /**
- * The Iteration Viewer's store and pictures. ctx gives config (home, iterationRoots), bus (iterations.show goes out on it) and log.
+ * The Iteration Viewer's store and pictures. ctx gives config (home, iterationRoots), settings (the projects folders), bus
+ * (iterations.show goes out on it) and log.
  * Returns the functions the routes in server/index.js call.
  */
 function create(ctx) {
@@ -338,7 +366,7 @@ function create(ctx) {
     // One viewer with its reference, its iterations (the newest LIST_MAX, numbered from 1 over all of them) and the count.
     detail(id) {
       const viewer = findViewer(id);
-      const roots = rootsNow(config);
+      const roots = rootsNow(config, ctx.settings);
       const found = collect(viewer, roots);
       const start = Math.max(0, found.length - LIST_MAX);
       return {
@@ -356,7 +384,7 @@ function create(ctx) {
       if (name === '' || name.length > NAME_MAX) throw fail(400, `name must be 1 to ${NAME_MAX} characters`);
       const id = slugOf(name);
       if (id === '') throw fail(400, 'name needs at least one letter or digit');
-      const roots = rootsNow(config);
+      const roots = rootsNow(config, ctx.settings);
       const viewer = {
         id,
         name,
@@ -393,7 +421,7 @@ function create(ctx) {
      */
     image(id, opts) {
       const viewer = findViewer(id);
-      const roots = rootsNow(config);
+      const roots = rootsNow(config, ctx.settings);
       let link = null;
       if (opts && opts.ref) {
         link = viewer.reference_path;

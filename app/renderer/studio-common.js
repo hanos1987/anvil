@@ -93,9 +93,11 @@
     const thumb = a.type === 'image' && file && prefix && window.anvil && window.anvil.web
       ? A.el('img', { class: 'web-asset-img', src: `${A.url}${prefix}/asset/${file}`, alt: '', loading: 'lazy', draggable: 'false' })
       : A.el('span', { class: 'web-asset-kind', text: a.type });
-    // An uploaded picture can be opened for editing: Image mode (the page switches itself when the command is done).
+    // An uploaded picture can be opened for editing: Image mode (this page switches itself when the command is done, since the
+    // server may not know yet that it has left Image mode).
+    const open = async () => { if ((await run('image_open', { source: a.id })) !== null) A.studio.setMode('image'); };
     const edit = a.type === 'image' && file
-      ? A.el('button', { class: 'web-asset-edit', type: 'button', dataset: { edit: a.id }, title: `Edit ${a.name || a.id} in Image mode`, onclick: () => run('image_open', { source: a.id }) }, 'Edit')
+      ? A.el('button', { class: 'web-asset-edit', type: 'button', dataset: { edit: a.id }, title: `Edit ${a.name || a.id} in Image mode`, onclick: open }, 'Edit')
       : null;
     const tile = A.el('div', { class: 'web-asset', draggable: 'true', dataset: { asset: a.id }, title: `${a.name || a.url}\nDrag onto the preview to place it.` },
       thumb,

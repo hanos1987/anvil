@@ -2,15 +2,13 @@
 // Link settings tests: ui.linkOpen defaults to 'ask', saves 'tab' or 'browser', and refuses anything else.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('events');
 const settings = require('../server/settings');
 
 // A fresh settings store in its own data folder, so nothing from the real Anvil is read or written.
 function fresh() {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-link-settings-'));
+  const home = tempDir('anvil-link-settings-');
   return settings.create({ config: { home }, bus: new EventEmitter() });
 }
 

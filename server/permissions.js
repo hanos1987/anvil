@@ -14,7 +14,7 @@ const DEFAULTS = {
   startAgents: 'ask-edits',
   readOutside: false,
   internet: true,
-  gitCommit: 'ask',
+  gitCommit: 'off',
   desktop: false,
   sharedBrowser: false,
   voice: false,
@@ -24,8 +24,10 @@ const DEFAULTS = {
 const CHOICES = {
   runCommands: ['on', 'ask', 'off'],
   startAgents: ['on', 'ask-edits', 'off'],
-  gitCommit: ['on', 'ask', 'off'],
+  gitCommit: ['on', 'off'],
 };
+// gitCommit used to have an "ask", which did what off does. A saved or sent one is still taken, and counts as off.
+const gitChoice = (v) => (v === 'ask' ? 'off' : v);
 const BOOLEANS = ['readOutside', 'internet', 'desktop', 'sharedBrowser', 'voice', 'outside'];
 const FOLDERS_MAX = 50;
 const FOLDER_MAX = 1024;
@@ -37,7 +39,7 @@ const RISKY_BASH = [
   'Bash(apt:*)', 'Bash(apt-get:*)', 'Bash(npm install:*)', 'Bash(npm i:*)', 'Bash(pip install:*)', 'Bash(pip3 install:*)',
   'Bash(sh:*)', 'Bash(bash:*)',
 ];
-// Git writes an agent may not make in any mode except "on".
+// Git writes an agent may not make unless gitCommit is "on".
 const GIT_WRITES = ['Bash(git commit:*)', 'Bash(git push:*)'];
 // The Codex features that turn its shell off (the same names the PM's Codex runner uses, see server/pm.js). Only runCommands off
 // turns the shell off: under ask, Codex keeps it inside its workspace-write sandbox, which blocks system changes.
@@ -72,7 +74,8 @@ function allOn(root = null) {
 function validate(values) {
   if (!isPlain(values)) throw refuse('permissions must be an object');
   const out = {};
-  for (const [key, value] of Object.entries(values)) {
+  for (const [key, given] of Object.entries(values)) {
+    const value = key === 'gitCommit' ? gitChoice(given) : given;
     if (key === 'projectFolders') {
       if (!Array.isArray(value) || value.length > FOLDERS_MAX) throw refuse(`projectFolders must be a list of at most ${FOLDERS_MAX} folders`);
       const folders = value.map((f, i) => {
@@ -116,7 +119,8 @@ function of(source) {
   if (source && typeof source.get === 'function') saved = source.get().permissions;
   else if (isPlain(source) && isPlain(source.permissions)) saved = source.permissions;
   if (!isPlain(saved)) return allOn();
-  return { ...DEFAULTS, ...saved };
+  const p = { ...DEFAULTS, ...saved };
+  return { ...p, gitCommit: gitChoice(p.gitCommit) };
 }
 
 // Extra claude arguments for the main PM (and a project PM): only where a switch is off. "On" and the default "ask" add nothing,
@@ -234,7 +238,7 @@ const META = [
   },
   {
     id: 'gitCommit', label: 'Commit with git', kind: 'choice', options: CHOICES.gitCommit,
-    explain: 'On: agents may commit in your projects. Ask: agents may not commit yet (Anvil does not ask you in chat for this). Off: no commits. Push is never allowed unless this is On.',
+    explain: 'On: agents may commit and push in your projects. Off: they may do neither.',
     enforced: { claude: true, codex: 'Codex cannot block git on its own; Run commands off stops it', agy: 'Not mapped yet for Antigravity', opencode: true, muse: 'Muse cannot block git on its own; Run commands off stops its shell' },
   },
   {
@@ -259,9 +263,10 @@ const META = [
   },
 ];
 
-// The settings view for GET /api/setup: the effective values and the meta for each switch.
-function describe(source) {
-  return { values: of(source), meta: META.map((m) => ({ ...m, enforced: { ...m.enforced } })) };
+// The settings view for GET /api/setup: the effective values and the meta for each switch. The desktop control switch is left out
+// where it cannot work (config.desktopOn false).
+function describe(source, { desktopOn = true } = {}) {
+  return { values: of(source), meta: META.filter((m) => m.id !== 'desktop' || desktopOn).map((m) => ({ ...m, enforced: { ...m.enforced } })) };
 }
 
 module.exports = {

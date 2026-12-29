@@ -107,7 +107,7 @@ button { cursor: pointer; }
 /* ---- top bar. On a desktop (more than 820 px) it is two thin bars stacked: the AI usage strip alone in the top row (26 px),
    then the menu button and the wordmark on the left, the unread pills after them and the Desktop switch at the right in the
    second row (44 px). Both rows line up with the chat column (see the desktop query below). A hairline splits the two rows.
-   On a phone it is one row (see the phone query): Claude's segment and a +N chip. The strip is one segment per provider;
+   On a phone it is one row (see the phone query): the first segment and a +N chip. The strip is one segment per provider;
    when they do not fit, the last ones are hidden and a +N more chip says how many (it never adds a row, and a segment is never
    split). ---- */
 :root { --bar-1-h: 26px; --bar-2-h: 44px; --topbar-h: calc(var(--bar-1-h) + var(--bar-2-h) + 1px); }
@@ -142,10 +142,10 @@ html[data-theme="dark"] #wordmark { filter: none; }
 .usage-strip { grid-area: usage; justify-self: end; width: max-content; max-width: 100%; min-width: 0; display: flex; flex-wrap: nowrap; justify-content: flex-start; align-items: center; padding: 0; font-family: var(--mono); font-size: max(13px, .75rem); line-height: 1; white-space: nowrap; color: var(--dim); cursor: pointer; overflow: hidden; }
 .usage-strip:focus-visible { outline-offset: 2px; border-radius: 6px; }
 .usage-seg { position: relative; display: inline-flex; align-items: center; gap: .25rem; flex: none; padding: .25rem .45rem; white-space: nowrap; }
-/* A short item (every provider but Claude's, and each GPU) has less side padding, so more of them fit the strip. */
+/* A short item (every provider but the first, and each GPU) has less side padding, so more of them fit the strip. */
 .usage-seg.usage-compact { gap: .2rem; padding-inline: .3rem; }
-/* An item or a window that does not fit the strip is hidden (usage.js sets usage-off); the ones that fit stay in front of it.
-   On a phone usage.js also drops Claude's name (usage-noname) when the strip is too narrow for it. */
+/* An item that does not fit the strip is hidden (usage.js sets usage-off); the ones that fit stay in front of it.
+   On a phone usage.js also drops the first one's name (usage-noname) when the strip is too narrow for it. */
 .usage-off { display: none !important; }
 .usage-seg.usage-noname > .usage-name { display: none; }
 /* The divider hangs 1 px left of each segment after the first, so it sits in the gap between two segments. usage.js
@@ -182,7 +182,7 @@ html:not([data-theme="dark"]) .sev-critical .usage-pct, html:not([data-theme="da
 .usage-tag { font-family: var(--sans); font-size: 1em; font-variant-caps: all-small-caps; letter-spacing: .06em; font-weight: 600; color: var(--dim); border: 1px solid var(--line-2); border-radius: 999px; padding: 0 .35rem; line-height: 1.7; }
 .usage-tag.st-ok { color: var(--green); }
 .usage-tag.st-error { color: var(--red); }
-.usage-tag.st-checking, .usage-tag.st-no-api { color: var(--grey); }
+.usage-tag.st-checking { color: var(--grey); }
 /* The pace dots after the 7d percent: seven small rings, each filled by its share (the fill is an inline gradient), and
    its ring coloured by the pace (green on pace, amber catching up by today's end, red behind, dim with no pace). */
 .usage-dots { display: inline-flex; align-items: center; gap: 1px; margin-left: 3px; flex: none; }
@@ -401,8 +401,7 @@ select.input option { background: var(--panel-2); }
 .working-row { padding: 5px 8px; border-radius: 9px; font-size: .78rem; line-height: 1.35; color: var(--dim); overflow-wrap: anywhere; }
 .working-name { color: var(--text); font-weight: 600; }
 .nt-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border: 0; border-radius: 10px; background: transparent; color: var(--text); text-align: left; }
-.nt-item:hover:not([aria-disabled="true"]), .nt-item:focus-visible { background: var(--hover); }
-.nt-item[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.nt-item:hover, .nt-item:focus-visible { background: var(--hover); }
 .nt-ico { width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--card-hi); color: var(--text); }
 .nt-ico .ico { width: 15px; height: 15px; }
 .nt-txt b { display: block; font-size: .9rem; font-weight: 600; }
@@ -694,7 +693,7 @@ div.proj { cursor: pointer; }
   html, body { height: 100vh; height: 100dvh; }
   /* The phone bar is the one row it was before the restyle: 44 px, and the drawer and the usage popover start under it. */
   :root { --topbar-h: 44px; }
-  /* The top bar is one row: the menu and the wordmark on the left, the usage strip on the right. The strip shows Claude's
+  /* The top bar is one row: the menu and the wordmark on the left, the usage strip on the right. The strip shows the first
      segment (usage.js marks it usage-first) and as many short items after it as fit, then the +N more chip. */
   #topbar { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "menu usage brand"; column-gap: 6px; padding: 0 16px; }
   .wordmark { height: 22px; margin: 0 2px 0 2px; }
@@ -709,7 +708,7 @@ div.proj { cursor: pointer; }
   #unread-allread { height: 2rem; width: 2rem; border-radius: 50%; }
   /* While a pill shows on a phone, the wordmark steps aside so the usage strip keeps its room. The strip stays. */
   #topbar.has-pills .wordmark, #topbar.has-pins .wordmark { display: none; }
-  /* With a pill showing, the strip's small meter bar goes too (the percent stays, in its warning colour), so Claude's
+  /* With a pill showing, the strip's small meter bar goes too (the percent stays, in its warning colour), so the first
      segment and the +N chip both fit beside the pills. */
   #topbar.has-pills .usage-meter, #topbar.has-pins .usage-meter { display: none; }
   .desk-brand .desk-switch { width: 32px; height: 32px; }

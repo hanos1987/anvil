@@ -2,7 +2,7 @@
 // Computer use: lets the Project Manager see and drive the owner's X desktop through the Anvil MCP tools. Every action runs
 // as the desktop user (see x11.js) after the checks here: the kill switch, a fresh screenshot before a click, the password rule
 // and the clipboard rules. Each action leaves one short line in the log, which the PM also gets as a desktop entry.
-// Off unless ANVIL_DESKTOP=on. Anything else gives a stub: every action answers 503.
+// Off unless ANVIL_DESKTOP=on and the backend runs as root (config.desktopRefusal). Else it is a stub: every action answers 503.
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -64,14 +64,15 @@ function excerpt(text) {
 function readConfig(env) {
   const user = config.desktopUser(env);
   const display = env.ANVIL_DESKTOP_DISPLAY || ':1';
-  const uid = env.ANVIL_DESKTOP_UID || '1000';
+  // The desktop user's own uid (1000 when passwd has no entry), so their session's folders are the ones used.
+  const entry = user !== null ? config.passwdEntry(user) : null;
+  const uid = env.ANVIL_DESKTOP_UID || String(entry ? entry.uid : 1000);
   const xauthority = env.ANVIL_DESKTOP_XAUTHORITY || `/run/user/${uid}/gdm/Xauthority`;
-  if (user !== null && !/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new Error(`bad ANVIL_DESKTOP_USER: ${user}`);
+  if (user !== null && !/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(user)) throw new Error(`bad ANVIL_DESKTOP_USER: ${user}`);
   if (!/^:\d{1,3}$/.test(display)) throw new Error(`bad ANVIL_DESKTOP_DISPLAY: ${display}`);
   if (!/^\d{1,6}$/.test(uid)) throw new Error(`bad ANVIL_DESKTOP_UID: ${uid}`);
   if (!path.isAbsolute(xauthority)) throw new Error(`bad ANVIL_DESKTOP_XAUTHORITY: ${xauthority}`);
   // The desktop user's home from passwd (/home/<user> when passwd has no entry).
-  const entry = user !== null ? config.passwdEntry(user) : null;
   const home = user !== null ? ((entry && entry.home) || `/home/${user}`) : null;
   return { user, home, display, uid, xauthority };
 }
@@ -107,13 +108,11 @@ function stub(message) {
  */
 function create(ctx, overrides = {}) {
   const env = (ctx.config && ctx.config.env) || process.env;
-  if (env.ANVIL_DESKTOP !== 'on') return stub('computer use is off here: set ANVIL_DESKTOP=on to turn it on');
-  // The X tools start through runuser and systemd-run, which only root may use. Another user gets the reason, not a crash.
-  const asRoot = overrides.asRoot !== undefined ? overrides.asRoot : typeof process.getuid === 'function' && process.getuid() === 0;
-  if (!asRoot) return stub('computer use needs Anvil to run as root (ANVIL_USER=root), because it starts the X tools as the desktop user');
+  // Where it cannot work, the caller gets the reason, not a crash.
+  const refusal = config.desktopRefusal(env, overrides.asRoot);
+  if (refusal) return stub(refusal);
 
   const cfg = readConfig(env);
-  if (!cfg.user) return stub('computer use has no desktop user: set ANVIL_DESKTOP_USER to the user whose screen it drives');
   const home = ctx.config.home;
   const stateFile = path.join(home, 'desktop', 'state.json');
   const shotsDir = path.join(home, 'desktop', 'shots');
@@ -187,7 +186,7 @@ function create(ctx, overrides = {}) {
   /** Runs one X tool as the desktop user. A failure is a 500 that names the tool only, never its arguments (they can hold typed text). */
   async function tool(cmd, args) {
     const gen = generation;
-    const out = await run(x11.asBen(cfg, cmd, args), {});
+    const out = await run(x11.asDesktopUser(cfg, cmd, args), {});
     checkStill(gen);
     if (out.code !== 0) throw fail(500, `${cmd} failed (exit ${out.code}).`);
     return out;
@@ -578,7 +577,7 @@ function create(ctx, overrides = {}) {
     if (new Set(paths).size !== paths.length) throw fail(400, 'each path can be given once');
     const targets = paths.map(targetFor);
     const gen = generation;
-    const got = await run(x11.asBen(cfg, 'xclip', ['-selection', 'clipboard', '-o']), {});
+    const got = await run(x11.asDesktopUser(cfg, 'xclip', ['-selection', 'clipboard', '-o']), {});
     checkStill(gen);
     if (got.code !== 0) throw fail(400, 'The clipboard is empty or could not be read.');
     const value = got.stdout.toString('utf8').trim();
@@ -591,7 +590,7 @@ function create(ctx, overrides = {}) {
       if (t.stat) backups.push(backupOf(t, stamp));
     }
     for (const t of targets) writeFileFor(t, `${value}\n`);
-    const cleared = await run(x11.asBen(cfg, 'xclip', ['-selection', 'clipboard', '-i']), { input: '' });
+    const cleared = await run(x11.asDesktopUser(cfg, 'xclip', ['-selection', 'clipboard', '-i']), { input: '' });
     if (cleared.code !== 0) note('Could not clear the clipboard after saving it.');
     const savedTo = targets.map((t) => t.path);
     return done(`Saved the clipboard (${value.length} characters) to ${savedTo.join(', ')}.`, {

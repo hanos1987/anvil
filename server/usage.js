@@ -1,6 +1,7 @@
 'use strict';
 // Usage meter: asks each AI provider how much allowance is left, and checks the local model servers and GPUs.
 // Keys are read from their files at fetch time and kept only in memory. They never reach a log, an error or a snapshot.
+// Claude is not one of them: that would take reading the login Claude Code saved, and Anvil never opens it.
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -22,9 +23,6 @@ const AGY_USAGE_MS = 8000; // `agy usage --json` takes about 2 s
 const AGY_MAX_EVENTS = 10000; // cap stored turn events so agy-usage.json never grows unbounded
 
 const DEFAULTS = {
-  claudeCredentials: path.join(os.homedir(), '.claude', '.credentials.json'),
-  claude2Credentials: null, // null: <config.claude2Dir>/.credentials.json (the second Claude account)
-  anthropicBase: 'https://api.anthropic.com',
   agyBin: null,
   agyUsageFile: null,
   codexBin: 'codex',
@@ -36,15 +34,11 @@ const DEFAULTS = {
   runpodUrl: 'https://api.runpod.io/graphql',
   elevenlabsKeyFile: path.join(os.homedir(), 'elevenlabs.key'),
   elevenlabsBase: 'https://api.elevenlabs.io',
-  opencodeBin: 'opencode',
   opencodeConfigs: [path.join(os.homedir(), '.config', 'opencode', 'opencode.json'), path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc')],
-  metaKeyFile: path.join(os.homedir(), '.config', 'opencode', 'meta-api-key'),
   nvidiaSmi: 'nvidia-smi',
   localHost: '127.0.0.1',
 };
 
-const SEVERITIES = ['normal', 'warning', 'critical'];
-const OPENCODE_NOTE = 'opencode free tier · no usage API';
 const AGY_NOTE = 'local tracking · 5h & 7d rolling';
 const AGY_QUOTA_RE = /\b429\b|resource[_\s-]?exhausted|quota|rate[\s_-]?limit|too many requests|exhausted/i;
 const AGY_ISO_RE = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/;
@@ -121,43 +115,9 @@ function checkStatus(r) {
   if (r.status !== 200) throw fail(`HTTP ${r.status}`, { retryAfter: r.status === 429 ? r.retryAfter : null });
 }
 
-// The plan name from the Claude credentials, e.g. 'Max 20x' or 'Pro'.
-function claudePlan(oauth) {
-  const sub = String(oauth.subscriptionType || '').trim();
-  if (!sub) return null;
-  const tier = String(oauth.rateLimitTier || '');
-  if (sub === 'max' && tier.includes('max_20x')) return 'Max 20x';
-  if (sub === 'max' && tier.includes('max_5x')) return 'Max 5x';
-  return sub.charAt(0).toUpperCase() + sub.slice(1);
-}
-
-// One limit window, in the shape the page uses.
-function windowOf(label, percent, resets, severity) {
-  return { label, percent: num(percent), resetsAt: iso(resets), severity: SEVERITIES.includes(severity) ? severity : null };
-}
-
-// The label for one entry of the Claude limits list, or null for a kind we do not show.
-function claudeLabel(l) {
-  if (!isObject(l)) return null;
-  if (l.kind === 'session') return '5h';
-  if (l.kind === 'weekly_all') return '7d';
-  const name = l.kind === 'weekly_scoped' && l.scope && l.scope.model && l.scope.model.display_name;
-  return typeof name === 'string' && name ? `7d ${name}` : null;
-}
-
-// The windows from a Claude usage reply. Older replies have only five_hour and seven_day.
-function claudeWindows(d) {
-  const out = [];
-  if (Array.isArray(d.limits)) {
-    for (const l of d.limits) {
-      const label = claudeLabel(l);
-      if (label) out.push(windowOf(label, l.percent, l.resets_at, l.severity));
-    }
-    return out;
-  }
-  if (isObject(d.five_hour)) out.push(windowOf('5h', d.five_hour.utilization, d.five_hour.resets_at, null));
-  if (isObject(d.seven_day)) out.push(windowOf('7d', d.seven_day.utilization, d.seven_day.resets_at, null));
-  return out;
+// One limit window, in the shape the page uses. No provider sends a severity, so the page colours it by the percent.
+function windowOf(label, percent, resets) {
+  return { label, percent: num(percent), resetsAt: iso(resets), severity: null };
 }
 
 // ---- Codex rate limits (from `codex app-server`) --------------------------------------------------
@@ -166,7 +126,7 @@ function claudeWindows(d) {
 function codexWindow(label, w) {
   if (!isObject(w) || num(w.usedPercent) === null) return null;
   const secs = num(w.resetsAt);
-  return windowOf(label, w.usedPercent, secs === null ? null : secs * 1000, null);
+  return windowOf(label, w.usedPercent, secs === null ? null : secs * 1000);
 }
 
 // What we keep from the rateLimits reply: the two windows, the plan name and whether a limit was hit. Nothing else
@@ -197,7 +157,7 @@ function agyQuotaGroups(d) {
       const label = isObject(b) ? agyWindowLabel(b.window) : null;
       const rem = isObject(b) ? num(b.remaining_fraction) : null;
       if (!label || rem === null) continue;
-      windows.push(windowOf(label, Math.round((1 - Math.max(0, Math.min(1, rem))) * 100), b.reset_time, null));
+      windows.push(windowOf(label, Math.round((1 - Math.max(0, Math.min(1, rem))) * 100), b.reset_time));
     }
     windows.sort((a, b) => (a.label === '5h' ? -1 : 1) - (b.label === '5h' ? -1 : 1));
     if (windows.length) out.push({ name: g.name.slice(0, 60), windows });
@@ -453,18 +413,7 @@ function create(ctx, sources = {}) {
     return dirs.some((dir) => dir && exists(path.join(dir, bin)));
   }
 
-  // Whether opencode is on the PATH, or the configured path exists.
-  const hasOpencode = () => hasBin(src.opencodeBin);
-
   // Persisted agy usage file and agy binary path.
-  // The second account's folder: config, then ANVIL_CLAUDE2_DIR (the tests point it at a path that does not exist), then the default.
-  const claude2Dir = (ctx.config && ctx.config.claude2Dir) || env.ANVIL_CLAUDE2_DIR || process.env.ANVIL_CLAUDE2_DIR || path.join(os.homedir(), '.claude-second');
-  const claude2Creds = src.claude2Credentials || path.join(claude2Dir, '.credentials.json');
-  // Account 2's usage shows unless Settings turns it off (ui.claude2Usage === false). Read on every pass, so a change needs no restart.
-  const claude2On = () => {
-    const s = ctx.settings ? ctx.settings.get() : null;
-    return !(s && s.ui && s.ui.claude2Usage === false);
-  };
   const agyUsageFile = src.agyUsageFile || path.join((ctx.config && ctx.config.home) || '/var/lib/anvil', 'agy-usage.json');
   const agyBin = src.agyBin !== null && src.agyBin !== undefined
     ? src.agyBin
@@ -529,29 +478,6 @@ function create(ctx, sources = {}) {
         resolve(gpus);
       });
     });
-  }
-
-  // Claude: the token comes from the CLI's credentials file on every fetch. The CLI refreshes it; this never writes it.
-  async function fetchClaude() {
-    return fetchClaudeAt(src.claudeCredentials);
-  }
-
-  // The same for the second account, read from its own credentials file.
-  async function fetchClaude2() {
-    return fetchClaudeAt(claude2Creds);
-  }
-
-  async function fetchClaudeAt(file) {
-    const creds = readJson(file);
-    const oauth = creds && isObject(creds.claudeAiOauth) ? creds.claudeAiOauth : null;
-    if (!oauth || !oauth.accessToken) throw fail('no key');
-    const r = await call(`${src.anthropicBase}/api/oauth/usage`, {
-      headers: { Authorization: `Bearer ${oauth.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20' },
-    });
-    if (r.status === 401) throw fail('login expired');
-    checkStatus(r);
-    if (!isObject(r.data)) throw fail('bad reply');
-    return { plan: claudePlan(oauth), windows: claudeWindows(r.data) };
   }
 
   // OpenRouter: the key's usage and limit, and the balance from the credits call.
@@ -684,8 +610,9 @@ function create(ctx, sources = {}) {
   // Gemini / Antigravity (agy): the real quota windows when `agy usage` works, plus the local rolling 5h and 7d tally from the
   // persisted store (kept as the fallback and for the detail rows). Never touches tokens.
   async function fetchGemini() {
-    const summary = summarizeAgyUsage(readAgyStore(agyUsageFile), Date.now());
     const groups = await agyQuota();
+    // Read after the wait: a turn may have been recorded meanwhile, and an older tally must not replace it.
+    const summary = summarizeAgyUsage(readAgyStore(agyUsageFile), Date.now());
     const main = groups && (groups.find((g) => /gemini/i.test(g.name)) || groups[0]);
     return {
       plan: 'Antigravity',
@@ -704,17 +631,12 @@ function create(ctx, sources = {}) {
     return { local: { servers, gpus }, note: 'free' };
   }
 
-  // Every provider, in the order the page shows them. A provider with no fetch has no usage API: it is only shown.
+  // Every provider, in the order the page shows them.
   const providers = [
-    { id: 'claude', name: 'Claude', kind: 'subscription', intervalMs: 5 * 60000, present: () => exists(src.claudeCredentials), fetch: fetchClaude },
-    { id: 'claude2', name: 'Claude 2', kind: 'subscription', intervalMs: 5 * 60000, present: () => claude2On() && exists(claude2Creds), fetch: fetchClaude2 },
     { id: 'codex', name: 'Codex', kind: 'subscription', intervalMs: 5 * 60000, present: () => hasBin(src.codexBin) && exists(codexHome), fetch: fetchCodex },
     { id: 'gemini', name: 'Gemini', kind: 'tracked', intervalMs: 5 * 60000, present: geminiPresent, fetch: fetchGemini },
     { id: 'openrouter', name: 'OpenRouter', kind: 'credits', intervalMs: 15 * 60000, present: openrouterPresent, fetch: fetchOpenRouter },
     { id: 'runpod', name: 'RunPod', kind: 'balance', intervalMs: 5 * 60000, present: () => exists(src.runpodKeyFile), fetch: fetchRunpod },
-    { id: 'deepseek', name: 'DeepSeek', kind: 'free', intervalMs: 0, note: OPENCODE_NOTE, present: hasOpencode },
-    { id: 'nemotron', name: 'Nemotron', kind: 'free', intervalMs: 0, note: OPENCODE_NOTE, present: hasOpencode },
-    { id: 'meta', name: 'Meta', kind: 'credits', intervalMs: 0, note: 'no usage API', present: () => exists(src.metaKeyFile) },
     { id: 'local', name: 'Local', kind: 'local', intervalMs: 30000, present: () => true, fetch: fetchLocal },
     { id: 'elevenlabs', name: 'ElevenLabs', kind: 'credits', intervalMs: 15 * 60000, present: () => exists(src.elevenlabsKeyFile), fetch: fetchElevenLabs },
   ];
@@ -769,10 +691,6 @@ function create(ctx, sources = {}) {
       drop(p);
       return RECHECK_MS;
     }
-    if (!p.fetch) {
-      if (!segs.has(p.id)) put(p, { state: 'no-api', checkedAt: stamp() });
-      return RECHECK_MS;
-    }
     if (!segs.has(p.id)) put(p, {}); // shows 'checking' until the first answer
     const at = stamp();
     try {
@@ -821,7 +739,7 @@ function create(ctx, sources = {}) {
   function snapshot() {
     return {
       updatedAt,
-      providers: providers.filter((p) => segs.has(p.id) && (p.id !== 'claude2' || claude2On())).map((p) => ({ ...segs.get(p.id) })),
+      providers: providers.filter((p) => segs.has(p.id)).map((p) => ({ ...segs.get(p.id) })),
     };
   }
 

@@ -748,7 +748,7 @@ function create(ctx, opts = {}) {
   // window's.
   async function freshFrame(tab) {
     if (!live(tab) || tab.hidden || usesVideo(tab)) return undefined;
-    const r = await cmd(tab, 'Page.captureScreenshot', { format: 'jpeg', quality: QUALITY[tab.q].jpeg });
+    const r = await pictureCmd(tab, 'Page.captureScreenshot', { format: 'jpeg', quality: QUALITY[tab.q].jpeg });
     const size = jpegSize(Buffer.from(r.data, 'base64')) || { w: tab.picW || tab.w, h: tab.picH || tab.h };
     tab.picW = size.w;
     tab.picH = size.h;
@@ -1179,6 +1179,18 @@ function create(ctx, opts = {}) {
     return tab.browser.cdp.send(method, params || {}, tab.sessionId);
   }
   const live = (tab) => tab.live && !tab.closed;
+  // A command about the picture. While the page goes to another address the browser refuses it for a moment ("Not attached to an
+  // active page"), and the tab would stay without a picture: it is sent again then, for about two seconds.
+  async function pictureCmd(tab, method, params) {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await cmd(tab, method, params);
+      } catch (e) {
+        if (tries >= 40 || !live(tab) || !/not attached to an active page/i.test(e.message)) throw e;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    }
+  }
 
   function tabEvent(tab, method, p) {
     switch (method) {
@@ -1293,7 +1305,7 @@ function create(ctx, opts = {}) {
   async function restartScreencast(tab) {
     await tryCmd(tab, 'Page.stopScreencast');
     tab.interval = 1000 / QUALITY[tab.q].fps;
-    await cmd(tab, 'Page.startScreencast', screencastParams(tab));
+    await pictureCmd(tab, 'Page.startScreencast', screencastParams(tab));
   }
 
   // The first message of a socket: opens the address in a new Chrome page. A tab that cannot be opened is closed with the

@@ -21,7 +21,7 @@ const MONITOR_RE = /^\s*\d+:\s+\+(\*?)(\S+)\s+(\d+)\/\d+x(\d+)\/\d+\+(-?\d+)\+(-
  * backend holds (its token included) reaches the owner's processes. Only the variables listed here are set.
  * cfg: { user, display, xauthority, uid } as read from the environment in index.js.
  */
-function asBen(cfg, cmd, args = []) {
+function asDesktopUser(cfg, cmd, args = []) {
   return [
     RUNUSER, '-u', cfg.user, '--', 'env', '-i',
     'PATH=/usr/local/bin:/usr/bin:/bin',
@@ -108,7 +108,7 @@ function pngSize(buf) {
  */
 async function grab(run, cfg, rect) {
   const crop = `${rect.width}x${rect.height}${offsetText(rect.x)}${offsetText(rect.y)}`;
-  const argv = asBen(cfg, 'import', [
+  const argv = asDesktopUser(cfg, 'import', [
     '-window', 'root', '-crop', crop, '+repage', '-resize', `${SHOT_LONG_EDGE}x${SHOT_LONG_EDGE}>`, 'png:-',
   ]);
   const out = await run(argv, {});
@@ -121,7 +121,7 @@ async function grab(run, cfg, rect) {
  * run is the runner (or a test fake).
  */
 async function listMonitors(run, cfg) {
-  const out = await run(asBen(cfg, 'xrandr', ['--listmonitors']), {});
+  const out = await run(asDesktopUser(cfg, 'xrandr', ['--listmonitors']), {});
   if (out.code !== 0) return [];
   return parseMonitors(out.stdout.toString('utf8'));
 }
@@ -200,7 +200,7 @@ function createRunner() {
 }
 
 module.exports = {
-  asBen,
+  asDesktopUser,
   launchArgv,
   parseMonitors,
   boundingBox,

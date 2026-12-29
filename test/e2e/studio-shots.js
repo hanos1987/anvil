@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { start } = require('./studio-harness');
 
-const MODES = ['home', 'doc', 'web', 'image', '3d', 'app', 'cad'];
+const MODES = ['home', 'web', 'image', '3d'];
 const SIZES = [['desktop', { width: 1440, height: 900 }], ['phone', { width: 390, height: 844 }]];
 
 async function main() {

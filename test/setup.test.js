@@ -1,86 +1,26 @@
 'use strict';
-// First-run backend (server/setup.js, server/carrier-login.js): the carrier logins through fake CLIs on PATH (a link and a paste,
-// a device code, cancel, expiry), connected checks, the key and local-server routes, and the finish step. The fake CLIs are
-// small shell scripts in a temp folder; no real account is touched and no real key is used (keys are built at run time).
-const { test, before, after, afterEach } = require('node:test');
+// First-run backend (server/setup.js, server/carrier-connect.js, server/carrier-models.js, bin/anvil-connect): the AI list, the
+// login tab (install, sign in, a failure and another try), the models each CLI lists, the key route, and the finish step. The CLIs and their installers are stand-ins on a clean HOME (test/fake/carrier-clis.js); no real account is
+// touched and no real key is used (keys are built at run time).
+const { test, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const { EventEmitter } = require('events');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { create, cleanServerUrl, cleanKey, writeKeyFile } = require('../server/setup');
-const { stripAnsi, findLink, findDeviceCode, asksForPaste, signedInFrom, findOnPath } = require('../server/carrier-login');
+const pty = require('node-pty');
+const { create, cleanKey, writeKeyFile } = require('../server/setup');
+const { stripAnsi, signedInFrom, addUserBin } = require('../server/carrier-login');
+const { CARRIERS } = require('../server/carrier-defs');
+const { parseCodex, parseLines } = require('../server/carrier-models');
+const settingsModule = require('../server/settings');
+const { makeWorld, GOOD_CODE, LINK } = require('./fake/carrier-clis');
 
-const ORIGINAL_PATH = process.env.PATH;
+const ORIGINAL = { PATH: process.env.PATH, HOME: process.env.HOME };
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-test-'));
-const BIN = path.join(ROOT, 'bin');
-const CORE = path.join(ROOT, 'core'); // only the tools the fake scripts use (sleep, touch, cat), so real CLIs stay off PATH
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// The fake CLIs. Each reads its state from files in $FAKE_DIR (set per test). They print what the real ones print, in outline.
-const FAKES = {
-  // Link, then a paste prompt; the right code signs in.
-  agy: `#!/bin/sh
-D="$FAKE_DIR"
-if [ "$1" = login ] && [ "$2" = --status ]; then [ -f "$D/agy-in" ] && exit 0; echo "not signed in"; exit 1; fi
-if [ "$1" = login ]; then
-  echo "Visit https://accounts.example.test/oauth?client=fake to sign in."
-  printf "Paste code here if prompted > "
-  read code
-  if [ "$code" = "$FAKE_CODE" ]; then touch "$D/agy-in"; echo "Successfully logged in."; exit 0; fi
-  echo "error: invalid code"; exit 1
-fi
-exit 2
-`,
-  // A link and a one-time code; no paste. Signs in once the test writes the approval file.
-  codex: `#!/bin/sh
-D="$FAKE_DIR"
-if [ "$1" = login ] && [ "$2" = status ]; then [ -f "$D/codex-in" ] && { echo "Logged in"; exit 0; }; echo "Not logged in"; exit 1; fi
-if [ "$1" = login ] && [ "$2" = --device-auth ]; then
-  echo "Open https://auth.example.test/device in your browser"
-  echo "and enter this one-time code:"
-  echo "  WXYZ-2345"
-  i=0; while [ ! -f "$D/codex-approved" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-  [ -f "$D/codex-approved" ] || exit 1
-  touch "$D/codex-in"; echo "Successfully logged in"; exit 0
-fi
-if [ "$1" = login ] && [ "$2" = --with-api-key ]; then
-  printf '%s\\n' "$*" > "$D/codex-argv"; read k; printf '%s' "$k" > "$D/codex-key"; touch "$D/codex-in"; exit 0
-fi
-exit 2
-`,
-  // A link, then waits for a long time (cancel and expiry tests).
-  claude: `#!/bin/sh
-D="$FAKE_DIR"
-if [ "$1" = auth ] && [ "$2" = status ]; then [ -f "$D/claude-in" ] && exit 0; echo "Not logged in"; exit 1; fi
-if [ "$1" = auth ] && [ "$2" = login ]; then echo "Open https://accounts.example.test/claude to sign in"; exec sleep 30; fi
-exit 2
-`,
-  // Status is "muse usage --json": exit 0 when signed in. The key goes in on stdin.
-  muse: `#!/bin/sh
-D="$FAKE_DIR"
-if [ "$1" = usage ]; then [ -f "$D/muse-in" ] && { echo '{"ok": true}'; exit 0; }; echo '{"logged_in": false}'; exit 1; fi
-if [ "$1" = auth ] && [ "$2" = set ]; then read k; touch "$D/muse-in"; exit 0; fi
-exit 2
-`,
-};
-
-function setPath() {
-  fs.mkdirSync(BIN, { recursive: true });
-  fs.mkdirSync(CORE, { recursive: true });
-  for (const tool of ['sleep', 'touch', 'cat']) {
-    const real = findOnPath(tool, ORIGINAL_PATH);
-    fs.symlinkSync(real, path.join(CORE, tool));
-  }
-  for (const [name, body] of Object.entries(FAKES)) {
-    const file = path.join(BIN, name);
-    fs.writeFileSync(file, body);
-    fs.chmodSync(file, 0o755);
-  }
-  // opencode is left off PATH on purpose: it shows as not installed.
-  process.env.PATH = `${BIN}${path.delimiter}${CORE}`;
-}
 
 // A settings stub: get() and update() (setup and pm are merged; the rest is not kept).
 function fakeSettings(initial = {}) {
@@ -101,17 +41,47 @@ function fakeSettings(initial = {}) {
 }
 
 let dir = null;
+let world = null;
 let setup = null;
 let routes = null;
 let settings = null;
-const seen = []; // every reply made in a test: checked for the codes and keys that must never show
+let ctx = null;
+let tabs = []; // the login tabs opened: { id, name, argv, cwd, proc, text, open }
+const seen = []; // every reply made in a test: checked for the keys that must never show
+
+// Terminal tabs without tmux: each runs its command in a pseudo-terminal, as a tab does.
+function fakeTabs() {
+  const agents = {
+    async openShell({ name, argv, cwd }) {
+      const tab = { id: `tab-${tabs.length + 1}`, name, argv, cwd, text: '', open: true };
+      tab.proc = pty.spawn(argv[0], argv.slice(1), { cols: 120, rows: 30, cwd, env: process.env });
+      tab.proc.onData((d) => { tab.text += d; });
+      tab.proc.onExit(() => { tab.open = false; });
+      tabs.push(tab);
+      return { id: tab.id, tmuxSession: `anvil-${tab.id}` };
+    },
+    async remove(id) {
+      const tab = tabs.find((t) => t.id === id);
+      if (tab.open) tab.proc.kill();
+    },
+  };
+  return { agents, tmux: { hasSession: async (session) => tabs.some((t) => `anvil-${t.id}` === session && t.open) } };
+}
+
+// A clean machine: an empty HOME and only the stand-ins' folder on PATH, plus ~/.local/bin, which the server adds at its start.
+function newWorld() {
+  dir = fs.mkdtempSync(path.join(ROOT, 'run-'));
+  world = makeWorld(dir);
+  process.env.HOME = world.home;
+  process.env.PATH = world.bin;
+  addUserBin();
+}
 
 function newSetup(extra = {}) {
-  dir = fs.mkdtempSync(path.join(ROOT, 'run-'));
-  process.env.FAKE_DIR = dir;
-  process.env.FAKE_CODE = `code-${crypto.randomBytes(6).toString('hex')}`;
+  newWorld();
   settings = fakeSettings();
-  setup = create({ settings }, {
+  ctx = { settings, bus: new EventEmitter(), config: { home: path.join(dir, 'anvil') }, ...fakeTabs() };
+  setup = create(ctx, {
     requireOwner: () => {},
     statusTtlMs: 0,
     openrouterKeyFile: path.join(dir, 'sub', '.openrouter_key'),
@@ -148,95 +118,234 @@ async function rejectsWith(promise, status) {
   await assert.rejects(promise, (e) => e.status === status);
 }
 
-before(() => setPath());
-
 afterEach(() => {
-  if (setup) setup.close();
-  setup = null;
-  process.env.FAKE_CODE = '';
+  for (const tab of tabs) if (tab.open) tab.proc.kill();
+  tabs = [];
 });
 
 after(() => {
-  process.env.PATH = ORIGINAL_PATH;
+  Object.assign(process.env, ORIGINAL);
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
-test('helpers: ANSI and control characters are removed, links and codes are read, sign-in words are read', () => {
+const signIn = (name) => { world.install(name); fs.writeFileSync(world.state(`${name}-in`), ''); };
+const carrier = async (id) => (await call('GET', '/api/setup')).carriers.find((c) => c.id === id);
+const connect = (id, body) => call('POST', `/api/setup/connect/${id}`, body);
+const stageOf = (id, stage) => waitFor(() => call('GET', `/api/setup/connect/${id}`), (r) => r.stage === stage, 15000);
+const tabShows = (text, n = tabs.length - 1) => waitFor(async () => tabs[n].text, (t) => t.includes(text), 15000);
+
+test('helpers: ANSI and control characters are removed, and sign-in words are read', () => {
   assert.equal(stripAnsi('\u001b[31mred\u001b[0m text\r\n'), 'red text\n');
   assert.equal(stripAnsi('a\u0007b\u0000c'), 'abc');
-  assert.equal(findLink('Open https://accounts.example.test/x?y=1. then'), 'https://accounts.example.test/x?y=1');
-  assert.equal(findLink('Open https://accounts.example.test/x'), null, 'a link is taken only once a space follows it');
-  assert.equal(findDeviceCode('enter this one-time code:\n  WXYZ-2345\n'), 'WXYZ-2345');
-  assert.equal(findDeviceCode('no code here'), null);
-  assert.equal(asksForPaste('Paste code here if prompted > '), true);
-  assert.equal(asksForPaste('Signed in'), false);
   assert.equal(signedInFrom({ code: 0, output: 'Logged in as someone' }), true);
   assert.equal(signedInFrom({ code: 1, output: '' }), false);
   assert.equal(signedInFrom({ code: 0, output: 'Not logged in' }), false);
   assert.equal(signedInFrom({ code: 0, output: '{"logged_in": false}' }), false);
+  const env = { PATH: '/usr/bin' };
+  addUserBin(env);
+  addUserBin(env);
+  assert.equal(env.PATH, `/usr/bin:${path.join(os.homedir(), '.local', 'bin')}`, 'added once, at the end');
 });
 
-test('link and paste flow (agy-like): the link shows, the paste prompt appears, the code goes in, and the status check says connected', async () => {
+test('the list: four names on the first run in order, the rest only under More, each with the exact commands it runs', async () => {
   newSetup();
-  const start = await call('POST', '/api/setup/login/agy/start');
-  assert.match(start.session, /^[0-9a-f]{16}$/);
-  const asking = await waitFor(() => call('GET', `/api/setup/login/agy/${start.session}`), (r) => r.state === 'need-paste');
-  assert.equal(asking.url, 'https://accounts.example.test/oauth?client=fake');
-  const done = await call('POST', `/api/setup/login/agy/${start.session}/paste`, { code: process.env.FAKE_CODE });
-  assert.notEqual(done.state, 'need-paste', 'the paste prompt is gone once the code is in');
-  const final = await waitFor(() => call('GET', `/api/setup/login/agy/${start.session}`), (r) => r.state === 'done');
-  assert.equal(final.message, undefined);
-  const overview = await call('GET', '/api/setup');
-  const agy = overview.carriers.find((c) => c.id === 'agy');
-  assert.equal(agy.installed, true);
-  assert.equal(agy.connected, true);
-  assert.equal(agy.detail, 'Signed in');
-  assert.ok(seen.every((text) => !text.includes(process.env.FAKE_CODE)), 'the pasted code is in no reply');
+  const { carriers } = await call('GET', '/api/setup');
+  assert.deepEqual(carriers.filter((c) => c.firstRun).map((c) => c.name), ['Claude', 'Codex', 'Antigravity (Google Gemini)', 'Muse']);
+  assert.deepEqual(carriers.filter((c) => !c.firstRun).map((c) => c.id), ['openrouter']);
+  assert.match(carriers.find((c) => c.id === 'openrouter').name, /usage meter only/);
+  const cmds = carriers.filter((c) => c.firstRun).map((c) => [c.installCmd, c.loginCmd, c.statusCmd]);
+  assert.deepEqual(cmds, [
+    ['curl -fsSL https://claude.ai/install.sh | bash', 'claude auth login', 'claude auth status'],
+    ['curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh', 'codex login --device-auth', 'codex login status'],
+    ['curl -fsSL https://antigravity.google/cli/install.sh | bash', 'agy login --no-browser', 'agy login --status'],
+    ['curl -fsSL https://dev.meta.ai/install.sh | bash', 'muse login', 'muse exec --list-models'],
+  ]);
+  assert.deepEqual(carriers.filter((c) => c.keyOption).map((c) => c.id), ['codex', 'muse', 'openrouter']);
+  for (const c of carriers) assert.ok(c.pays, `${c.id} says who pays`);
 });
 
-test('a wrong code ends in error with the message, and the code is in no reply', async () => {
+test('a missing CLI: the tab installs it, signs in, and the server reads its models (Claude has no list: the fixed one)', async () => {
   newSetup();
-  const start = await call('POST', '/api/setup/login/agy/start');
-  await waitFor(() => call('GET', `/api/setup/login/agy/${start.session}`), (r) => r.state === 'need-paste');
-  const wrong = `wrong-${crypto.randomBytes(4).toString('hex')}`;
-  await call('POST', `/api/setup/login/agy/${start.session}/paste`, { code: wrong });
-  const failed = await waitFor(() => call('GET', `/api/setup/login/agy/${start.session}`), (r) => r.state === 'error');
-  assert.ok(failed.message && failed.message.length <= 200);
-  assert.ok(seen.every((text) => !text.includes(wrong)), 'the wrong code is in no reply');
+  assert.equal((await carrier('claude')).detail, 'Not installed');
+  const { agentId } = await connect('claude');
+  assert.equal(agentId, 'tab-1');
+  assert.equal(tabs[0].name, 'Claude sign-in');
+  assert.equal(tabs[0].cwd, world.home);
+  await tabShows('Paste code here');
+  assert.ok(tabs[0].text.includes('$ curl -fsSL https://claude.ai/install.sh | bash'), 'the install command is shown');
+  assert.ok(tabs[0].text.includes('$ claude auth login'), 'the login command is shown');
+  assert.ok(tabs[0].text.includes(LINK));
+  const going = await stageOf('claude', 'login');
+  assert.match(going.message, /^Sign in to Claude in the terminal below/);
+  assert.equal(going.agentId, 'tab-1');
+  tabs[0].proc.write(`${GOOD_CODE}\r`);
+  assert.equal((await stageOf('claude', 'done')).message, 'Signed in to Claude.');
+  assert.equal((await carrier('claude')).detail, 'Signed in');
+  const { groups } = await call('GET', '/api/setup/models');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].listed, false);
+  assert.match(groups[0].note, /not checked against your account/);
+  assert.equal(groups[0].prefer, 'claude-sonnet-5-6');
+  assert.ok(groups[0].models.length > 2 && groups[0].models.every((m) => m.id.startsWith('claude-')), 'no second-account ids');
+  await call('POST', '/api/setup/connect/claude/close');
+  await waitFor(async () => tabs[0], (t) => !t.open);
+  await rejectsWith(call('GET', '/api/setup/connect/claude'), 404);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'anvil', 'sign-in-tabs')), [], 'the report is gone');
+  assert.ok(seen.every((t) => !t.includes(GOOD_CODE)), 'what was typed in the terminal is in no reply');
 });
 
-test('device-code flow (codex-like): the link and the code show, nothing is pasted, and the approval signs in', async () => {
+test('installed but signed out: no install, a wrong code says so, and Enter in the terminal tries again', async () => {
   newSetup();
-  const start = await call('POST', '/api/setup/login/codex/start');
-  const showing = await waitFor(() => call('GET', `/api/setup/login/codex/${start.session}`), (r) => r.state === 'show-code');
-  assert.equal(showing.code, 'WXYZ-2345');
-  assert.equal(showing.url, 'https://auth.example.test/device');
-  await rejectsWith(call('POST', `/api/setup/login/codex/${start.session}/paste`, { code: 'abcd1234' }), 409);
-  fs.writeFileSync(path.join(dir, 'codex-approved'), '');
-  await waitFor(() => call('GET', `/api/setup/login/codex/${start.session}`), (r) => r.state === 'done');
+  world.install('agy');
+  assert.equal((await carrier('agy')).detail, 'Not signed in');
+  await connect('agy');
+  await tabShows('Paste code here');
+  assert.equal(tabs[0].text.includes('install.sh'), false);
+  tabs[0].proc.write('wrong-code\r');
+  const failed = await stageOf('agy', 'failed');
+  assert.equal(failed.message, 'The sign-in did not finish. The terminal says why.');
+  await tabShows('Press Enter to try again.');
+  tabs[0].text = '';
+  tabs[0].proc.write('\r');
+  await tabShows('Paste code here');
+  tabs[0].proc.write(`${GOOD_CODE}\r`);
+  await stageOf('agy', 'done');
+  const { groups } = await call('GET', '/api/setup/models');
+  assert.deepEqual(groups[0].models, [{ id: 'agy/gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }, { id: 'agy/gemini-9-test-low', label: 'Gemini 9 Test (Low)' }]);
+  assert.equal(groups[0].listed, true);
 });
 
-test('status: a CLI that is not signed in is not connected, one that is signed in is, and a missing CLI is not installed', async () => {
+test('Ctrl+C stops the login, not the tab: it says cancelled and offers another try', async () => {
   newSetup();
-  const before = await call('GET', '/api/setup');
-  assert.equal(before.done, false);
-  assert.equal(before.carriers.length, 7);
-  const claude = before.carriers.find((c) => c.id === 'claude');
+  world.install('agy');
+  await connect('agy');
+  await tabShows('Paste code here');
+  tabs[0].proc.write('\u0003');
+  assert.equal((await stageOf('agy', 'failed')).message, 'It was cancelled.');
+  await tabShows('Press Enter to try again.');
+  assert.equal(tabs[0].open, true);
+});
+
+test('a download that fails is a failed install, though the shell after the pipe ends well; no curl at all says how to get it', async () => {
+  newSetup();
+  fs.writeFileSync(world.state('curl-down'), '');
+  await connect('claude');
+  assert.equal((await stageOf('claude', 'failed')).message, 'Claude was not installed. The terminal says why.');
+  assert.ok(tabs[0].text.includes('Could not resolve host'));
+  fs.unlinkSync(path.join(world.bin, 'curl'));
+  await connect('claude');
+  await waitFor(async () => tabs[0], (t) => !t.open);
+  assert.match((await stageOf('claude', 'failed')).message, /needs curl.*sudo apt install curl$/);
+});
+
+test('a terminal that is closed says so, and an unknown or key-only name has no sign-in tab', async () => {
+  newSetup();
+  world.install('claude');
+  await connect('claude');
+  await tabShows('Paste code here');
+  tabs[0].proc.kill();
+  assert.match((await stageOf('claude', 'closed')).message, /closed before the sign-in finished/);
+  await rejectsWith(connect('openrouter'), 400);
+  await rejectsWith(connect('nope'), 400);
+  await rejectsWith(connect('constructor'), 400);
+  assert.equal(tabs.length, 1);
+});
+
+test('a double click opens one tab, and a new start closes the tab before it', async () => {
+  newSetup();
+  world.install('claude');
+  const [a, b] = await Promise.all([connect('claude'), connect('claude')]);
+  assert.equal(a.agentId, b.agentId);
+  await connect('claude');
+  assert.equal(tabs.length, 2);
+  await waitFor(async () => tabs[0], (t) => !t.open);
+  assert.equal(tabs[1].open, true);
+});
+
+test('sign in again: a CLI that is signed in still runs its login', async () => {
+  newSetup();
+  signIn('claude');
+  await connect('claude', { again: true });
+  await tabShows('Paste code here');
+  tabs[0].proc.write('wrong-code\r');
+  await stageOf('claude', 'failed');
+  await connect('claude');
+  await stageOf('claude', 'done');
+  assert.equal(tabs[1].text.includes('auth login'), false, 'without it, a signed-in CLI has nothing to run');
+});
+
+test('codex: the device login ends once the code is approved; its 1 MB catalog gives the listed models only, and they last', async () => {
+  newSetup();
+  const told = [];
+  ctx.bus.on('pm.models', (list) => told.push(list));
+  await connect('codex');
+  await tabShows('WXYZ-2345');
+  fs.writeFileSync(world.state('codex-approved'), '');
+  await stageOf('codex', 'done');
+  const { groups } = await call('GET', '/api/setup/models');
+  assert.equal(groups[0].note, "Codex's catalog, not checked against your account.");
+  const want = [{ id: 'codex/gpt-6.3-astra', label: 'GPT-6.3-Astra (Codex)' }, { id: 'codex/gpt-7-test', label: 'GPT-7 bTest/b (Codex)' }];
+  assert.deepEqual(groups[0].models, want, 'no hidden model, and no id that is an option');
+  assert.deepEqual(told, [want], 'open pages are told');
+  for (const list of [settingsModule.PM_MODELS, settingsModule.ACCEPTED_PM_MODELS]) assert.ok(list.includes('codex/gpt-7-test'));
+  assert.deepEqual(await call('POST', '/api/setup/done', { pmModel: 'codex/gpt-7-test' }), { done: true });
+  // A restart reads the saved list; a line someone put in the file that is no id is dropped.
+  const file = path.join(dir, 'anvil', 'carrier-models.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  saved.codex.push({ id: '../evil', label: 'x' });
+  fs.writeFileSync(file, JSON.stringify(saved));
+  const again = create(ctx, { requireOwner: () => {} });
+  assert.deepEqual(again.addedModels(), want);
+  fs.writeFileSync(file, '{ broken');
+  assert.deepEqual(create(ctx, { requireOwner: () => {} }).addedModels(), [], 'a broken file does not stop the server');
+});
+
+test('a CLI that cannot list its models: the page is told, and gets the fixed list; a later read works', async () => {
+  newSetup();
+  signIn('muse');
+  fs.writeFileSync(world.state('muse-nolist'), '');
+  const [g] = (await call('GET', '/api/setup/models')).groups;
+  assert.equal(g.listed, false);
+  assert.equal(g.note, "Muse could not list its models. This is Anvil's own list, not checked against your account.");
+  assert.ok(g.models.some((m) => m.id === 'muse/muse-spark-1.3'));
+  fs.unlinkSync(world.state('muse-nolist'));
+  const now = await call('POST', '/api/setup/models/muse');
+  assert.deepEqual(now.models.map((m) => m.id), ['muse/muse-spark-1.3', 'muse/muse-test-9.0']);
+  fs.writeFileSync(world.state('muse-nolist'), '');
+  const later = await call('POST', '/api/setup/models/muse');
+  assert.equal(later.listed, false);
+  assert.equal(later.models.some((m) => m.id === 'muse/muse-test-9.0'), false, 'the fixed list is the fixed list');
+});
+
+test('model lists are read strictly: prose, options, odd characters and junk give no model', () => {
+  assert.deepEqual(parseLines('Available models:\n* gemini-4-neon\tNeon\n- gemini-pro-x\ngemini-4-one Gemini 4 One\nplease sign-in\nsigned-in as x\n--model x-1\na-1;rm\nGEMINI-4\n'),
+    [{ id: 'gemini-4-neon', label: 'Neon' }, { id: 'gemini-pro-x', label: '' }, { id: 'gemini-4-one', label: 'Gemini 4 One' }]);
+  assert.equal(parseLines(Array.from({ length: 500 }, (_, i) => `model-${i}`).join('\n')).length, 60);
+  for (const bad of ['', 'null', '[]', '{"models": 5}', '{"models": [null, 5, {"slug": 5, "visibility": "list"}]}', '{"models"']) assert.deepEqual(parseCodex(bad), []);
+});
+
+test('use a key with the program missing: the tab installs it and stops there', async () => {
+  newSetup();
+  await connect('codex', { installOnly: true });
+  assert.equal((await stageOf('codex', 'models')).message, 'Checking that Codex is installed...', 'not "signed in"');
+  assert.equal((await stageOf('codex', 'done')).message, 'Codex is installed.');
+  assert.equal(tabs[0].text.includes('codex login'), false);
+  assert.equal((await carrier('codex')).detail, 'Not signed in');
+});
+
+test('status: installed and signed out, then signed in; the permissions come with it', async () => {
+  newSetup();
+  world.install('claude');
+  const first = await call('GET', '/api/setup');
+  assert.equal(first.done, false);
+  const claude = first.carriers.find((c) => c.id === 'claude');
   assert.equal(claude.installed, true);
   assert.equal(claude.connected, false);
-  assert.equal(claude.installCmd, 'npm install -g @anthropic-ai/claude-code');
-  const opencode = before.carriers.find((c) => c.id === 'opencode');
-  assert.equal(opencode.installed, false);
-  assert.equal(opencode.connected, false);
-  assert.equal(opencode.detail, 'Not installed');
-  const agy = before.carriers.find((c) => c.id === 'agy');
-  assert.match(agy.installCmd, /vendor's install page/);
-  fs.writeFileSync(path.join(dir, 'claude-in'), '');
-  const after = await call('GET', '/api/setup');
-  assert.equal(after.carriers.find((c) => c.id === 'claude').connected, true);
-  assert.deepEqual(after.localServer, { url: null });
-  assert.ok(after.permissions && typeof after.permissions.values === 'object');
-  assert.ok(Array.isArray(after.permissions.meta));
+  signIn('claude');
+  const now = await call('GET', '/api/setup');
+  assert.equal(now.carriers.find((c) => c.id === 'claude').connected, true);
+  assert.ok(now.permissions && typeof now.permissions.values === 'object');
+  assert.ok(Array.isArray(now.permissions.meta));
 });
 
 test('GET /api/setup with every switch saved shows those values, not the defaults, and no other settings keys', async () => {
@@ -254,7 +363,7 @@ test('connected is cached for 30 seconds', async () => {
   let t = 1000;
   newSetup({ statusTtlMs: 30000, now: () => t });
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'claude').connected, false);
-  fs.writeFileSync(path.join(dir, 'claude-in'), '');
+  signIn('claude');
   t += 10000;
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'claude').connected, false, 'still cached');
   t += 25000;
@@ -277,19 +386,31 @@ test('a key for OpenRouter is written to the key file with mode 600 (folder 700)
 
 test('a key for codex goes on stdin of its own key command: never in the arguments, never in a reply', async () => {
   newSetup();
+  world.install('codex');
   const key = `sk-${crypto.randomBytes(20).toString('hex')}`;
   const saved = await call('POST', '/api/setup/key/codex', { key });
   assert.equal(saved.saved, true);
-  assert.equal(fs.readFileSync(path.join(dir, 'codex-key'), 'utf8'), key);
-  assert.equal(fs.readFileSync(path.join(dir, 'codex-argv'), 'utf8').includes(key), false);
+  assert.equal(fs.readFileSync(world.state('codex-key'), 'utf8'), key);
+  assert.equal(fs.readFileSync(world.state('codex-argv'), 'utf8').includes(key), false);
   assert.equal(seen.some((t) => t.includes(key)), false);
 });
 
 test('a key for muse goes to muse auth set on stdin', async () => {
   newSetup();
+  world.install('muse');
   const key = `meta-${crypto.randomBytes(16).toString('hex')}`;
   assert.equal((await call('POST', '/api/setup/key/muse', { key })).saved, true);
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'muse').connected, true);
+});
+
+test('muse is signed in when it lists its models: not before, and not once it stops', async () => {
+  newSetup();
+  world.install('muse');
+  assert.deepEqual([(await carrier('muse')).installed, (await carrier('muse')).connected], [true, false]);
+  fs.writeFileSync(world.state('muse-in'), '');
+  assert.equal((await carrier('muse')).connected, true);
+  fs.unlinkSync(world.state('muse-in'));
+  assert.equal((await carrier('muse')).connected, false);
 });
 
 test('keys: too short, with a space, or for a carrier with no key are refused', async () => {
@@ -301,84 +422,10 @@ test('keys: too short, with a space, or for a carrier with no key are refused', 
   assert.throws(() => cleanKey(''), (e) => e.status === 400);
 });
 
-test('cancel stops the login: the reply says cancelled, and the session is gone', async () => {
-  newSetup();
-  const start = await call('POST', '/api/setup/login/claude/start');
-  await waitFor(() => call('GET', `/api/setup/login/claude/${start.session}`), (r) => r.state === 'show-link');
-  const cancelled = await call('POST', `/api/setup/login/claude/${start.session}/cancel`);
-  assert.deepEqual(cancelled, { state: 'cancelled' });
-  await rejectsWith(call('GET', `/api/setup/login/claude/${start.session}`), 404);
-});
-
-test('a session expires after its time: reading it late is 404 and the login is stopped', async () => {
-  newSetup({ loginTtlMs: 150 });
-  const start = await call('POST', '/api/setup/login/claude/start');
-  await sleep(300);
-  await rejectsWith(call('GET', `/api/setup/login/claude/${start.session}`), 404);
-});
-
-test('at most one login per carrier: a second start replaces the first', async () => {
-  newSetup();
-  const first = await call('POST', '/api/setup/login/claude/start');
-  const second = await call('POST', '/api/setup/login/claude/start');
-  assert.notEqual(first.session, second.session);
-  await rejectsWith(call('GET', `/api/setup/login/claude/${first.session}`), 404);
-  await waitFor(() => call('GET', `/api/setup/login/claude/${second.session}`), (r) => r.state === 'show-link');
-});
-
-test('a login for a carrier without a CLI login, or a CLI that is not installed, is refused', async () => {
-  newSetup();
-  await rejectsWith(call('POST', '/api/setup/login/openrouter/start'), 400);
-  await rejectsWith(call('POST', '/api/setup/login/opencode/start'), 400);
-  await rejectsWith(call('POST', '/api/setup/login/nosuch/start'), 400);
-});
-
-test('the paste route refuses a code when none is asked for, and a short code', async () => {
-  newSetup();
-  const start = await call('POST', '/api/setup/login/claude/start');
-  await rejectsWith(call('POST', `/api/setup/login/claude/${start.session}/paste`, { code: 'abcdefgh' }), 409);
-  await rejectsWith(call('POST', `/api/setup/login/claude/${start.session}/paste`, { code: 'ab' }), 400);
-});
-
-test('local server: a server that answers is saved and listed; an address that is not http is refused', async () => {
-  const server = http.createServer((req, res) => {
-    if (req.url === '/v1/models') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'qwen-test' }] }));
-    } else {
-      res.writeHead(404);
-      res.end();
-    }
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  try {
-    newSetup();
-    const url = `http://127.0.0.1:${server.address().port}/v1`;
-    const reply = await call('PUT', '/api/setup/local-server', { url: `${url}/` });
-    assert.deepEqual(reply, { ok: true, models: ['qwen-test'] });
-    assert.equal(settings.state.setup.localUrl, url);
-    const overview = await call('GET', '/api/setup');
-    assert.deepEqual(overview.localServer, { url });
-    assert.equal(overview.carriers.find((c) => c.id === 'local').connected, true);
-    await rejectsWith(call('PUT', '/api/setup/local-server', { url: 'ftp://example.test/v1' }), 400);
-    await rejectsWith(call('PUT', '/api/setup/local-server', { url: 'not a url' }), 400);
-  } finally {
-    server.close();
-  }
-});
-
-test('local server: an address that does not answer is saved, and says so', async () => {
-  newSetup();
-  const reply = await call('PUT', '/api/setup/local-server', { url: 'http://127.0.0.1:9/v1' });
-  assert.equal(reply.ok, false);
-  assert.deepEqual(reply.models, []);
-  assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'local').connected, false);
-});
-
 test('done: needs a connected carrier, and the PM model must belong to a connected one', async () => {
   newSetup();
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'claude-sonnet-5-5' }), 400);
-  fs.writeFileSync(path.join(dir, 'agy-in'), '');
+  signIn('agy');
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'nope-model' }), 400);
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'codex/gpt-6.3-astra' }), 400);
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'claude-sonnet-5-5' }), 400);
@@ -389,11 +436,38 @@ test('done: needs a connected carrier, and the PM model must belong to a connect
   assert.equal(settings.state.setup.done, true);
 });
 
+test('only Claude, Codex, Antigravity or Muse finishes the first run: an OpenRouter key alone does not', async () => {
+  newSetup();
+  await call('POST', '/api/setup/key/openrouter', { key: `sk-or-${crypto.randomBytes(20).toString('hex')}` });
+  assert.equal((await carrier('openrouter')).connected, true);
+  assert.deepEqual((await call('GET', '/api/setup/models')).groups, []);
+  await assert.rejects(call('POST', '/api/setup/done', {}), (e) => e.status === 400 && /sign in to one of Claude, Codex, .*Muse first/.test(e.message));
+  // These models are not of an AI on the list, so the first run does not take them, signed in or not.
+  signIn('claude');
+  for (const pmModel of ['opencode/glm-5.3-flash-free', 'local/qwen4-35b-a3b']) await rejectsWith(call('POST', '/api/setup/done', { pmModel }), 400);
+  assert.equal(settings.state.setup.done, false);
+  for (const id of ['claude', 'codex', 'agy', 'muse']) {
+    newSetup();
+    signIn(id);
+    assert.deepEqual(await call('POST', '/api/setup/done', {}), { done: true }, id);
+  }
+});
+
+test('the Muse note says whether the training mode is off for the runs Anvil starts', async (t) => {
+  const saved = process.env.MUSE_CONTRIBUTOR_MODE;
+  t.after(() => { if (saved === undefined) delete process.env.MUSE_CONTRIBUTOR_MODE; else process.env.MUSE_CONTRIBUTOR_MODE = saved; });
+  newSetup();
+  process.env.MUSE_CONTRIBUTOR_MODE = '0'; // deploy/anvil.service sets it
+  assert.match((await carrier('muse')).note, /switched off\.$/);
+  delete process.env.MUSE_CONTRIBUTOR_MODE; // the owner took that line out
+  assert.match((await carrier('muse')).note, /Meta may train on your code.*not switched off/);
+});
+
 test('done with no PM model sent (blank counts as none): the first run finishes and the PM and agent models keep their settings', async () => {
   newSetup();
   settings.state.pm = { model: 'claude-opus-5-5' };
   await rejectsWith(call('POST', '/api/setup/done', {}), 400);
-  fs.writeFileSync(path.join(dir, 'agy-in'), '');
+  signIn('agy');
   assert.deepEqual(await call('POST', '/api/setup/done', {}), { done: true });
   assert.deepEqual(settings.updates[0], { setup: { done: true } });
   assert.equal(settings.state.setup.done, true);
@@ -403,7 +477,7 @@ test('done with no PM model sent (blank counts as none): the first run finishes 
 
 test('done: an unknown PM model, or one that is not text, is refused and nothing is saved', async () => {
   newSetup();
-  fs.writeFileSync(path.join(dir, 'agy-in'), '');
+  signIn('agy');
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'nope-model' }), 400);
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 42 }), 400);
   assert.equal(settings.updates.length, 0);
@@ -412,7 +486,7 @@ test('done: an unknown PM model, or one that is not text, is refused and nothing
 
 test('done: a muse/ model is accepted by prefix once muse is connected', async () => {
   newSetup();
-  fs.writeFileSync(path.join(dir, 'muse-in'), '');
+  signIn('muse');
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'muse/' }), 400);
   assert.deepEqual(await call('POST', '/api/setup/done', { pmModel: 'muse/some-model-id' }), { done: true });
   assert.equal(settings.updates[0].pm.model, 'muse/some-model-id');
@@ -420,7 +494,7 @@ test('done: a muse/ model is accepted by prefix once muse is connected', async (
 
 test('done: a muse/ model is refused while muse is not connected', async () => {
   newSetup();
-  fs.writeFileSync(path.join(dir, 'agy-in'), '');
+  signIn('agy');
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'muse/some-model-id' }), 400);
 });
 
@@ -439,10 +513,7 @@ test('create needs requireOwner', () => {
   assert.throws(() => create({ settings: fakeSettings() }, {}), /requireOwner/);
 });
 
-test('cleanServerUrl and writeKeyFile: addresses are normalised, and a key file is written atomically', () => {
-  assert.equal(cleanServerUrl('http://localhost:8080/v1/?x=1'), 'http://localhost:8080/v1');
-  assert.equal(cleanServerUrl(''), '');
-  assert.throws(() => cleanServerUrl('javascript:alert(1)'), (e) => e.status === 400);
+test('writeKeyFile: a key file is written atomically', () => {
   const folder = path.join(dir || ROOT, 'write-test');
   const file = path.join(folder, '.key');
   writeKeyFile(file, 'abcdefgh1234');
@@ -451,66 +522,31 @@ test('cleanServerUrl and writeKeyFile: addresses are normalised, and a key file 
   assert.deepEqual(fs.readdirSync(folder), ['.key']);
 });
 
-test('open in a terminal: the login opens as an agent tab (agentId), with the CLI login argv; a key carrier opens a shell', async () => {
-  const opened = [];
-  const agents = { openShell: async (o) => { opened.push(o); return { id: 'agent-login-1' }; } };
-  dir = fs.mkdtempSync(path.join(ROOT, 'run-'));
-  setup = create({ settings: fakeSettings(), agents }, { requireOwner: () => {}, openrouterKeyFile: path.join(dir, '.openrouter_key') });
+test('without terminal tabs the sign-in answers 501, and the owner check runs before a tab opens', async () => {
+  newWorld();
+  settings = fakeSettings();
+  setup = create({ settings }, { requireOwner: () => {} });
   routes = setup.routes;
-  assert.deepEqual(await call('POST', '/api/setup/login/opencode/terminal'), { agentId: 'agent-login-1' });
-  assert.deepEqual(opened[0].argv, ['opencode', 'auth', 'login']);
-  assert.equal(opened[0].name, 'opencode login');
-  assert.equal(typeof opened[0].cwd, 'string');
-  await call('POST', '/api/setup/login/claude/terminal');
-  assert.deepEqual(opened[1].argv, ['claude', 'auth', 'login']);
-  await call('POST', '/api/setup/login/openrouter/terminal');
-  assert.equal(opened[2].argv.length, 1, 'a plain shell, no arguments');
-  await rejectsWith(call('POST', '/api/setup/login/nope/terminal'), 404);
-});
-
-test('open in a terminal without a terminal feature answers 501 so the card shows the command instead', async () => {
-  newSetup();
-  await rejectsWith(call('POST', '/api/setup/login/claude/terminal'), 501);
-});
-
-test('open in a terminal: the owner check runs first (a refusal opens nothing)', async () => {
-  let opened = 0;
-  const agents = { openShell: async () => { opened += 1; return { id: 'x' }; } };
-  dir = fs.mkdtempSync(path.join(ROOT, 'run-'));
+  await rejectsWith(connect('claude'), 501);
   const guard = () => {
     throw Object.assign(new Error('only the owner may use this route'), { status: 403 });
   };
-  setup = create({ settings: fakeSettings(), agents }, { requireOwner: guard, openrouterKeyFile: path.join(dir, '.openrouter_key') });
+  setup = create({ settings, config: { home: dir }, ...fakeTabs() }, { requireOwner: guard });
   routes = setup.routes;
-  await rejectsWith(call('POST', '/api/setup/login/claude/terminal'), 403);
-  assert.equal(opened, 0);
+  await rejectsWith(connect('claude'), 403);
+  await rejectsWith(call('GET', '/api/setup/connect/claude'), 403);
+  await rejectsWith(call('POST', '/api/setup/connect/claude/close'), 403);
+  await rejectsWith(call('GET', '/api/setup/models'), 403);
+  await rejectsWith(call('POST', '/api/setup/models/codex'), 403);
+  assert.equal(tabs.length, 0);
 });
 
-test('local carrier: the built-in local model counts as connected when its file, server and card are set; a saved address wins', async () => {
-  const configured = { localModel: { configured: true } };
-  const notSet = { localModel: { configured: false } };
-  setup = create({ settings: fakeSettings(), config: configured }, { requireOwner: () => {}, statusTtlMs: 0 });
-  routes = setup.routes;
-  const built = (await call('GET', '/api/setup')).carriers.find((c) => c.id === 'local');
-  assert.equal(built.connected, true);
-  assert.match(built.detail, /built-in local model/);
-  setup.close();
-  setup = create({ settings: fakeSettings(), config: notSet }, { requireOwner: () => {}, statusTtlMs: 0 });
-  routes = setup.routes;
-  assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'local').connected, false);
-  // A saved address is the one checked, even when the built-in model is set: an address that does not answer is not connected.
-  setup.close();
-  settings = fakeSettings({ setup: { done: false, localUrl: 'http://127.0.0.1:9/v1' } });
-  setup = create({ settings, config: configured }, { requireOwner: () => {}, statusTtlMs: 0, localTimeoutMs: 500 });
-  routes = setup.routes;
-  assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'local').connected, false);
-});
+// ---- the first run on the real server: a fresh home, the switches, a sign-in, then Start ----
 
-// ---- the first run on the real server: a fresh home, the switches, a local server, then Start ----
-
-test('the first run on a real server: a fresh home shows the ten switches at their safe values, saved switches come back, and Start finishes', async (t) => {
+test('the first run on a real server: a fresh home shows the nine switches at their safe values, saved switches come back, and Start finishes', async (t) => {
   const net = require('net');
   const { spawnSync } = require('child_process');
+  newWorld();
   const token = 'setup-http-' + crypto.randomBytes(12).toString('hex');
   const home = fs.mkdtempSync(path.join(ROOT, 'http-home-'));
   const runDir = `/run/anvil-test-${crypto.randomUUID().slice(0, 8)}`;
@@ -532,20 +568,6 @@ test('the first run on a real server: a fresh home shows the ten switches at the
       srv.close(() => resolve(p));
     });
   });
-  // A local model server that answers the models list, as an OpenAI-style server does.
-  const models = http.createServer((req, res) => {
-    if (req.url === '/v1/models') {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ data: [{ id: 'local-test-model' }] }));
-      return;
-    }
-    res.statusCode = 404;
-    res.end();
-  });
-  await new Promise((resolve) => models.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => models.close(resolve)));
-  const localUrl = `http://127.0.0.1:${models.address().port}/v1`;
-
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ANVIL_') && k !== 'TMUX')),
     PATH: stubBin,
@@ -583,15 +605,17 @@ test('the first run on a real server: a fresh home shows the ten switches at the
   // Owner only: no token, no first-run page.
   assert.equal((await fetch(`${base}/api/setup`)).status, 401);
 
-  // A fresh home: not done, and exactly the ten switches at their safe values (voice off, the rest as the plan says).
+  // A fresh home: not done, and the nine switches at their safe values (voice off, the rest as the plan says). Desktop control
+  // cannot work here (no ANVIL_DESKTOP=on), so it has no switch.
   const first = await send('GET', '/api/setup');
   assert.equal(first.status, 200);
   assert.equal(first.body.done, false);
   assert.deepEqual(first.body.permissions.values, {
-    projectFolders: [], runCommands: 'ask', startAgents: 'ask-edits', readOutside: false, internet: true, gitCommit: 'ask',
+    projectFolders: [], runCommands: 'ask', startAgents: 'ask-edits', readOutside: false, internet: true, gitCommit: 'off',
     desktop: false, sharedBrowser: false, voice: false, outside: false,
   });
-  assert.equal(first.body.permissions.meta.length, 10);
+  assert.equal(first.body.permissions.meta.length, 9);
+  assert.equal(first.body.permissions.meta.some((m) => m.id === 'desktop'), false);
 
   // Changed switches are saved and come back; the ones not sent keep their values.
   const folder = path.join(home, 'projects-demo');
@@ -613,10 +637,15 @@ test('the first run on a real server: a fresh home shows the ten switches at the
   // Put the switches back to the defaults.
   assert.equal((await send('PUT', '/api/setup/permissions', { values: { voice: false, runCommands: 'ask', projectFolders: [] } })).status, 200);
 
-  // One agent must be connected before Start: a local server that answers connects it.
-  const local = await send('PUT', '/api/setup/local-server', { url: localUrl });
-  assert.equal(local.status, 200);
-  assert.equal(local.body.ok, true);
+  // One AI must be signed in before Start: here Codex, with a key.
+  assert.equal((await send('POST', '/api/setup/done', {})).status, 400);
+  world.install('codex');
+  assert.equal((await send('POST', '/api/setup/key/codex', { key: `sk-${crypto.randomBytes(16).toString('hex')}` })).status, 200);
+
+  // The models the PM can run on: the one Codex listed is there, the ones of parts this machine lacks are not (server/extras.js).
+  const { models } = (await send('GET', '/api/pm/models')).body;
+  assert.ok(models.includes('codex/gpt-7-test') && models.includes('claude-sonnet-5-6'));
+  assert.deepEqual(models.filter((id) => /^(local|claude2|opencode)\//.test(id)), []);
 
   // Start: the first run is done, and the carrier shows connected.
   const done = await send('POST', '/api/setup/done', {});
@@ -624,5 +653,5 @@ test('the first run on a real server: a fresh home shows the ten switches at the
   assert.deepEqual(done.body, { done: true });
   const after = await send('GET', '/api/setup');
   assert.equal(after.body.done, true);
-  assert.equal(after.body.carriers.find((c) => c.id === 'local').connected, true);
+  assert.equal(after.body.carriers.find((c) => c.id === 'codex').connected, true);
 });

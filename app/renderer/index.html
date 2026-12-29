@@ -24,7 +24,6 @@
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="studio-image.css">
   <link rel="stylesheet" href="studio-3d.css">
-  <link rel="stylesheet" href="studio-game.css">
   <link rel="stylesheet" href="iterations.css">
   <link rel="stylesheet" href="setup.css">
 </head>
@@ -36,18 +35,14 @@
       <div id="mode-switch" class="mode-switch">
         <div id="mode-tabs" class="mode-tabs" role="tablist" aria-label="Mode">
           <button class="mode-tab" type="button" role="tab" data-mode="home" aria-selected="true" tabindex="0">Home</button>
-          <button class="mode-tab" type="button" role="tab" data-mode="game" aria-selected="false" tabindex="-1">Game Studio</button>
           <button id="studios-btn" class="studios-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studios-menu">Studios</button>
         </div>
-        <!-- The Studios group (studio.js): Doc, Web, Image, 3D, Views, App and CAD. Each is a .mode-tab[data-mode] in this menu. -->
+        <!-- The Studios group (studio.js): Web, Image, 3D and Views. Each is a .mode-tab[data-mode] in this menu. -->
         <div id="studios-menu" class="studios-menu hidden" role="menu" aria-label="Studios">
-          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="doc" tabindex="-1">Doc</button>
           <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="web" tabindex="-1">Web</button>
           <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="image" tabindex="-1">Image</button>
           <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="3d" tabindex="-1">3D</button>
           <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="views" tabindex="-1">Views</button>
-          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="app" tabindex="-1">App</button>
-          <button class="mode-tab studios-item" type="button" role="menuitemradio" aria-checked="false" data-mode="cad" tabindex="-1">CAD</button>
         </div>
       </div>
       <button id="attention-pill" class="pill-btn attention-pill hidden" type="button" title="Jump to the first reply that needs you"><svg class="pill-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg><span id="attention-count"></span><span id="attention-word" class="pill-word"></span></button>
@@ -66,15 +61,11 @@
         <label class="side-title" for="drawer-mode-select">Mode</label>
         <select id="drawer-mode-select" class="mode-select">
         <option value="home">Home</option>
-        <option value="game">Game Studio</option>
         <optgroup label="Studios">
-        <option value="doc">Doc</option>
         <option value="web">Web</option>
         <option value="image">Image</option>
         <option value="3d">3D</option>
         <option value="views">Views</option>
-        <option value="app">App</option>
-        <option value="cad">CAD</option>
         </optgroup>
         </select>
       </div>
@@ -154,8 +145,6 @@
                 <h2 id="studio-card-title" class="studio-card-title"></h2>
                 <p id="studio-card-text" class="studio-card-text"></p>
               </div>
-              <!-- Game Studio mode (studio-game.js): the stage bar, the Blockout doc, the right pane of game projects and its PM slot. -->
-              <div id="game-work" class="game-work hidden"></div>
               <!-- Web mode (studio-web.js): Preview, Flow and Code. The preview is sandboxed to scripts only (its own opaque origin). -->
               <div id="web-work" class="web-work hidden">
                 <div class="web-head">
@@ -268,7 +257,6 @@
   <script src="studio-image.js"></script>
   <script src="studio-3d-land.js"></script>
   <script src="studio-3d.js"></script>
-  <script src="studio-game.js"></script>
   <script src="iterations.js"></script>
   <script src="docmenu.js"></script>
   <script src="todos.js"></script>

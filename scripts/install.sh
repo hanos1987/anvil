@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Installs Anvil on this machine. Run as root from the repo: sudo scripts/install.sh
+# Installs Anvil on this machine. Run it from the repo with sudo: sudo scripts/install.sh. The service then runs as you, not as root.
 # Safe to run again: every step checks what is already there.
 # Settings come from the environment, e.g. sudo env ANVIL_DESKTOP_USER=alice scripts/install.sh
-#   ANVIL_DESKTOP_USER  the desktop user Anvil runs for (default: the user with uid 1000, if any)
+#   ANVIL_DESKTOP_USER  the desktop user who opens the Anvil window (default: the service user, else the user who ran sudo, both only
+#                       when that is not root, else the user with uid 1000, if any)
 #   ANVIL_GROUP         the group that may read the client token (default: that user's primary group)
-#   ANVIL_USER          the user the backend service runs as (default: root). A normal user is the recommended choice, see INSTALL.md
+#   ANVIL_USER          the user the backend service runs as (default: the user an installed service already has, else the user who
+#                       ran sudo, else root). ANVIL_USER=root runs it as root, see INSTALL.md
 # Node 22 or later must be on PATH when you run this (with sudo, see INSTALL.md section 1.3).
 set -euo pipefail
 
@@ -15,23 +17,46 @@ fi
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
+UNIT=/etc/systemd/system/anvil.service
+
+# The user the backend runs as: ANVIL_USER, else the user an installed service already has (an update must not move it to another
+# user), else the user who ran sudo, else root.
+UNIT_USER=""
+if [ -f "$UNIT" ]; then
+  UNIT_USER="$(sed -n 's/^User=[[:space:]]*\([^[:space:]]*\).*/\1/p' "$UNIT" | tail -n 1)"
+  UNIT_USER="${UNIT_USER:-root}" # a service with no User= line runs as root
+fi
+if [ -n "${ANVIL_USER:-}" ]; then
+  SVC_USER="$ANVIL_USER"
+elif [ -n "$UNIT_USER" ]; then
+  SVC_USER="$UNIT_USER"
+elif [ "${SUDO_USER:-root}" != root ]; then
+  SVC_USER="$SUDO_USER"
+else
+  SVC_USER=root
+  echo "warning: the service will run as root, because no other user ran sudo. To run it as a normal user, set ANVIL_USER=<user>" >&2
+fi
+# Its home folder, for the service's PATH.
+SVC_HOME="$(getent passwd "$SVC_USER" | cut -d: -f6 || true)"
+if [ -z "$SVC_HOME" ]; then
+  echo "no user '$SVC_USER' here (set ANVIL_USER)" >&2
+  exit 1
+fi
 
 # The desktop user and its group. Empty when this machine has no such user.
 DESKTOP_USER="${ANVIL_DESKTOP_USER:-}"
+if [ -z "$DESKTOP_USER" ] && [ "$SVC_USER" != root ]; then
+  DESKTOP_USER="$SVC_USER"
+fi
+if [ -z "$DESKTOP_USER" ] && [ "${SUDO_USER:-root}" != root ]; then
+  DESKTOP_USER="$SUDO_USER"
+fi
 if [ -z "$DESKTOP_USER" ]; then
   DESKTOP_USER="$(getent passwd 1000 | cut -d: -f1 || true)"
 fi
 GROUP="${ANVIL_GROUP:-}"
 if [ -z "$GROUP" ] && [ -n "$DESKTOP_USER" ]; then
   GROUP="$(id -gn "$DESKTOP_USER" 2>/dev/null || true)"
-fi
-
-# The user the backend runs as, and its home folder (for the service's PATH).
-SVC_USER="${ANVIL_USER:-root}"
-SVC_HOME="$(getent passwd "$SVC_USER" | cut -d: -f6 || true)"
-if [ -z "$SVC_HOME" ]; then
-  echo "no user '$SVC_USER' here (set ANVIL_USER)" >&2
-  exit 1
 fi
 
 # The Node that runs the backend: the one on PATH, at version 22 or later. The unit runs it by this path.
@@ -63,7 +88,7 @@ if [ -f "$SANDBOX" ]; then
   chmod 4755 "$SANDBOX"
 fi
 
-# 3. Data folder (settings, agents, transcripts): only the service user. Root by default; another user gets it when ANVIL_USER is set.
+# 3. Data folder (settings, agents, transcripts): only the service user. For root its owner is left alone.
 mkdir -p /var/lib/anvil
 if [ "$SVC_USER" != root ]; then
   chown -R "$SVC_USER" /var/lib/anvil
@@ -100,19 +125,26 @@ if [ "$SVC_USER" = root ]; then
 else
   RUNTIME_SED='s|^@RUNTIME_DIR@$|RuntimeDirectory=anvil\nRuntimeDirectoryMode=0755\nRuntimeDirectoryPreserve=yes|'
 fi
+# The desktop user the server lets into the agent sessions: the one picked above. With none, the line is dropped.
+if [ -n "$DESKTOP_USER" ]; then
+  DESKTOP_SED="s|^@DESKTOP_USER_ENV@\$|Environment=ANVIL_DESKTOP_USER=$(sed_escape "$DESKTOP_USER")|"
+else
+  DESKTOP_SED='/^@DESKTOP_USER_ENV@$/d'
+fi
 sed -e "s|@REPO@|$(sed_escape "$REPO")|g" \
   -e "s|@ANVIL_USER@|$(sed_escape "$SVC_USER")|g" \
   -e "s|@HOME@|$(sed_escape "$SVC_HOME")|g" \
   -e "s|@NODE@|$(sed_escape "$NODE_BIN")|g" \
   -e "$RUNTIME_SED" \
+  -e "$DESKTOP_SED" \
   "$REPO/deploy/anvil.service" > "$UNIT_TMP"
 chmod 0755 "$REPO/bin/anvil-app" "$REPO/bin/anvil-hook"
-install -m 0644 "$UNIT_TMP" /etc/systemd/system/anvil.service
+install -m 0644 "$UNIT_TMP" "$UNIT"
 rm -f "$UNIT_TMP"
 systemctl daemon-reload
-# enable --now does not restart a running service, so a service that already runs (as root) keeps its user until a restart.
+# enable --now does not restart a running service, so a service that already runs (as root, say) keeps its user until a restart.
 RESTART_NEEDED=""
-if [ "$SVC_USER" != root ] && systemctl is-active --quiet anvil; then
+if { [ "$SVC_USER" != root ] || [ "$UNIT_USER" != root ]; } && systemctl is-active --quiet anvil; then
   RESTART_NEEDED=1
 fi
 systemctl enable --now anvil

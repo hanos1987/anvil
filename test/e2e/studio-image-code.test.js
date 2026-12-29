@@ -1,6 +1,6 @@
 'use strict';
 // Anvil Studio's code renderer (image_render_code), end to end (part of npm run e2e): the PM's per-pixel code and its GLSL shader
-// run in the sandbox worker in a real browser, the three examples from docs/studio-image-render-code.md make their pictures, and
+// run in the sandbox worker in a real browser, three examples make their pictures, and
 // the sandbox is proven: no request reaches a local server from the code (fetch, XHR, WebSocket, importScripts, import(), nested
 // workers, storage, DOM), the browser's own policy refuses a worker that tries (eval allowed, network not), an endless loop is
 // stopped at max_ms while the page keeps answering, and the errors come back to the PM in words. The browser chain is the one

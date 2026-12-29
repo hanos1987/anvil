@@ -6,7 +6,7 @@
 // where each turn spawns one `codex exec --json` (later turns `codex exec resume <thread id>`) and reads its JSONL events.
 // With pm.failover on, a usage limit on the main PM's backend moves it to the next model in the list (see failoverFrom).
 // A model whose id starts with "local/" (the local Qwen4 model) runs on the opencode runner too, against a llama.cpp server
-// that is woken on card 04:00 before its first turn and freed when the PM leaves it (ctx.localModel, server/local-model.js).
+// that is woken before its first turn and freed when the PM leaves it (ctx.localModel, server/local-model.js).
 // The owner's messages and Anvil agent events share one queue, and the PM answers one message at a time.
 // Its replies, tool calls and status go to the transcript file and out over ctx.bus.
 
@@ -23,6 +23,7 @@ const { CLIENTS, clientNote } = require('./place');
 const { effortFor, isClaude2, cliModel, claudeEnvFor } = require('./effort');
 const { validProxyUrl, pmProxyEnv } = require('./pm-proxy');
 const { DEFAULT_CLAUDE2_DIR } = require('./config');
+const { extrasText } = require('./extras');
 const promptTemplate = require('./prompt-template');
 const permissions = require('./permissions');
 const failover = require('./pm-failover');
@@ -280,7 +281,7 @@ function carNote(source) {
 }
 
 // The Studio modes the owner can be in (app/renderer/studio.js), by the name the PM is told. Home is the tabs, so it is not one.
-const STUDIO_MODE_NAMES = { doc: 'Doc', web: 'Web', image: 'Image', '3d': '3D', app: 'App', cad: 'CAD' };
+const STUDIO_MODE_NAMES = { web: 'Web', image: 'Image', '3d': '3D' };
 
 /** A short line from the client, made safe for a bracket note: no square brackets, no line breaks, clipped to max. */
 const viewText = (text, max) => String(text || '').replace(/[[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, max).trim();
@@ -541,7 +542,8 @@ function create(ctx, opts = {}) {
   let procEffort = null;  // effort the running process was started with (null: no --effort flag)
   let proc = null;        // the running child process, or null
   let ocUp = false;       // opencode mode: the runner accepts work (there is no long-lived process; each turn spawns one)
-  let localWaking = false; // the local model's wake is in flight: the queue waits for it (see startLocal)
+  // While waking the local model, keep one fallback per waiting agent in its queue.
+  let localWaking = null;
   let bootLocal = false;   // start() is bringing the PM up: a local model is not woken then, unless its card is already ready
   let localUnsub = null;  // unsubscribes from ctx.localModel.onChange (see onLocalChange)
   let procGen = 0;        // changes whenever a child is killed or replaced; stale callbacks check it
@@ -1057,6 +1059,8 @@ function create(ctx, opts = {}) {
   function killProc() {
     const child = proc;
     proc = null;
+    // Restarting on the same local model preserves queued work and its fallbacks. Stop clears the queue first.
+    if (!queue.length || !isLocalModel(currentModel())) localWaking = null;
     ocUp = false; // an opencode run, if one was up, is gone too; spawnOc brings the runner back
     procGen += 1;
     ready = false;
@@ -1289,6 +1293,7 @@ function create(ctx, opts = {}) {
             ANVIL_URL: anvilUrl(),
             ANVIL_TOKEN: pmToken,
             ANVIL_PM_RUNTIME: 'opencode',
+            ANVIL_EXTRAS: extrasText(config),
             ...memoryEnv(),
             // The project PM tools are on while pm.projectPms is on (the same flag the claude MCP config carries).
             ...(projectPmsOn() ? { ANVIL_PM_PROJECTS: '1' } : {}),
@@ -1418,21 +1423,20 @@ function create(ctx, opts = {}) {
       emitStatus();
       return;
     }
-    localWaking = true;
+    localWaking ??= new Map();
     const card = config.localModel && config.localModel.gpuLabel ? ` on card ${config.localModel.gpuLabel}` : '';
     addEntry({ role: 'system', text: `Waking Qwen4${card} ...` });
     emitStatus();
     const began = nowMs();
     // A wake that was overtaken (the model changed, the PM stopped, or a newer start) is ignored: its result is stale.
     const done = (res) => {
-      localWaking = false;
-      if (gen !== procGen || !started || !isLocalModel(model)) {
-        emitStatus();
-        return;
-      }
+      if (gen !== procGen || !started || !isLocalModel(model)) return;
+      const fallbacks = localWaking;
+      localWaking = null;
       if (!res || res.ok !== true) {
         addEntry({ role: 'system', text: (res && res.text) || 'Qwen4 did not wake, so the PM cannot answer yet. Your message is kept; send again to retry.' });
         emitStatus();
+        for (const fallback of fallbacks.values()) fallback();
         return;
       }
       const ms = Number.isFinite(res.wakeMs) ? res.wakeMs : nowMs() - began;
@@ -2029,10 +2033,10 @@ function create(ctx, opts = {}) {
   /**
    * What the usage strip says about a backend: { limited, resetsAt (ms or null) }, or null when it does not know (no usage
    * module, no segment for the backend, or its numbers could not be fetched). Read only through ctx.usage.snapshot().
-   * Claude and Codex count their 5h and 7d windows; Gemini (agy) counts every window it has.
+   * Codex counts its 5h and 7d windows; Gemini (agy) counts every window it has. Claude has no number there, so it is always null.
    */
   function usageLimit(backend) {
-    const id = { claude: 'claude', claude2: 'claude2', codex: 'codex', agy: 'gemini' }[backend];
+    const id = { codex: 'codex', agy: 'gemini' }[backend];
     if (!id || !ctx.usage || typeof ctx.usage.snapshot !== 'function') return null;
     let seg = null;
     try {
@@ -2259,6 +2263,8 @@ function create(ctx, opts = {}) {
     const env = {
       ANVIL_URL: anvilUrl(),
       ANVIL_TOKEN: pmToken,
+      // The optional parts this machine has (server/extras.js): the tools show only what works here.
+      ANVIL_EXTRAS: extrasText(config),
       ...(opts.mcpEnv || {}),
       ...(projectPmsOn() ? { ANVIL_PM_PROJECTS: '1' } : {}),
       ...memoryEnv(),
@@ -2374,7 +2380,7 @@ function create(ctx, opts = {}) {
     const notes = [viewNote(view, who, (id) => (ctx.studio ? ctx.studio.pointerText(id) : '')), carNote(source), imageNote(found, missing, !!clean), fileNote(foundFiles, missingFiles, !!clean)];
     const wire = [clean, ...notes].filter(Boolean).join('\n\n');
     wakeForWork();
-    // The owner's message is a reply: the replies so far are seen. Sticky ones (quiet, questions, files) stay unread.
+    // The owner's message is a reply: the replies so far are seen. Sticky ones (questions, pictures, files, flagged) stay unread.
     if (ctx.unread) ctx.unread.autoReadOnReply();
     // The doc the owner had open (a known doc id, or none): his entry and the PM's answer to it are tagged with it.
     const docId = viewDocId(view);
@@ -2805,11 +2811,19 @@ function create(ctx, opts = {}) {
     return isProject ? d.target === 'project-pm' && d.project === project : d.target === 'main';
   }
 
-  /** Agent events become PM messages, through the digest gate, unless pm.autoEvents is off. Each PM takes its own events. */
-  function onAgentEvent(ev) {
+  /**
+   * Agent events become PM messages, through the digest gate, unless pm.autoEvents is off. Each PM takes its own events.
+   * onAccepted runs when a PM that is up takes the event right away.
+   */
+  function onAgentEvent(ev, onAccepted) {
     if (!ev || !settings.get().pm.autoEvents) return;
     if (!takesEvent(ev)) return;
-    gate.push(ev);
+    // Injection can wake a sleeping project PM. A PM still down can log the request but cannot act on it.
+    const delivery = gate.push(ev);
+    if (onAccepted && delivery === 'now' && currentStatus().status !== 'down') {
+      const fallback = onAccepted();
+      if (localWaking && typeof fallback === 'function') localWaking.set(ev.agent.id, fallback);
+    }
   }
 
   /** Turning pm.autoEvents off drops whatever is held, so nothing is sent for it later. */

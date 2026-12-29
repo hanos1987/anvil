@@ -601,7 +601,7 @@ function create(ctx, opts = {}) {
    * Takes in the owner's changes to a doc for the digest. The digest goes out after he has been quiet for the quiet time, and
    * at the latest the max wait after his first unsent change. The PM's own changes never come here.
    */
-  function noteBen(before, after, applied) {
+  function noteOwner(before, after, applied) {
     if (!autoEvents()) return;
     const changes = core.changesOf(before, after, applied);
     if (changes.length === 0) return;
@@ -638,7 +638,7 @@ function create(ctx, opts = {}) {
     for (const assetId of markupChanged(doc, next)) scheduleMarked(next.id, assetId);
     bus.emit('doc.update', { id: next.id, rev: next.rev, title: next.title, ops: applied, by, cid: cid || null });
     bus.emit('doc.list', { docs: list() });
-    if (opts.digest !== false && by === 'owner') noteBen(doc, next, applied);
+    if (opts.digest !== false && by === 'owner') noteOwner(doc, next, applied);
     return { doc: next, applied };
   }
 

@@ -336,7 +336,7 @@ test('studio_image_diff over MCP: the text, then the picture as an image block; 
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString() || 'null');
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); // the tool list asks for the PM models with no body
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (body.name === 'image_diff') res.end(JSON.stringify({ ok: true, result: 'Changed pixels: 1 of 256 (0.39%).', images: [{ label: 'changes', mime: 'image/png', data: png.toString('base64') }] }));
       else if (body.name === 'image_probe') res.end(JSON.stringify({ ok: true, result: 'Palette (most common first, 1 color): 0=#ff0000ff' }));

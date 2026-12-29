@@ -64,7 +64,10 @@
     if (view) view.sync(state());
     A.studio.refreshLeft();
     report();
-    return run('3d_select', { id }).then(() => {
+    return run('3d_select', { id }).then(async (answer) => {
+      // The answer can be here before the state message with the pick in it: the state is asked for then, so the pick does not
+      // drop out in between (the PM would be told that nothing is pointed at).
+      if (localSel === id && answer !== null && state() && (state().selected3d || '') !== id) await A.studioCommon.loadState();
       if (localSel !== id) return;
       localSel = null;
       if (view && on) view.sync(state());

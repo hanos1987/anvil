@@ -16,15 +16,11 @@ import * as web from "./web.mjs";
 import { summary as imageSummary } from "./imagedoc.mjs";
 import * as scene from "./scene.mjs";
 
-export const MODES = ["doc", "web", "image", "app", "3d", "cad", "game"];
+export const MODES = ["web", "image", "3d"];
 export const TOOLS = {
-  doc: ["text"],
   web: ["select", "interact", "text"],
   image: ["move", "brush", "pencil", "eraser", "fill", "rect_select", "ellipse_select", "lasso", "wand", "crop", "text", "eyedropper", "hand"],
-  app: ["select", "interact"],
   "3d": ["select", "move", "rotate", "scale", "box_select"],
-  cad: ["select", "measure"],
-  game: [], // Game Studio has no cursor tools yet (its stages are a doc, see game.mjs)
 };
 // Anvil: the mode whose cursor tools the shared tool is one of. Only Web mode has tools so far.
 export const TOOL_MODE = "web";

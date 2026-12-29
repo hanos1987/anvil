@@ -77,7 +77,7 @@ function load({ withIO = true, now = { t: 0 } } = {}) {
   A.url = 'http://127.0.0.1:1';
   A.token = 'tok';
   A.enc = encodeURIComponent;
-  A.files = { size: () => '1 KB', download: () => {} };
+  A.files = { size: () => '1 KB', attach: () => {} };
   vm.runInContext(read('media.js'), ctx);
   // Runs the timers that were set (the sweep), in order, and clears them.
   const runTimers = () => { for (const fn of timers.splice(0)) fn(); };
@@ -133,6 +133,71 @@ test('the play button works the same way for audio', () => {
   for (const fn of play.listeners.click || []) fn();
   assert.equal(media.getAttribute('src'), rawOf(AUDIO.id));
   assert.equal(media.played, 1);
+});
+
+// Fires one of the element's events.
+const fire = (el, type) => { for (const fn of el.listeners[type] || []) fn(); };
+
+test('a broken connection loads the video again and goes on at the same second; the fourth break swaps the player', () => {
+  const s = load();
+  const wrap = s.A.media.player(VIDEO);
+  const media = find(wrap, (n) => n.tag === 'video');
+  let swapped = 0;
+  let loads = 0;
+  wrap.replaceWith = () => { swapped += 1; };
+  media.load = () => { loads += 1; media.currentTime = 0; };
+  fire(find(wrap, hasClass('media-big')), 'click');
+  s.timers.length = 0;
+  for (let i = 1; i <= 3; i++) {
+    media.currentTime = 12;
+    media.error = { code: 2 };
+    fire(media, 'error');
+    s.runTimers();
+    fire(media, 'loadedmetadata');
+    assert.equal(loads, i);
+    assert.equal(media.currentTime, 12, 'back where it was');
+    assert.equal(media.played, 1 + i, 'and playing again');
+  }
+  assert.equal(swapped, 0);
+  fire(media, 'error');
+  assert.equal(swapped, 1);
+});
+
+test('a pause while the video waits to load again is kept: it comes back paused', () => {
+  const s = load();
+  const wrap = s.A.media.player(VIDEO);
+  const media = find(wrap, (n) => n.tag === 'video');
+  media.load = () => {};
+  const big = find(wrap, hasClass('media-big'));
+  fire(big, 'click');
+  assert.equal(media.played, 1);
+  s.timers.length = 0;
+  media.paused = false;      // a break leaves the element unpaused
+  media.error = { code: 2 };
+  fire(media, 'error');
+  fire(big, 'click');        // the owner pauses during the wait
+  s.runTimers();
+  assert.equal(media.played, 1, 'nothing plays on its own');
+});
+
+test('a file that does not decode swaps at once; one that is not supported gets one more load', () => {
+  for (const [code, want] of [[3, 0], [4, 1]]) {
+    const s = load();
+    const wrap = s.A.media.player(VIDEO);
+    const media = find(wrap, (n) => n.tag === 'video');
+    let swapped = 0;
+    let loads = 0;
+    wrap.replaceWith = () => { swapped += 1; };
+    media.load = () => { loads += 1; };
+    media.error = { code };
+    s.timers.length = 0;
+    fire(media, 'error');
+    s.runTimers();
+    if (want) fire(media, 'error');
+    assert.equal(loads, want, 'code ' + code);
+    assert.equal(swapped, 1, 'code ' + code);
+    assert.equal(media.played, 0, 'nothing plays on its own');
+  }
 });
 
 test('without IntersectionObserver the source is set at once, as before', () => {

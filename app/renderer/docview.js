@@ -85,7 +85,8 @@
     const drawBtn = tool('drawing', 'Add drawing', penIcon(), () => addBlankCanvas(null));
     const hlBtn = tool('highlight', 'Highlight', 'Highlight', () => toggleColours());
     const commentBtn = tool('comment', 'Comment on the selected words or picture', 'Comment', () => toolbarComment());
-    const exportBtn = tool('export', 'Export to a Wrappit page', [icon('download'), A.el('span', { class: 'doc-tool-word', text: 'Export' })], () => openExport());
+    // The export makes a page on Wrappit, so the button is there only when the server has the wrappit command.
+    const exportBtn = !A.extras.wrappit ? null : tool('export', 'Export to a Wrappit page', [icon('download'), A.el('span', { class: 'doc-tool-word', text: 'Export' })], () => openExport());
     // Share with a friend (guest-share.js): a read-only copy of the tree for a friend, and the notes they leave. Its count is the unseen notes.
     const shareBtn = tool('share', 'Share this doc with a friend', [icon('hands'), A.el('span', { class: 'doc-tool-word', text: 'Share' })], () => A.guestShare.open(root));
     A.guestShare.watch(shareBtn, root);

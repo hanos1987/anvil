@@ -135,10 +135,14 @@ async function openFromDrawer(pg, id) {
   await until(async () => (await editorOf(pg, id).locator(':scope > *').count()) > 0, 'doc sheet loaded: ' + id, 12000);
   await until(async () => (await viewOf(pg, id).locator('.doc-status').textContent()).trim() !== 'Loading…', 'doc status shown');
 }
-// Puts the caret at the end of a block and selects its words back to the start.
+// Puts the caret at the end of a block and selects its words back to the start. The editor library sets the selection again 20 ms
+// after a click has focused it. Keys typed with no pause hold that timer back, and it would then drop a selection made just before
+// it (the words are typed faster here than by hand), so the wait lets it run first. The second wait lets the editor read the selection.
 async function selectBlock(pg) {
+  await pg.evaluate(() => new Promise((r) => setTimeout(r, 40)));
   await pg.keyboard.press('End');
   await pg.keyboard.press('Shift+Home');
+  await frames(pg);
 }
 // A file pasted into the doc at the caret, the way a screenshot, a copied GIF or a video is (a ClipboardEvent with a File).
 async function pasteFile(pg, id, b64, name, mime) {

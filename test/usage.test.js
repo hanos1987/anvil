@@ -1,5 +1,4 @@
 'use strict';
-process.env.ANVIL_CLAUDE2_DIR = process.env.ANVIL_CLAUDE2_DIR || '/nonexistent-anvil-test'; // never the real second-account folder
 // Usage meter tests: a fake provider API on a local port, temp key files, and a fake nvidia-smi.
 // Nothing here reads the real key files or reaches a real API.
 const { test, before, after } = require('node:test');
@@ -17,39 +16,26 @@ const usage = require('../server/usage.js');
 
 const REPO = path.resolve(__dirname, '..');
 const TOKEN = 'usage-test-token';
-const CLAUDE_TOKEN = 'sk-ant-oat-SECRET-claude-1';
 const OR_KEY = 'sk-or-SECRET-openrouter-1';
 const OR_BAD = 'sk-or-SECRET-openrouter-bad';
 const RP_KEY = ['rp', 'SECRET', 'runpod', '1'].join('-');
 const EL_KEY = ['el', 'SECRET', 'elevenlabs', '1'].join('-');
 const EL_BAD = 'el-SECRET-elevenlabs-bad';
-const META_SECRET = 'meta-SECRET-file-content';
 const CODEX_SECRET = 'acct-SECRET-codex-9';
-const SECRETS = [CLAUDE_TOKEN, OR_KEY, OR_BAD, RP_KEY, EL_KEY, EL_BAD, META_SECRET, CODEX_SECRET];
+const SECRETS = [OR_KEY, OR_BAD, RP_KEY, EL_KEY, EL_BAD, CODEX_SECRET];
 const FAKE_CODEX = path.join(REPO, 'test', 'fake', 'codex-appserver.js');
 const FAKE_AGY_USAGE = path.join(REPO, 'test', 'fake', 'agy-usage.js');
 
 const S = { logs: [], meters: [] }; // state shared by the tests, in order
 
-// The Claude usage reply the fake server gives by default.
-const CLAUDE_BODY = {
-  limits: [
-    { kind: 'session', percent: 42, severity: 'warning', resets_at: '2026-10-27T18:00:00Z', scope: null },
-    { kind: 'weekly_all', percent: 17, severity: 'normal', resets_at: '2026-11-01T09:00:00Z', scope: null },
-    { kind: 'weekly_scoped', percent: 60, severity: 'normal', resets_at: '2026-11-01T09:00:00Z', scope: { model: { display_name: 'Opus' } } },
-    { kind: 'something_new', percent: 1, severity: 'normal', resets_at: null, scope: null },
-  ],
-};
-
 // The fake provider state. Tests change it to make a provider answer differently, then call resetFake().
-const fake = { seen: [], claude: { status: 200, body: CLAUDE_BODY, headers: {} }, runpodErrors: false, elevenlabs: null };
+const fake = { seen: [], runpodErrors: false, elevenlabs: null };
 
 // The ElevenLabs subscription reply the fake server gives by default: 8589 of 40000 characters used.
 const ELEVEN_BODY = { character_count: 8589, character_limit: 40000 };
 
 function resetFake() {
   fake.seen = [];
-  fake.claude = { status: 200, body: CLAUDE_BODY, headers: {} };
   fake.runpodErrors = false;
   fake.elevenlabs = { status: 200, body: ELEVEN_BODY };
 }
@@ -57,16 +43,11 @@ function resetFake() {
 // One fake server answers every provider and the local model port. It records the auth header it was sent.
 function handle(req, res, raw) {
   const auth = req.headers.authorization || '';
-  fake.seen.push({ url: req.url, auth, beta: req.headers['anthropic-beta'] || '', raw });
+  fake.seen.push({ url: req.url, auth, raw });
   const send = (status, obj, headers = {}) => {
     res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
     res.end(JSON.stringify(obj));
   };
-  if (req.url === '/api/oauth/usage') {
-    if (fake.claude.status !== 200) return send(fake.claude.status, { error: 'down' }, fake.claude.headers);
-    if (auth !== `Bearer ${CLAUDE_TOKEN}`) return send(401, { error: 'bad token' });
-    return send(200, fake.claude.body);
-  }
   if (req.url === '/api/v1/key') {
     if (auth !== `Bearer ${OR_KEY}`) return send(401, { error: 'no key' });
     return send(200, { data: { usage: 3.5, limit: 10, limit_remaining: 6.5 } });
@@ -123,19 +104,12 @@ before(async () => {
   S.base = `http://127.0.0.1:${S.port}`;
   S.downPort = await freePort();
 
-  const credentials = (subscriptionType, rateLimitTier) => JSON.stringify({
-    claudeAiOauth: { accessToken: CLAUDE_TOKEN, subscriptionType, rateLimitTier },
-  });
   S.files = {
-    claude: write('claude-credentials.json', credentials('max', 'default_claude_max_20x')),
-    claudePro: write('claude-credentials-pro.json', credentials('pro', 'default_claude_pro')),
     openrouter: write('openrouter_key', `  ${OR_KEY}\n`),
     openrouterBad: write('openrouter_bad_key', `${OR_BAD}\n`),
     runpod: write('runpod_key', `${RP_KEY}\n`),
     elevenlabs: write('elevenlabs_key', `${EL_KEY}\n`),
     elevenlabsBad: write('elevenlabs_bad_key', `${EL_BAD}\n`),
-    meta: write('meta-api-key', META_SECRET),
-    opencode: write('opencode', '#!/bin/sh\n', 0o755),
     agy: write('agy', '#!/bin/sh\n', 0o755),
     agyUsage: path.join(S.dir, 'agy-usage.json'),
     nvidiaSmi: write(
@@ -174,9 +148,6 @@ after(async () => {
 // The settings for one meter. Every provider points at the fake server and the temp files, unless a test overrides it.
 function sources(extra = {}) {
   return {
-    claudeCredentials: S.files.claude,
-    claude2Credentials: path.join(S.dir, 'no-claude2', '.credentials.json'), // never the real second account
-    anthropicBase: S.base,
     agyBin: S.files.agy,
     agyUsageFile: S.files.agyUsage,
     codexBin: path.join(S.dir, 'no-codex'), // no Codex unless a test points at the fake
@@ -187,9 +158,7 @@ function sources(extra = {}) {
     runpodUrl: `${S.base}/graphql`,
     elevenlabsKeyFile: S.files.elevenlabs,
     elevenlabsBase: S.base,
-    opencodeBin: S.files.opencode,
     opencodeConfigs: [S.files.opencodeConfig],
-    metaKeyFile: S.files.meta,
     nvidiaSmi: S.files.nvidiaSmi,
     localHost: '127.0.0.1',
     ...extra,
@@ -225,42 +194,6 @@ function assertNoSecrets(value) {
   const text = JSON.stringify(value) + S.logs.join('\n');
   for (const secret of SECRETS) assert.equal(text.includes(secret), false, 'a secret reached the output');
 }
-
-test('claude: windows and plan come from the limits list, with the token in the header', async () => {
-  resetFake();
-  const u = await meter();
-  const snap = u.snapshot();
-  const c = pv(snap, 'claude');
-  assert.equal(c.name, 'Claude');
-  assert.equal(c.kind, 'subscription');
-  assert.equal(c.state, 'ok');
-  assert.equal(c.plan, 'Max 20x');
-  assert.equal(c.error, null);
-  assert.equal(c.intervalMs, 5 * 60000);
-  // The unknown kind is left out. The scoped weekly window is named after its model.
-  assert.deepEqual(c.windows.map((w) => w.label), ['5h', '7d', '7d Opus']);
-  assert.deepEqual(c.windows[0], { label: '5h', percent: 42, resetsAt: '2026-10-27T18:00:00.000Z', severity: 'warning' });
-  assert.deepEqual(c.windows[1], { label: '7d', percent: 17, resetsAt: '2026-11-01T09:00:00.000Z', severity: 'normal' });
-  assert.equal(c.windows[2].percent, 60);
-  assert.ok(c.fetchedAt);
-  const sent = fake.seen.find((s) => s.url === '/api/oauth/usage');
-  assert.equal(sent.auth, `Bearer ${CLAUDE_TOKEN}`);
-  assert.equal(sent.beta, 'oauth-2025-04-20');
-  assertNoSecrets(snap);
-});
-
-test('claude: an older reply shape (five_hour and seven_day) and the Pro plan name', async () => {
-  resetFake();
-  fake.claude.body = {
-    five_hour: { utilization: 10, resets_at: '2026-10-27T18:00:00Z' },
-    seven_day: { utilization: 5, resets_at: null },
-  };
-  const u = await meter({ claudeCredentials: S.files.claudePro });
-  const c = pv(u.snapshot(), 'claude');
-  assert.equal(c.plan, 'Pro');
-  assert.deepEqual(c.windows.map((w) => [w.label, w.percent, w.severity]), [['5h', 10, null], ['7d', 5, null]]);
-  resetFake();
-});
 
 test('openrouter: money from the key and credits calls', async () => {
   resetFake();
@@ -350,19 +283,18 @@ test('elevenlabs: no key file, no provider in the snapshot and no call made', as
 test('a provider that fails after a success goes stale and keeps its last numbers', async (t) => {
   resetFake();
   const u = await meter();
-  const before = pv(u.snapshot(), 'claude');
+  const before = pv(u.snapshot(), 'elevenlabs');
   assert.equal(before.state, 'ok');
 
-  fake.claude.status = 500;
+  fake.elevenlabs.status = 500;
   // refresh() skips a provider that ran under 15 seconds ago, so move the clock on.
   const real = Date.now;
   t.mock.method(Date, 'now', () => real() + 20000);
   const snap = await u.refresh();
-  const c = pv(snap, 'claude');
+  const c = pv(snap, 'elevenlabs');
   assert.equal(c.state, 'stale');
   assert.equal(c.error, 'HTTP 500');
-  assert.deepEqual(c.windows, before.windows);
-  assert.equal(c.plan, 'Max 20x');
+  assert.deepEqual(c.money, before.money);
   assert.equal(c.fetchedAt, before.fetchedAt);
   assert.notEqual(c.checkedAt, before.checkedAt);
   assertNoSecrets(snap);
@@ -377,45 +309,21 @@ test('refresh() skips a provider that ran less than 15 seconds ago', async () =>
   assert.equal(fake.seen.length, sent, 'no provider was asked again');
 });
 
-test('deepseek and nemotron show when opencode is there, meta when its key file exists, and none of them fetch', async () => {
-  resetFake();
-  const u = await meter();
-  const snap = u.snapshot();
-  const d = pv(snap, 'deepseek');
-  assert.equal(d.kind, 'free');
-  assert.equal(d.state, 'no-api');
-  assert.equal(d.note, 'opencode free tier · no usage API');
-  assert.equal(pv(snap, 'nemotron').state, 'no-api');
-  const m = pv(snap, 'meta');
-  assert.equal(m.kind, 'credits');
-  assert.equal(m.state, 'no-api');
-  assert.equal(m.note, 'no usage API');
-  assert.ok(m.checkedAt);
-  // The meta key file is only checked for existence: its content is never sent or shown.
-  assertNoSecrets(snap);
-});
-
 test('a provider with no key or tool is left out', async () => {
   resetFake();
   const u = await meter({
-    claudeCredentials: path.join(S.dir, 'no-claude.json'),
     agyBin: path.join(S.dir, 'no-agy'),
     agyUsageFile: path.join(S.dir, 'no-agy-usage.json'),
     openrouterKeyFiles: [path.join(S.dir, 'no-openrouter')],
     runpodKeyFile: path.join(S.dir, 'no-runpod'),
     elevenlabsKeyFile: path.join(S.dir, 'no-elevenlabs'),
-    opencodeBin: path.join(S.dir, 'no-opencode'),
-    metaKeyFile: path.join(S.dir, 'no-meta'),
   });
   const snap = u.snapshot();
   assert.deepEqual(snap.providers.map((p) => p.id), ['local']);
-  assert.equal(pv(snap, 'claude'), undefined);
   assert.equal(pv(snap, 'gemini'), undefined);
   assert.equal(pv(snap, 'openrouter'), undefined);
   assert.equal(pv(snap, 'runpod'), undefined);
   assert.equal(pv(snap, 'elevenlabs'), undefined);
-  assert.equal(pv(snap, 'deepseek'), undefined);
-  assert.equal(pv(snap, 'meta'), undefined);
 });
 
 test('gemini: agyFamily classifies Neon, Carbon and other agy model ids cleanly', () => {
@@ -573,8 +481,8 @@ test('codex: the rate limits come from the app-server, and the account id is nev
     { label: '5h', percent: 12, resetsAt: new Date(1790000000 * 1000).toISOString(), severity: null },
     { label: '7d', percent: 3, resetsAt: new Date(1790500000 * 1000).toISOString(), severity: null },
   ]);
-  // The strip order: Claude first, then Codex, then Gemini.
-  assert.deepEqual(snap.providers.map((p) => p.id).slice(0, 3), ['claude', 'codex', 'gemini']);
+  // The strip order: Codex first, then Gemini.
+  assert.deepEqual(snap.providers.map((p) => p.id).slice(0, 2), ['codex', 'gemini']);
   // The CLI was started as `app-server` with the CODEX_HOME from the sources.
   const run = JSON.parse(fs.readFileSync(log, 'utf8').trim().split('\n')[0]);
   assert.deepEqual(run, { argv: ['app-server'], home });
@@ -693,11 +601,11 @@ test('backend: GET /api/usage, POST /api/usage/refresh, and the usage websocket 
   ws.on('message', (data) => messages.push(JSON.parse(String(data))));
   await waitFor('the first snapshot', () => messages.some((m) => m.type === 'snapshot'));
   const first = messages.find((m) => m.type === 'snapshot');
-  assert.ok(first.usage.providers.some((p) => p.id === 'claude'));
+  assert.ok(first.usage.providers.some((p) => p.id === 'openrouter'));
 
   const got = await (await fetch(`${base}/api/usage`, { headers: auth })).json();
   assert.ok(Array.isArray(got.providers));
-  assert.equal(pv(got, 'claude').state, 'ok');
+  assert.equal(pv(got, 'openrouter').state, 'ok');
 
   // A refresh a moment later is allowed only once the 15 second gap has passed, so move the clock on.
   const real = Date.now;

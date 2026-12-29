@@ -474,16 +474,19 @@ function create(ctx) {
    * A finished file's bytes for the stream route: { status, headers, path, start, end }. Status 200 is the whole file,
    * 206 one range and 416 a range that cannot be met (start and end are null then). Content-Range is set on 206 and 416.
    * The type is the file's own when it is audio or video, else the one for its extension. 404 when gone or not finished.
+   * The ETag names this exact copy (a converted video gets another one). A download that goes on after a break sends it
+   * back as If-Range: when it no longer matches, the range is ignored and the whole file is sent.
    */
-  function raw(id, rangeHeader) {
+  function raw(id, rangeHeader, ifRange) {
     const clean = requireId(id);
     const m = finished(clean);
     if (!m) throw fail(404, 'file not found');
     const size = m.bytes;
-    const range = parseRange(rangeHeader, size);
+    const etag = `"${clean}-${size}"`;
+    const range = ifRange && ifRange !== etag ? null : parseRange(rangeHeader, size);
     const contentType = /^(audio|video)\//.test(m.type) ? m.type : typeFor(m.name);
     // nosniff stops a browser from guessing a type for a file that was uploaded as something else.
-    const headers = { 'Accept-Ranges': 'bytes', 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff' };
+    const headers = { 'Accept-Ranges': 'bytes', ETag: etag, 'Content-Type': contentType, 'X-Content-Type-Options': 'nosniff' };
     if (range === 'unsatisfiable') {
       return { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 }, path: finalOf(m), start: null, end: null };
     }

@@ -192,3 +192,12 @@ test('promptsDir must be an absolute path', () => {
     fs.rmSync(t.dir, { recursive: true, force: true });
   }
 });
+
+test('there is no setting for the Claude usage: "claudeUsage" is refused like any key Anvil does not know', () => {
+  const t = withFile('{"claudeUsage": true}');
+  try {
+    assert.throws(() => local.read(t.env), /claudeUsage/);
+  } finally {
+    fs.rmSync(t.dir, { recursive: true, force: true });
+  }
+});

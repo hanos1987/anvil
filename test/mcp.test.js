@@ -464,7 +464,8 @@ before(async () => {
   stub = http.createServer(handleStub);
   await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
   stubUrl = `http://127.0.0.1:${stub.address().port}`;
-  client = await connect(stubUrl, TOKEN);
+  // Every optional part on, so every tool and model shows; test/extras.test.js has the machine without them.
+  client = await connect(stubUrl, TOKEN, { ANVIL_EXTRAS: 'local,claude2,opencode,wrappit,desktop' });
 });
 
 after(async () => {
@@ -484,7 +485,7 @@ const STUDIO_TOOLS = [
   'web_set_page_css', 'web_set_style', 'web_set_text', 'web_set_title',
 ].map((name) => `studio_${name}`);
 
-test('the server offers exactly the sixty-two Anvil tools, plus the sixty-seven Studio tools', async () => {
+test('the server offers exactly the fifty-six Anvil tools, plus the sixty-seven Studio tools', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).filter((n) => n.startsWith('studio_')).sort(), [...STUDIO_TOOLS].sort());
   assert.deepEqual(
@@ -494,7 +495,6 @@ test('the server offers exactly the sixty-two Anvil tools, plus the sixty-seven 
       'desktop_move', 'desktop_open', 'desktop_save_clipboard', 'desktop_screenshot', 'desktop_scroll', 'desktop_type',
       'doc_add_block', 'doc_add_image', 'doc_add_video', 'doc_comment', 'doc_create', 'doc_import_markdown', 'doc_link_folder', 'doc_list', 'doc_move', 'doc_open', 'doc_read', 'doc_remove_block', 'doc_tick',
       'doc_update_block',
-      'game_get', 'game_inbox', 'game_new', 'game_set', 'game_tell', 'game_where',
       'guest_add_note', 'guest_list_pages', 'guest_read_page', 'guest_reply',
       'iteration_view_list', 'iteration_view_remove', 'iteration_view_set', 'iteration_view_show',
       'list_agents', 'list_projects', 'memory_list', 'memory_read', 'memory_save', 'needs_attention', 'pin_message', 'project_brief', 'project_todos', 'read_agent',
@@ -1033,6 +1033,26 @@ test('archive_project: POST /api/projects/archive', async () => {
   assert.equal(r.text, 'Archived anvil.');
   r = await call('archive_project', { project: 'anvil', archived: false });
   assert.equal(r.text, 'Unarchived anvil.');
+});
+
+test('model tools offer Opus and Sonnet 5.6 and still accept previous IDs on either account', async () => {
+  const { tools } = await client.listTools();
+  const model = (name) => tools.find((t) => t.name === name).inputSchema.properties.model;
+  const pm = model('set_pm_model');
+  const agent = model('start_agent');
+  for (const prefix of ['', 'claude2/']) {
+    for (const family of ['opus', 'sonnet']) {
+      const current = `${prefix}claude-${family}-5-6`;
+      const previous = `${prefix}claude-${family}-5-5`;
+      assert.ok(pm.enum.includes(current) && !pm.enum.includes(previous));
+      assert.ok(agent.description.includes(current) && !agent.description.includes(previous));
+      for (const id of [previous, current]) {
+        const result = await call('set_pm_model', { model: id });
+        assert.equal(result.text, `Switching to ${id} after this reply.`);
+        assert.deepEqual(last().body, { model: id });
+      }
+    }
+  }
 });
 
 test('set_pm_model: PUT /api/pm/model; the reply says the switch waits for this reply', async () => {

@@ -1,6 +1,6 @@
 'use strict';
 // Thinking effort for the claude runs Anvil starts (the PM and the agents). Claude Code takes --effort low|medium|high|xhigh|max.
-// Every claude model takes all five, Fable included. Fable models default to low when no effort is given. Other claude
+// Every claude model takes all five, Fable included. Fable defaults to low, Sonnet and Opus 5.6 to medium. Other claude
 // models get no flag unless an effort is asked for. opencode and agy models take no effort at all. Codex models take
 // low, medium, high and xhigh (-c model_reasoning_effort) and run at high unless an effort is set.
 
@@ -64,19 +64,10 @@ function effortFor(model, requested) {
   }
   // Muse: the requested effort when it is one Muse takes, else none (Muse's default). Never throws.
   if (isMuse(model)) return MUSE_EFFORTS.includes(requested) ? requested : null;
-  // Claude 2 models take the same efforts as Claude ones (Fable's default is low, the same as on the main account).
-  if (isFable(model)) {
-    try {
-      return cleanEffort(requested, model) || 'low';
-    } catch (e) {
-      return 'low';
-    }
-  }
-  try {
-    return cleanEffort(requested, model);
-  } catch (e) {
-    return null;
-  }
+  // Both Claude accounts use the same defaults. Leave older model choices unchanged.
+  const medium = ['claude-opus-5-6', 'claude-sonnet-5-6'].includes(cliModel(model));
+  const fallback = isFable(model) ? 'low' : medium ? 'medium' : null;
+  return EFFORTS.includes(requested) ? requested : fallback;
 }
 
 module.exports = { isFable, isOpencode, isAgy, isCodex, isMuse, isClaude2, cliModel, claudeEnvFor, EFFORTS, CODEX_EFFORTS, MUSE_EFFORTS, cleanEffort, effortFor };

@@ -8,8 +8,8 @@ process.env.ANVIL_CLAUDE2_DIR = process.env.ANVIL_CLAUDE2_DIR || '/nonexistent-a
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const net = require('node:net');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
@@ -27,8 +27,11 @@ const FAKE_CLAUDE = path.join(__dirname, 'fake-claude.js');
 const MUSE_MODEL = 'muse/muse-spark-1.3';
 const TOKEN = 'testtoken';
 
+// The Muse server code makes its TMPDIR under the OS temp folder, once per server. Point that folder at one this file removes on exit.
+process.env.TMPDIR = tempDir('anvil-muse-tmp-');
+
 // The Muse runs the fake recorded: <HOME>/.anvil-muse-fake/log.jsonl, read at the time of the call.
-const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-muse-fakehome-'));
+const FAKE_HOME = tempDir('anvil-muse-fakehome-');
 const runsFile = path.join(FAKE_HOME, '.anvil-muse-fake', 'log.jsonl');
 const modeFile = path.join(FAKE_HOME, '.anvil-muse-fake', 'mode.json');
 const runs = () => {
@@ -112,8 +115,10 @@ test('muse: JSONL events read as text, done, failed; anything else is not a run 
 
 test('muse: the env is only what the CLI needs, its TMPDIR is outside any project, META_API_KEY only when the server has it', () => {
   const saved = process.env.META_API_KEY;
+  const savedMode = process.env.MUSE_CONTRIBUTOR_MODE;
   try {
     delete process.env.META_API_KEY;
+    delete process.env.MUSE_CONTRIBUTOR_MODE;
     const env = muse.museEnv();
     assert.deepEqual(Object.keys(env).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR']);
     assert.ok(fs.statSync(env.TMPDIR).isDirectory());
@@ -121,7 +126,11 @@ test('muse: the env is only what the CLI needs, its TMPDIR is outside any projec
     const fakeKey = ['muse', 'test', 'value'].join('-'); // built at runtime: never a literal key in the repo
     process.env.META_API_KEY = fakeKey;
     assert.equal(muse.museEnv().META_API_KEY, fakeKey);
+    process.env.MUSE_CONTRIBUTOR_MODE = '0'; // the service sets it (deploy/anvil.service), and a run gets it
+    assert.equal(muse.museEnv().MUSE_CONTRIBUTOR_MODE, '0');
   } finally {
+    if (savedMode === undefined) delete process.env.MUSE_CONTRIBUTOR_MODE;
+    else process.env.MUSE_CONTRIBUTOR_MODE = savedMode;
     if (saved === undefined) delete process.env.META_API_KEY;
     else process.env.META_API_KEY = saved;
   }
@@ -131,7 +140,7 @@ test('muse: the settings list the Muse ids and keep Muse out of the project PM m
   const { PM_MODELS } = settingsModule;
   assert.ok(PM_MODELS.includes('muse/muse-spark-1.3'));
   assert.ok(PM_MODELS.includes('muse/muse-wonder-1.0'));
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-muse-settings-'));
+  const home = tempDir('anvil-muse-settings-');
   try {
     const ctx = { config: { home, port: 11999, token: TOKEN, repoDir: REPO }, bus: new EventEmitter(), store: require('../server/store.js'), log: () => {}, now: () => Date.now() };
     const settings = settingsModule.create(ctx);
@@ -145,7 +154,7 @@ test('muse: the settings list the Muse ids and keep Muse out of the project PM m
 
 /** A PM on the real settings module, in a temp home, with the fake muse as its binary. */
 function setupPm(pm = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-muse-pm-'));
+  const home = tempDir('anvil-muse-pm-');
   const bus = new EventEmitter();
   fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ permissions: ALL_ON, pm: { model: MUSE_MODEL, digestMinutes: 0, ...pm } }));
   const h = { t: Date.now() };
@@ -205,7 +214,8 @@ test('muse PM: a turn runs muse exec with a session id; the next turn continues 
     assert.ok(first.promptFileWasThere, 'the PM prompt went in a --prompt-file');
     assert.ok(first.prompt.endsWith('what is up'), 'the message follows the PM prompt');
     assert.ok(first.prompt.length > 'what is up'.length + 100, 'the PM prompt leads the first message');
-    assert.equal(fs.existsSync(first.promptFile), false, 'the prompt file is removed after the run');
+    // The turn is over at Muse's end event; the file goes a moment later, when the process closes.
+    await until(() => !fs.existsSync(first.promptFile), 'the prompt file is removed after the run');
     assert.equal(first.tmp.startsWith(first.cwd + path.sep), false, 'TMPDIR is outside the working folder');
     assert.ok(first.argv.includes('--disable-shell'));
     assert.ok(first.argv.includes('mcpServers.anvil.env.ANVIL_HOME="${ANVIL_HOME}"'));
@@ -298,7 +308,7 @@ const untilStatus = (id, status) => waitFor(`agent ${id} ${status}`, async () =>
 });
 
 before(async () => {
-  S.root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-muse-agent-'));
+  S.root = tempDir('anvil-muse-agent-');
   S.runDir = `/run/anvil-muse-agent-${crypto.randomUUID().slice(0, 8)}`;
   fs.mkdirSync(S.runDir, { recursive: true, mode: 0o755 });
   S.sock = path.join(S.runDir, 'tmux.sock');
@@ -329,13 +339,10 @@ before(async () => {
       ANVIL_GUEST_PORT: 'off',
     },
     usageSources: {
-      claudeCredentials: path.join(S.root, 'no-claude'),
       openrouterKeyFiles: [path.join(S.root, 'no-or')],
       runpodKeyFile: path.join(S.root, 'no-rp'),
       elevenlabsKeyFile: path.join(S.root, 'no-el'),
-      opencodeBin: path.join(S.root, 'no-oc'),
       opencodeConfigs: [],
-      metaKeyFile: path.join(S.root, 'no-meta'),
       nvidiaSmi: path.join(S.root, 'no-smi'),
       agyBin: path.join(S.root, 'no-agy'),
       codexBin: path.join(S.root, 'no-codex'),

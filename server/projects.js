@@ -8,6 +8,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const store = require('./store');
 const chatOwner = require('./chat-owner');
+const { hasProgram } = require('./extras');
 
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const SUMMARY_MAX = 160;
@@ -84,9 +85,10 @@ function readText(file) {
   }
 }
 
-// First plain line of .wrappit/PROJECT.md. Skips blank lines, # headings and <!-- comments (also ones over several lines).
+// First plain line of .wrappit/PROJECT.md, else of README.md. Skips blank lines, # headings, <!-- comments (also ones over
+// several lines), and a README's pictures, badges and HTML.
 function summaryOf(dir) {
-  const text = readText(path.join(dir, '.wrappit', 'PROJECT.md'));
+  const text = readText(path.join(dir, '.wrappit', 'PROJECT.md')) ?? readText(path.join(dir, 'README.md'));
   if (!text) return '';
   let inComment = false;
   for (const raw of text.split('\n')) {
@@ -100,6 +102,7 @@ function summaryOf(dir) {
       if (!line.includes('-->')) inComment = true;
       continue;
     }
+    if (/^(<|!\[|\[!\[)/.test(line)) continue;
     return line.slice(0, SUMMARY_MAX);
   }
   return '';
@@ -305,7 +308,7 @@ function create(ctx) {
   async function refreshTree() {
     let rows = null;
     try {
-      rows = parseTree(await run(WRAPPIT_BIN, ['projects', '--json'], { cwd: config.home, env: config.env, timeout: TREE_TIMEOUT_MS }, children));
+      if (hasWrappit()) rows = parseTree(await run(WRAPPIT_BIN, ['projects', '--json'], { cwd: config.home, env: config.env, timeout: TREE_TIMEOUT_MS }, children));
     } catch (e) {
       rows = null;
     }
@@ -426,6 +429,9 @@ function create(ctx) {
     return { ok: true, project: project.name, chat: key };
   }
 
+  // Whether the wrappit command is on this machine. Without it there are no to-dos and no notes, and a new project is plain git.
+  const hasWrappit = () => hasProgram(WRAPPIT_BIN, config.env);
+
   // Runs wrappit in a project folder. Returns stdout; errors carry wrappit's own message.
   function wrappit(dir, args) {
     return run(WRAPPIT_BIN, args, { cwd: dir, env: config.env }, children);
@@ -483,14 +489,15 @@ function create(ctx) {
       warnOnce('size', dir, e);
       next.sizeBytes = typeof prev.sizeBytes === 'number' ? prev.sizeBytes : null;
     }
+    const withWrappit = hasWrappit();
     try {
-      next.todos = (await readTodos(dir)).length;
+      next.todos = withWrappit ? (await readTodos(dir)).length : 0;
     } catch (e) {
       warnOnce('to-dos', dir, e);
       next.todos = 0;
     }
     try {
-      next.notesBehind = await notesBehindCount(dir);
+      next.notesBehind = withWrappit ? await notesBehindCount(dir) : 0;
     } catch (e) {
       warnOnce('notes', dir, e);
       next.notesBehind = 0;
@@ -565,7 +572,19 @@ function create(ctx) {
     fs.writeFileSync(file, out);
   }
 
-  // Makes a new project with `wrappit create <name>` in the projects root.
+  // A plain new project, for a machine without Wrappit: the folder, `git init`, and the description in README.md.
+  async function createPlain(dir, description) {
+    fs.mkdirSync(dir);
+    try {
+      await run('git', ['init', '-q'], { cwd: dir, env: config.env }, children);
+    } catch (e) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      throw fail(500, e.code === 'ENOENT' ? 'git is not installed, so the project was not made' : `git init failed: ${e.stderr || e.message}`);
+    }
+    if (description) fs.writeFileSync(path.join(dir, 'README.md'), `# ${path.basename(dir)}\n\n${description}\n`);
+  }
+
+  // Makes a new project in the projects root: `wrappit create <name>`, or a plain git repo when wrappit is not installed.
   async function createProject(input = {}) {
     const name = String(input.name || '').trim();
     if (!NAME_RE.test(name)) {
@@ -575,14 +594,18 @@ function create(ctx) {
     const dir = path.join(root, name);
     if (fs.existsSync(dir)) throw fail(400, `a folder named ${name} already exists`);
     fs.mkdirSync(root, { recursive: true });
-    try {
-      await run(WRAPPIT_BIN, ['create', name], { cwd: root, env: config.env }, children);
-    } catch (e) {
-      throw fail(500, `wrappit create failed: ${e.stderr || e.message}`);
-    }
-    if (!isDir(dir)) throw fail(500, 'wrappit did not make the folder');
     const description = String(input.description || '').trim();
-    if (description) writeDescription(dir, description);
+    if (hasWrappit()) {
+      try {
+        await run(WRAPPIT_BIN, ['create', name], { cwd: root, env: config.env }, children);
+      } catch (e) {
+        throw fail(500, `wrappit create failed: ${e.stderr || e.message}`);
+      }
+      if (!isDir(dir)) throw fail(500, 'wrappit did not make the folder');
+      if (description) writeDescription(dir, description);
+    } else {
+      await createPlain(dir, description);
+    }
     rememberExtra(dir);
     bus.emit('projects', list());
     return resolve(dir);
@@ -664,7 +687,7 @@ function create(ctx) {
     const lastCommit = await gitText(project.path, ['log', '-1', '--format=%h %cI %s']);
     let openTodos = [];
     try {
-      openTodos = await readTodos(project.path);
+      if (hasWrappit()) openTodos = await readTodos(project.path);
     } catch (e) {
       warnOnce('to-dos', project.path, e);
     }

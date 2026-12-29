@@ -35,7 +35,7 @@ test('the safe defaults for a fresh install (contract values)', () => {
     startAgents: 'ask-edits',
     readOutside: false,
     internet: true,
-    gitCommit: 'ask',
+    gitCommit: 'off',
     desktop: false,
     sharedBrowser: false,
     voice: false,
@@ -76,6 +76,15 @@ test('of: a missing block is all on (test stubs only), a saved block fills in th
   assert.deepEqual(P.of(withSettings({ runCommands: 'off' })), { ...P.DEFAULTS, runCommands: 'off' });
 });
 
+test('commit with git is on or off; an older "ask" is still taken, and counts and shows as off', () => {
+  assert.deepEqual(P.META.find((m) => m.id === 'gitCommit').options, ['on', 'off']);
+  assert.deepEqual(P.validate({ gitCommit: 'ask' }), { gitCommit: 'off' });
+  assert.throws(() => P.validate({ gitCommit: 'maybe' }), /gitCommit must be on, off/);
+  assert.equal(P.of(withSettings({ gitCommit: 'ask' })).gitCommit, 'off');
+  assert.equal(P.describe(withSettings({ gitCommit: 'ask' })).values.gitCommit, 'off');
+  assert.equal(P.of(withSettings({ gitCommit: 'on' })).gitCommit, 'on');
+});
+
 test('of: a whole settings object gives its permissions block over DEFAULTS, and none of its other keys', () => {
   const allOn = P.allOn('/srv/projects');
   const settings = { setup: { done: true }, pm: { model: 'pm-model' }, agents: { model: 'agent-model' }, owner: { name: 'Sam' }, permissions: allOn };
@@ -98,6 +107,8 @@ test('describe lists the ten switches in order, with labels, kinds and an enforc
     assert.deepEqual(Object.keys(m.enforced).sort(), ['agy', 'claude', 'codex', 'muse', 'opencode']);
     for (const v of Object.values(m.enforced)) assert.ok(v === true || (typeof v === 'string' && v.length > 0), `${m.id}: ${v}`);
   }
+  const without = P.describe(withSettings({}), { desktopOn: false }).meta.map((m) => m.id);
+  assert.deepEqual(without, meta.map((m) => m.id).filter((id) => id !== 'desktop'), 'no desktop control switch where it cannot work');
   assert.deepEqual(meta.find((m) => m.id === 'runCommands').options, ['on', 'ask', 'off']);
   // Server-side switches are enforced for every carrier; the CLI-level ones name the carrier that cannot be stopped.
   assert.equal(meta.find((m) => m.id === 'voice').enforced.agy, true);
@@ -143,7 +154,7 @@ test('claude worker flags block each switch that is off', () => {
   assert.deepEqual(valuesAfter(P.workerClaudeFlags({ ...P.allOn(), runCommands: 'off' }, { headless: false }), '--disallowedTools').includes('Bash'), true);
   const web = valuesAfter(P.workerClaudeFlags({ ...P.allOn(), internet: false }, { headless: false }), '--disallowedTools');
   assert.deepEqual(web, ['WebFetch', 'WebSearch']);
-  const commit = valuesAfter(P.workerClaudeFlags({ ...P.allOn(), gitCommit: 'ask' }, { headless: false }), '--disallowedTools');
+  const commit = valuesAfter(P.workerClaudeFlags({ ...P.allOn(), gitCommit: 'off' }, { headless: false }), '--disallowedTools');
   assert.deepEqual(commit, ['Bash(git commit:*)', 'Bash(git push:*)']);
   // A task after the flags is never read as a tool name: the deny list is always followed by another flag.
   const headless = P.workerClaudeFlags({ ...P.allOn(), runCommands: 'off' }, { headless: true });

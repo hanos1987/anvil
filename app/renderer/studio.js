@@ -1,9 +1,7 @@
 'use strict';
-// Anvil renderer: the Studio modes. A switcher in the top bar, right after the wordmark: Home · Game Studio · Studios v.
-// Studios is a dropdown that holds Doc, Web, Image, 3D, Views, App and CAD (each a .mode-tab[data-mode] in its menu).
+// Anvil renderer: the Studio modes. A switcher in the top bar, right after the wordmark: Home · Studios v.
+// Studios is a dropdown that holds Web, Image, 3D and Views (each a .mode-tab[data-mode] in its menu).
 // Views is the live Iteration Viewer (iterations.js): it fills the workspace and has no PM chat beside it.
-// Game Studio (studio-game.js) works on game projects in stages; like Views it has no PM chat beside it: its right pane lists
-// the projects and the selected project's PM slot.
 // Home is the tab bar and its views (#main), as always. Every other mode hides #main and shows the Studio workspace (#studio):
 // a toolbar row, a left pane (Page, History, Commands), the center and a folded Media strip at the bottom. The Project Manager
 // chat docks beside the workspace through A.docChat (the same PM view and conversation a doc shows, moved, never a second one).
@@ -13,27 +11,21 @@
 // While a Studio mode is on, the Home tab on show is put to rest (its view deactivated), so a doc there does not take the chat
 // back. A tab the owner asks for (tabs.js T.activate) brings Home back first, through A.studio.leave().
 // A mode that is built registers its own handler (A.studio.register; Web mode is studio-web.js): it fills the toolbar, the
-// center, the left pane and the Media strip. A mode with no handler shows the center card saying when it comes.
+// center, the left pane and the Media strip. A mode with no handler (its script did not load) shows the center card.
 // The PM's ui_set_pane and set_mode reach every open page over the websocket (app.js: studio.ui and studio.mode).
 (function (A) {
   const MODES = [
     { id: 'home', name: 'Home' },
-    { id: 'game', name: 'Game Studio' },
-    { id: 'doc', name: 'Doc' },
     { id: 'web', name: 'Web' },
     { id: 'image', name: 'Image' },
     { id: '3d', name: '3D' },
     { id: 'views', name: 'Views' },
-    { id: 'app', name: 'App' },
-    { id: 'cad', name: 'CAD' },
   ];
-  // App and CAD are placeholders for good (as in Studio); the others are built in later steps.
-  const LATER = new Set(['app', 'cad']);
   const byId = new Map(MODES.map((m) => [m.id, m]));
-  // The modes in the Studios dropdown (the others sit on the bar: Home and Game Studio).
-  const GROUP = new Set(['doc', 'web', 'image', '3d', 'views', 'app', 'cad']);
-  // The modes whose screen has no PM chat beside it: Views, and Game Studio (its right pane is the project list and PM slot).
-  const NO_CHAT = new Set(['views', 'game']);
+  // The modes in the Studios dropdown (Home sits on the bar).
+  const GROUP = new Set(['web', 'image', '3d', 'views']);
+  // The modes whose screen has no PM chat beside it.
+  const NO_CHAT = new Set(['views']);
 
   let mode = 'home';
   let tabs = [], selects = [], main = null, studio = null, body = null;
@@ -45,8 +37,8 @@
   // The left pane's tab that is on (page, history, commands), and whether a phone has the pane open.
   let pane = 'page';
 
-  // The text in the center card for a Studio mode.
-  const placeholder = (m) => (LATER.has(m.id) ? `${m.name} mode is coming later.` : `${m.name} mode arrives in a later step.`);
+  // The text in the center card for a mode with no handler.
+  const placeholder = (m) => `${m.name} mode did not load. Reload the page.`;
   // The menu's items: the Studios modes, in the menu's order.
   const menuItems = () => tabs.filter((t) => t.closest('#studios-menu'));
 
@@ -93,15 +85,15 @@
     if (refocus) studiosBtn.focus();
   }
 
-  // Fills the workspace for a Studio mode: the name in the toolbar, then the mode's handler, or the center card for a mode that
-  // is not built yet. The handler on show before is told to leave first.
+  // Fills the workspace for a Studio mode: the name in the toolbar, then the mode's handler, or the center card for a mode
+  // with none. The handler on show before is told to leave first.
   function fill(m) {
     A.$('#studio-mode-name').textContent = m.name;
     const h = handlers.get(m.id) || null;
     if (current && current !== h) current.leave();
     current = h;
     A.$('#studio').dataset.mode = m.id;
-    // The left pane's first tab is the mode's own (Page in Web mode, Image in Image mode, Outline in Game Studio).
+    // The left pane's first tab is the mode's own (Page in Web mode, Image in Image mode).
     A.$('.studio-left-tab[data-pane="page"]').textContent = (h && h.pageLabel) || 'Page';
     A.$('.studio-card').classList.toggle('hidden', !!h);
     if (!h) {
@@ -134,7 +126,7 @@
   function dock() {
     const m = A.tabs.map.get(A.tabs.activeId);
     if (m && m.view.deactivate) m.view.deactivate();
-    // The Views and Game Studio modes have no PM chat: a chat in the workspace goes back to the PM tab, and none is docked.
+    // Views has no PM chat: a chat in the workspace goes back to the PM tab, and none is docked.
     if (NO_CHAT.has(mode)) {
       A.docChat.release(body);
       return;
@@ -154,9 +146,10 @@
     if (from === 'home') {
       main.classList.add('hidden');
       studio.classList.remove('hidden');
-    } else if (!NO_CHAT.has(from) && !NO_CHAT.has(id)) return;
-    // Coming from or going to Views or Game Studio, the chat is docked (or taken out) again; between two other modes it stays.
-    dock();
+    }
+    // Coming from or going to Views, the chat is docked (or taken out) again; between two other modes it stays.
+    if (from === 'home' || NO_CHAT.has(from) || NO_CHAT.has(id)) dock();
+    // Every switch is reported: the server asks a page to go to Image mode only when it is not there already.
     A.tabs.reportView();
   }
 
@@ -213,8 +206,8 @@
     items[next].focus();
   }
 
-  // The arrow keys move along the bar (Home, Game Studio, Studios) and pick Home and Game Studio; the Studios button only takes
-  // the focus (Down opens its menu). Home and End go to the ends. Escape closes an open menu.
+  // The arrow keys move along the bar (Home, Studios) and pick Home; the Studios button only takes the focus (Down opens its
+  // menu). Home and End go to the ends. Escape closes an open menu.
   function onKey(e) {
     if (e.key === 'Escape' && menuOpen) { e.preventDefault(); closeMenu(true); return; }
     const ring = [...A.$('#mode-tabs').children];

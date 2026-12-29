@@ -183,15 +183,49 @@ function create(ctx) {
   });
   const clone = (a) => copyOf(a, pilotNow());
 
-  // Persists a change and tells the clients about the agent.
-  function emitUpdate(a) {
+  // The fingerprint stays here. Only the short id goes to the renderer, so it can distinguish clipped prompts.
+  const pendingAttention = new WeakMap();
+  let nextAttentionId = 0;
+
+  function saveUpdate(a) {
+    if (a.status !== 'attention') pendingAttention.delete(a);
     a.updatedAt = now();
     save();
-    bus.emit('agent.update', clone(a));
+    return clone(a);
   }
 
-  function emitEvent(kind, a, text) {
-    bus.emit('agent.event', { kind, agent: clone(a), text: clip(text) });
+  function emitUpdate(a) {
+    bus.emit('agent.update', saveUpdate(a));
+  }
+
+  function emitEvent(kind, a, text, onAccepted) {
+    bus.emit('agent.event', { kind, agent: clone(a), text: clip(text) }, onAccepted);
+  }
+
+  // A retry of the same pending prompt keeps its display id, but supersedes the previous delivery attempt.
+  function emitAttention(a, text, original = text) {
+    const fingerprint = crypto.createHash('sha256').update(original).digest('hex');
+    const previous = pendingAttention.get(a);
+    const id = previous?.fingerprint === fingerprint && a.attention === text ? previous.id : ++nextAttentionId;
+    const request = { fingerprint, id };
+    pendingAttention.set(a, request);
+    a.status = 'attention';
+    a.attention = text;
+    const update = saveUpdate(a);
+    update.attentionId = id;
+    update.pmNotified = false;
+    try {
+      emitEvent('attention', a, text, () => {
+        update.pmNotified = true;
+        // A local PM can accept while waking. On failure refresh from the live agent, never an old copy.
+        return () => {
+          if (pendingAttention.get(a) !== request || a.status !== 'attention') return;
+          bus.emit('agent.update', { ...clone(a), attentionId: id, pmNotified: false });
+        };
+      });
+    } finally {
+      bus.emit('agent.update', update);
+    }
   }
 
   const hookToken = (id) => hookTokenFor(config.token, id);
@@ -695,10 +729,7 @@ function create(ctx) {
       log(`agent ${a.name}: trusted folder ${a.projectPath}`);
       return;
     }
-    a.status = 'attention';
-    a.attention = TRUST_ATTENTION;
-    emitUpdate(a);
-    emitEvent('attention', a, a.attention);
+    emitAttention(a, TRUST_ATTENTION);
     log(`agent ${a.name}: trust question did not match, left for ${ownerName()}`);
   }
 
@@ -992,10 +1023,7 @@ function create(ctx) {
       } catch (e) {
         if (e.unsent) {
           // Enter never took the message: it sits in the agent's prompt box, so the owner has to send it from the tab.
-          a.status = 'attention';
-          a.attention = "Message not sent: it is still in the agent's prompt box. Press Enter in the agent's tab.";
-          emitUpdate(a);
-          emitEvent('attention', a, a.attention);
+          emitAttention(a, "Message not sent: it is still in the agent's prompt box. Press Enter in the agent's tab.");
         } else {
           a.status = before;
           emitUpdate(a);
@@ -1343,11 +1371,9 @@ function create(ctx) {
       // Codex shows its approval prompt in the terminal (y = yes, p = yes and do not ask again for this command, Escape = no).
       // The agent waits for the owner: answer it in the agent's tab.
       const input = data.tool_input && typeof data.tool_input === 'object' ? data.tool_input : {};
-      const what = String(input.command || data.tool_name || 'a command').replace(/\s+/g, ' ').trim();
-      a.status = 'attention';
-      a.attention = `Codex wants to run: ${what}`.slice(0, CODEX_ATTENTION_MAX);
-      emitUpdate(a);
-      emitEvent('attention', a, a.attention);
+      const command = String(input.command || data.tool_name || 'a command');
+      const what = command.replace(/\s+/g, ' ').trim();
+      emitAttention(a, `Codex wants to run: ${what}`.slice(0, CODEX_ATTENTION_MAX), command);
     } else if (event === 'PostToolUse' && isCodex(a.model)) {
       // There is no "approved" event: a tool that ran after the prompt means the question was answered.
       if (a.status === 'attention') {
@@ -1363,10 +1389,7 @@ function create(ctx) {
     } else if (event === 'Notification') {
       const msg = String(data.message || '');
       if (data.notification_type === 'permission_prompt' || msg.toLowerCase().includes('permission')) {
-        a.status = 'attention';
-        a.attention = clip(msg);
-        emitUpdate(a);
-        emitEvent('attention', a, a.attention);
+        emitAttention(a, clip(msg), msg);
       }
     } else if (event === 'SessionEnd') {
       a.status = 'done';

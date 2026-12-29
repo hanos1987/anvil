@@ -45,7 +45,7 @@
     const title = A.el('div', { class: 'view-title col' },
       A.el('div', { class: 'title-row' }, A.el('h1', { text: agent.name }), chip), sub);
     const fill = (a) => {
-      sub.textContent = `${a.projectName} · ${a.mode} · ${a.model || ''}`;
+      sub.textContent = a.shell ? 'Terminal' : `${a.projectName} · ${a.mode} · ${a.model || ''}`;
       A.setChip(chip, a.status);
     };
     fill(agent);
@@ -223,6 +223,17 @@
       try { fit.fit(); } catch { /* not laid out yet */ }
       term.focus();
     }
+    // Copies the selected text. navigator.clipboard is missing on a plain http address that is not localhost, and it can refuse;
+    // the textarea does the job then, and the focus goes back to the terminal.
+    async function copySelection(text) {
+      const clip = navigator.clipboard;
+      if (clip && typeof clip.writeText === 'function') {
+        try { await clip.writeText(text); return; } catch { /* the textarea below is the last try */ }
+      }
+      const ok = A.copyThroughTextarea(text);
+      if (term) term.focus();
+      if (!ok) A.toast('warn', 'The browser blocked the copy. Right-click the selected text to copy it.');
+    }
     function makeTerm() {
       term = new Terminal({
         fontSize: (A.state.settings.ui || {}).terminalFontSize || 14, fontFamily: MONO, theme: termTheme(),
@@ -238,7 +249,10 @@
         // Ctrl+Shift+C copies the selection (plain Ctrl+C stays an interrupt for the agent).
         if (e.type === 'keydown' && e.ctrlKey && e.shiftKey && e.code === 'KeyC') {
           const sel = term.getSelection();
-          if (sel) navigator.clipboard.writeText(sel).catch(() => {});
+          if (sel) {
+            e.preventDefault(); // browsers use the same keys for their developer tools, which would take the focus
+            copySelection(sel);
+          }
           return false;
         }
         return true;

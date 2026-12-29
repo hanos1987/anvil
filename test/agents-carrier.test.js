@@ -5,8 +5,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('events');
 const agentsModule = require('../server/agents.js');
 
@@ -15,7 +15,7 @@ const CARRIER_MODELS = { codex: 'codex/gpt-6.2-astra', agy: 'agy/gemini-4-neon-h
 
 // The agents module over stand-ins. pmModel is the PM's model; failoverState and usage are the stand-ins' own functions.
 function setup({ pmModel = 'claude-opus-5-5', failoverState, usage } = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-agents-carrier-'));
+  const home = tempDir('anvil-agents-carrier-');
   const proj = path.join(home, 'alpha');
   fs.mkdirSync(proj);
   const sessions = [];
@@ -42,7 +42,7 @@ function setup({ pmModel = 'claude-opus-5-5', failoverState, usage } = {}) {
 }
 
 const farFuture = () => Date.now() + 3600 * 1000;
-const claudeFull = { snapshot: () => ({ providers: [{ id: 'claude', state: 'ok', windows: [{ percent: 100 }] }] }) };
+const codexFull = { snapshot: () => ({ providers: [{ id: 'codex', state: 'ok', windows: [{ percent: 100 }] }] }) };
 const startFrom = (s, extra = {}) => s.agents.start({ project: 'alpha', mode: 'headed', task: 'x', from: 'pm', ...extra });
 
 test('PM on a Codex model, no model asked: the agent gets the Codex carrier model, with no note', async (t) => {
@@ -88,11 +88,11 @@ test('a Claude model asked for while the failover state says Claude is limited: 
   assert.equal(s.agents.get(a.id).model, 'codex/gpt-6.2-astra');
 });
 
-test('the usage strip at 100% for Claude swaps the same way; with no model asked and the PM on Claude it is the first usable carrier', async (t) => {
-  const s = setup({ usage: claudeFull });
+test('the usage strip at 100% for Codex counts too: with Claude limited and no model asked it is agy', async (t) => {
+  const s = setup({ usage: codexFull, failoverState: () => ({ limited: { claude: farFuture() } }) });
   t.after(() => s.cleanup());
   const a = await startFrom(s);
-  assert.equal(a.model, 'codex/gpt-6.2-astra');
+  assert.equal(a.model, 'agy/gemini-4-neon-high');
   assert.match(a.modelNote, /Claude is out of usage/);
 });
 
@@ -105,7 +105,7 @@ test('Codex limited too: the next carrier in the order, agy', async (t) => {
 });
 
 test('a start without from: "pm" ignores the logic and has no modelNote', async (t) => {
-  const s = setup({ pmModel: 'codex/gpt-6.2-sol', failoverState: () => ({ limited: { claude: farFuture() } }), usage: claudeFull });
+  const s = setup({ pmModel: 'codex/gpt-6.2-sol', failoverState: () => ({ limited: { claude: farFuture() } }), usage: codexFull });
   t.after(() => s.cleanup());
   const a = await s.agents.start({ project: 'alpha', mode: 'headed', task: 'x', model: 'claude-opus-5-5' });
   assert.equal(a.model, 'claude-opus-5-5');

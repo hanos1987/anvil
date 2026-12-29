@@ -202,6 +202,25 @@ test('the X tools run as the desktop user through runuser, on his display, with 
   assert.deepEqual(lastRun(s, 'xdotool').slice(AS_OWNER.length), ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', 'hi']);
 });
 
+test('a desktop user with another uid gets the session folders of that uid; ANVIL_DESKTOP_UID still wins', async (t) => {
+  const { uid, username: name } = os.userInfo();
+  for (const [env, want] of [[{ ANVIL_DESKTOP_USER: name }, uid], [{ ANVIL_DESKTOP_USER: name, ANVIL_DESKTOP_UID: '4321' }, 4321]]) {
+    const s = setup({ env });
+    t.after(() => s.cleanup());
+    await shot(s);
+    assert.ok(s.runner.calls.some((c) => c.argv.includes(`XDG_RUNTIME_DIR=/run/user/${want}`)), `uid ${want}`);
+  }
+});
+
+test('a user name with a dot or capitals is taken; one with other characters stops the start', (t) => {
+  const s = setup({ env: { ANVIL_DESKTOP_USER: 'Sam.Lee' } });
+  t.after(() => s.cleanup());
+  for (const bad of ['-u', 'sam lee', 'sam/lee', 'sam;id']) {
+    s.ctx.config.env.ANVIL_DESKTOP_USER = bad;
+    assert.throws(() => s.open(), /bad ANVIL_DESKTOP_USER/, bad);
+  }
+});
+
 test('monitors: the screens from xrandr, and the status shows them with the switch on', async (t) => {
   const s = setup();
   t.after(() => s.cleanup());

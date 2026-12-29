@@ -6,8 +6,8 @@
 // The carrier names and the names the owner reads for them, in the notices.
 const CARRIER_LABEL = { claude: 'Claude', claude2: 'Claude 2', codex: 'Codex', muse: 'Muse', agy: 'Antigravity', opencode: 'GLM', local: 'Qwen4 (local)' };
 
-// The usage strip's provider id -> carrier (server/usage.js). Gemini is the strip's name for agy.
-const CARRIER_OF_PROVIDER = { claude: 'claude', codex: 'codex', gemini: 'agy' };
+// The usage strip's provider id -> carrier (server/usage.js). Gemini is the strip's name for agy. Claude has no number there.
+const CARRIER_OF_PROVIDER = { codex: 'codex', gemini: 'agy' };
 
 // The usage strip's states that do not say anything about the limit (server/pm.js usageLimit skips them too).
 const UNKNOWN_STATES = ['error', 'checking', 'no-api'];

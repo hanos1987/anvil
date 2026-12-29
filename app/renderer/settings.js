@@ -3,12 +3,10 @@
 // and builds the settings dialog. Saving sends only what the dialog edits with PUT /api/settings.
 (function (A) {
   const S = (A.settings = {});
-  A.MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'];
+  A.MODELS = ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5'];
   // The PM may also run on Fable; [id, label] for the header dropdown.
-  // agy/ ids run on the Antigravity CLI (agy); the labels follow `agy models`. Claude Sonnet 5.5 is the default PM.
-  // claude2/ ids run the same Claude models on the second account (ui.claude2Usage); the project PM select leaves them out.
-  A.PM_MODELS = [['claude-sonnet-5-5', 'Sonnet 5.5'], ['claude-opus-5-5', 'Opus 5.5'], ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-1', 'Fable 5.1'], ['claude-fable-5-2', 'Fable 5.2'], ['opencode/glm-5.3-flash-free', 'GLM 5.3 Flash (opencode)'],
-    ['local/qwen4-35b-a3b', 'Qwen4 35B-A3B (local)'],
+  // agy/ ids run on the Antigravity CLI (agy); the labels follow `agy models`. Claude Sonnet 5.6 is the default PM.
+  A.PM_MODELS = [['claude-sonnet-5-6', 'Sonnet 5.6'], ['claude-opus-5-6', 'Opus 5.6'], ['claude-haiku-5-5', 'Haiku 5.5'], ['claude-fable-5-1', 'Fable 5.1'], ['claude-fable-5-2', 'Fable 5.2'],
     ['codex/gpt-6.3-astra', 'GPT-6.3 Astra (Codex)'], ['codex/gpt-6.2-astra', 'GPT-6.2 Astra (Codex)'], ['codex/gpt-6.2-sol', 'GPT-6.2 Sol (Codex)'],
     ['muse/muse-spark-1.3', 'Muse Spark 1.3 (Muse)'], ['muse/muse-spark-1.2', 'Muse Spark 1.2 (Muse)'], ['muse/muse-ember-1.1', 'Muse Ember 1.1 (Muse)'],
     ['muse/muse-ember-1.0', 'Muse Ember 1.0 (Muse)'], ['muse/muse-wonder-1.0', 'Muse Wonder 1.0 (Muse)'],
@@ -18,15 +16,55 @@
     ['agy/gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'], ['agy/gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen (XHigh)'], ['agy/gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen (Medium)'], ['agy/gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
     ['agy/gemini-pro-orchestrator-neon', 'Orchestrator (Neon)'], ['agy/gemini-pro-orchestrator', 'Orchestrator (Carbon)'], ['agy/gemini-pro-orchestrator-argon', 'Orchestrator (Argon)'],
     ['agy/gemini-3.8-flash-high', 'Gemini 3.8 Flash (High)'], ['agy/gemini-3.8-flash-medium', 'Gemini 3.8 Flash (Medium)'], ['agy/gemini-3.8-flash-low', 'Gemini 3.8 Flash (Low)'],
-    ['agy/claude-opus-5-5-high', 'Claude Opus 5.5 (High)'], ['agy/claude-opus-5-5-medium', 'Claude Opus 5.5 (Medium)'], ['agy/claude-opus-5-5-low', 'Claude Opus 5.5 (Low)'],
-    ['agy/claude-sonnet-5-5-high', 'Claude Sonnet 5.5 (High)'], ['agy/claude-sonnet-5-5-medium', 'Claude Sonnet 5.5 (Medium)'], ['agy/claude-sonnet-5-5-low', 'Claude Sonnet 5.5 (Low)'],
-    ['agy/gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)'],
-    ['claude2/claude-sonnet-5-5', 'Sonnet 5.5 · Claude 2'], ['claude2/claude-opus-5-5', 'Opus 5.5 · Claude 2'], ['claude2/claude-haiku-5-5', 'Haiku 5.5 · Claude 2'], ['claude2/claude-fable-5-1', 'Fable 5.1 · Claude 2'], ['claude2/claude-fable-5-2', 'Fable 5.2 · Claude 2']];
+    ['agy/gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)']];
+  // The models of the optional parts (server/extras.js): the opencode models, the local Qwen4 model, and the same Claude models on a
+  // second account (claude2/ ids; the project PM select leaves them out). They join the lists only when the server says this machine has them.
+  const OPENCODE_PM_MODELS = [['opencode/glm-5.3-flash-free', 'GLM 5.3 Flash (opencode)']];
+  const LOCAL_PM_MODELS = [['local/qwen4-35b-a3b', 'Qwen4 35B-A3B (local)']];
+  const CLAUDE2_PM_MODELS = [['claude2/claude-sonnet-5-6', 'Sonnet 5.6 · Claude 2'], ['claude2/claude-opus-5-6', 'Opus 5.6 · Claude 2'], ['claude2/claude-haiku-5-5', 'Haiku 5.5 · Claude 2'], ['claude2/claude-fable-5-1', 'Fable 5.1 · Claude 2'], ['claude2/claude-fable-5-2', 'Fable 5.2 · Claude 2']];
+  const CLAUDE2_MODELS = ['claude2/claude-sonnet-5-6', 'claude2/claude-opus-5-6'];
+  A.extras = { local: false, claude2: false, opencode: false, wrappit: false };
+  // Takes the snapshot's extras: puts the optional models in the lists or takes them out, and tells the page when that changed.
+  A.setExtras = (extras) => {
+    const before = A.PM_MODELS.map(([id]) => id).join();
+    for (const name of Object.keys(A.extras)) A.extras[name] = !!(extras && extras[name]);
+    const optional = (id) => /^(local|claude2|opencode)\//.test(id);
+    const models = A.PM_MODELS.filter(([id]) => !optional(id));
+    // The opencode models, then the local one, come right after the plain Claude models (the ids with no prefix).
+    models.splice(models.findIndex(([id]) => id.includes('/')), 0, ...(A.extras.opencode ? OPENCODE_PM_MODELS : []), ...(A.extras.local ? LOCAL_PM_MODELS : []));
+    if (A.extras.claude2) models.push(...CLAUDE2_PM_MODELS);
+    A.PM_MODELS.splice(0, A.PM_MODELS.length, ...models);
+    A.MODELS.splice(0, A.MODELS.length, ...A.MODELS.filter((id) => !optional(id)), ...(A.extras.claude2 ? CLAUDE2_MODELS : []));
+    if (models.map(([id]) => id).join() !== before) A.emit('pm.models');
+  };
+  // The models the signed-in CLIs listed themselves ([{ id, label }], from the server) join the list, each after the last one of
+  // its own agent. Tells the page when the list grew (the PM's model menu is drawn again).
+  A.addPmModels = (models) => {
+    const prefix = (id) => (id.includes('/') ? id.split('/')[0] : '');
+    let grew = false;
+    for (const { id, label } of models || []) {
+      if (A.PM_MODELS.some(([have]) => have === id)) continue;
+      const last = A.PM_MODELS.map(([have]) => prefix(have)).lastIndexOf(prefix(id));
+      A.PM_MODELS.splice(last < 0 ? A.PM_MODELS.length : last + 1, 0, [id, label]);
+      grew = true;
+    }
+    if (grew) A.emit('pm.models');
+  };
+  // A saved model stays selected until changed. Keep it out of the open menu.
+  A.selectModel = (select, id) => {
+    for (const option of [...select.options]) if (option.hidden && option.value !== id) option.remove();
+    if (![...select.options].some((o) => o.value === id)) {
+      select.append(A.el('option', { value: id, text: id, hidden: true }));
+    }
+    select.value = id;
+  };
   A.archiveDays = () => { const v = Number((A.state.settings.ui || {}).archiveAfterDays); return Number.isFinite(v) && v > 0 ? v : 30; };
   // The AI usage providers, in the order the Settings boxes list them: [id, label]. The strip shows the ids saved in
   // ui.usageProviders, in that order (usage.js); with none saved it shows the default ones.
-  A.USAGE_PROVIDERS = [['claude', 'Claude'], ['codex', 'Codex'], ['gemini', 'Gemini'], ['openrouter', 'OpenRouter'], ['runpod', 'RunPod'], ['deepseek', 'DeepSeek'], ['nemotron', 'Nemotron'], ['meta', 'Meta'], ['local', 'Local GPU'], ['elevenlabs', 'ElevenLabs']];
-  A.USAGE_DEFAULT = ['claude', 'codex', 'gemini', 'openrouter', 'runpod', 'local', 'elevenlabs'];
+  A.USAGE_PROVIDERS = [['codex', 'Codex'], ['gemini', 'Gemini'], ['openrouter', 'OpenRouter'], ['runpod', 'RunPod'], ['local', 'Local GPU'], ['elevenlabs', 'ElevenLabs']];
+  A.USAGE_DEFAULT = ['codex', 'gemini', 'openrouter', 'runpod', 'local', 'elevenlabs'];
+  // These two need a key file on the server, so Settings lists them only when the server sent their numbers (it does once the file is there).
+  const USAGE_NEEDS_KEY = ['runpod', 'elevenlabs'];
   A.usageShown = () => { const ids = ((A.state.settings || {}).ui || {}).usageProviders; return Array.isArray(ids) && ids.length ? ids : A.USAGE_DEFAULT; };
 
   // Theme: 'light' (the default), 'dark', or 'system' (follows the computer). The page's CSS reads html[data-theme];
@@ -66,11 +104,12 @@
   A.on('snapshot', () => { S.apply(); S.registerShortcut(); });
 
   // ---- little form controls --------------------------------------------------------------------
-  const select = (options, value) => {
+  const select = (options, value, model = false) => {
     const s = A.el('select', { class: 'input' }, options.map((o) => {
       const [v, label] = Array.isArray(o) ? o : [o, o];
       return A.el('option', { value: v, text: label });
     }));
+    if (model && value) { A.selectModel(s, value); return s; }
     s.value = value;
     if (s.value !== String(value) && value) { s.append(A.el('option', { value, text: value })); s.value = value; }
     return s;
@@ -146,12 +185,12 @@
     const cur = A.state.settings;
     const pm = cur.pm || {}, ag = cur.agents || {}, vo = cur.voice || {}, ui = cur.ui || {};
 
-    const pmModel = select(A.PM_MODELS, pm.model);
+    const pmModel = select(A.PM_MODELS, pm.model, true);
     const pmEvents = toggle('Tell the PM when agents finish or need me', pm.autoEvents !== false);
     const digest = number(0, 120, Number.isFinite(pm.digestMinutes) ? pm.digestMinutes : 10);
-    const agModel = select(A.MODELS, ag.model);
+    const agModel = select(A.MODELS.filter((id) => !id.startsWith('claude2/')), ag.model, true);
     const agMode = select([['headed', 'Headed (a terminal tab)'], ['headless', 'Headless (runs in the background)']], ag.defaultMode || 'headed');
-    const agRoot = A.el('input', { class: 'input', type: 'text', value: ag.projectsRoot || '/opt' });
+    const agRoot = A.el('input', { class: 'input', type: 'text', value: ag.projectsRoot || '', placeholder: '/path/to/your/projects' });
     // The Demo City pilot (server/ppm.js): a PM per listed project, off by default. The list is every active project plus any
     // name already listed. The model list has no opencode or agy models (the server refuses them).
     const pilotOn = toggle('Project PMs on', pm.projectPms === true, 'Each project you tick gets its own PM with its own chat. Off: nothing changes.');
@@ -159,7 +198,7 @@
     const projectNames = [...new Set([...(A.state.projects || []).filter((p) => !p.archived).map((p) => p.name), ...listedNow])];
     const projectPicks = projectNames.map((name) => ({ name, box: toggle(name, listedNow.includes(name)) }));
     const docTrees = toggle('Doc chats in a project\'s doc tree go to its PM', pm.projectPmDocTrees !== false, 'Off: those doc chats stay with the main PM.');
-    const ppmModel = select(A.PM_MODELS.filter(([id]) => !id.startsWith('opencode/') && !id.startsWith('agy/') && !id.startsWith('codex/') && !id.startsWith('muse/') && !id.startsWith('claude2/') && !id.startsWith('local/')), pm.projectPmModel || 'claude-sonnet-5-5');
+    const ppmModel = select(A.PM_MODELS.filter(([id]) => !id.startsWith('opencode/') && !id.startsWith('agy/') && !id.startsWith('codex/') && !id.startsWith('muse/') && !id.startsWith('claude2/') && !id.startsWith('local/')), pm.projectPmModel || 'claude-sonnet-5-6', true);
     const ppmIdle = number(1, 1440, Number.isFinite(pm.projectPmIdleMinutes) ? pm.projectPmIdleMinutes : 15);
     // The local Qwen4 model: minutes with no PM turn before its card is freed (server/local-model.js).
     const localIdle = number(1, 240, pm.local && Number.isFinite(pm.local.idleMinutes) ? pm.local.idleMinutes : 20);
@@ -182,11 +221,10 @@
     const themeSel = select([['light', 'Light'], ['dark', 'Dark'], ['system', 'System']], ui.theme || 'light');
     const linkSel = select([['ask', 'Ask each time'], ['tab', 'Open in Anvil tab'], ['browser', 'Open in default browser']], ui.linkOpen || 'ask');
     const archiveDays = number(1, 3650, A.archiveDays());
-    // One switch per usage provider; ticked means the top bar shows it.
+    // One switch per usage provider; ticked means the top bar shows it. One that is not listed keeps what was saved for it.
+    const usageSent = ((A.state.usage || {}).providers || []).map((p) => p.id);
     const usageShown = A.usageShown();
-    const usagePicks = A.USAGE_PROVIDERS.map(([id, label]) => ({ id, box: toggle(label, usageShown.includes(id)) }));
-    // Account 2's usage: on unless it was turned off. The server reads its token only while this is on.
-    const claude2Box = toggle('Show Claude 2 usage (reads that account\'s token)', ui.claude2Usage !== false);
+    const usagePicks = A.USAGE_PROVIDERS.map(([id, label]) => ({ id, listed: !USAGE_NEEDS_KEY.includes(id) || usageSent.includes(id), box: toggle(label, usageShown.includes(id)) }));
 
     // Mic list: labels only appear once the page has had mic permission, so ask quietly if needed.
     (async () => {
@@ -257,9 +295,9 @@
     // The first-run steps again (setup.js): the settings dialog closes first, so the flow sits over the page alone.
     const firstRunSection = A.el('section', { class: 'set-section', id: 'settings-first-run' },
       A.el('h3', { text: 'First run' }),
-      A.el('p', { class: 'field-hint', text: 'Log in an agent again, or change what Anvil may do.' }),
+      A.el('p', { class: 'field-hint', text: 'Add an AI, sign in again, or change what Anvil may do.' }),
       A.el('div', { class: 'setup-reopen' },
-        A.el('button', { class: 'btn small', type: 'button', id: 'fr-agents', onclick: () => { m.close(); A.setup.open(1); } }, 'Plug in an agent'),
+        A.el('button', { class: 'btn small', type: 'button', id: 'fr-agents', onclick: () => { m.close(); A.setup.open(1); } }, 'Add an AI'),
         A.el('button', { class: 'btn small', type: 'button', id: 'fr-perms', onclick: () => { m.close(); A.setup.open(2); } }, 'Choose what Anvil may do')));
     const err = A.el('div', { class: 'form-error hidden' });
     const save = A.el('button', { class: 'btn primary', type: 'button' }, 'Save');
@@ -268,7 +306,7 @@
         section('Project Manager',
           A.field('PM model', pmModel, 'Applies after the PM restarts (it does that by itself).'), pmEvents.row,
           A.field('Agent update digest (minutes)', digest.node, 'Routine agent check-ins are batched; 0 sends every one at once.'),
-          A.field('Local model sleeps after idle (minutes)', localIdle.node, 'Qwen4 on the local card stops after this long with no PM turn and gives its GPU back to the jobs it paused.')),
+          A.extras.local && A.field('Local model sleeps after idle (minutes)', localIdle.node, 'Qwen4 on the local card stops after this long with no PM turn and gives its GPU back to the jobs it paused.')),
         section('Project PMs',
           pilotOn.row,
           // Not A.field: the list of switches would sit inside a label.
@@ -279,7 +317,7 @@
           docTrees.row,
           A.field('Project PM model', ppmModel, 'Used when a project PM starts.'),
           A.field('Sleep after idle (minutes)', ppmIdle.node, 'A project PM sleeps after this long with nothing to do, and wakes when it has work.'),
-          A.field('Driving mode speaks', drivingPms, 'Only the main PM, or every PM. Project PMs report to the main PM when driving.')),
+          pm.driving === true && A.field('Driving mode speaks', drivingPms, 'Only the main PM, or every PM. Project PMs report to the main PM when driving.')),
         section('Agents',
           A.field('Default model', agModel), A.field('Default mode', agMode),
           A.field('New projects go in', agRoot)),
@@ -298,9 +336,8 @@
           // Not A.field: its label would wrap the switches, and a label cannot hold other labels.
           A.el('div', { class: 'field', style: { gridColumn: '1 / -1' } },
             A.el('span', { class: 'field-label', text: 'Usage strip shows' }),
-            ...usagePicks.map((p) => p.box.row),
-            A.el('span', { class: 'field-hint', text: 'Untick the ones you do not use. Changes show after Save. With none ticked, the usual ones show.' })),
-          A.el('div', { class: 'field', style: { gridColumn: '1 / -1' } }, claude2Box.row)),
+            ...usagePicks.filter((p) => p.listed).map((p) => p.box.row),
+            A.el('span', { class: 'field-hint', text: 'Untick the ones you do not use. Changes show after Save. With none ticked, the usual ones show.' }))),
         placesSection,
         firstRunSection,
         about),
@@ -314,9 +351,9 @@
           model: pmModel.value, autoEvents: pmEvents.get(), digestMinutes: digest.get(),
           projectPms: pilotOn.get(), projectPmProjects: projectPicks.filter((p) => p.box.get()).map((p) => p.name),
           projectPmDocTrees: docTrees.get(), projectPmModel: ppmModel.value, projectPmIdleMinutes: ppmIdle.get(), drivingVoice: drivingPms.value,
-          local: { idleMinutes: localIdle.get() },
+          ...(A.extras.local ? { local: { idleMinutes: localIdle.get() } } : {}),
         },
-        agents: { model: agModel.value, defaultMode: agMode.value, projectsRoot: agRoot.value.trim() || '/opt' },
+        agents: { model: agModel.value, defaultMode: agMode.value, projectsRoot: agRoot.value.trim() || ag.projectsRoot },
         voice: {
           speak: speak.get(), autoSend: autoSend.get(), speaker: speaker.get(), speed: speed.get(),
           vadThreshold: vad.get(), minSilenceMs: silence.get(), pttKey: pttKey.get(), toggleShortcut: toggleKey.get(),
@@ -324,8 +361,7 @@
         ui: {
           theme: themeSel.value, fontSize: fontUi.get(), terminalFontSize: fontTerm.get(), archiveAfterDays: archiveDays.get(),
           linkOpen: linkSel.value,
-          usageProviders: usagePicks.filter((p) => p.box.get()).map((p) => p.id),
-          claude2Usage: claude2Box.get(),
+          usageProviders: usagePicks.some((p) => p.listed && p.box.get()) ? usagePicks.filter((p) => p.box.get()).map((p) => p.id) : [],
         },
         places: placesFromForm(),
       };

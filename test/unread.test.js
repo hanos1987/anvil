@@ -60,14 +60,37 @@ test('add: a plain spoken PM reply is unread, not sticky, with no reasons', (t) 
   assert.deepEqual(s.emitted.at(-1), s.unread.list());
 });
 
-test('add: a quiet reply is sticky for the quiet reason', (t) => {
+test('add: a plain quiet reply is never unread', (t) => {
   const s = setup();
   t.after(() => s.cleanup());
-  const e = entry('pm', { text: 'Routine step done.', quiet: true });
-  s.unread.add(e);
+  s.unread.add(entry('pm', { text: 'Routine step done.', quiet: true }));
+  s.unread.add(entry('pm', { text: 'Is it ready? Done.', quiet: true, images: [], files: [] }));
+  assert.equal(s.unread.list().count, 0);
+  assert.equal(s.emitted.length, 0, 'no change, no event');
+});
+
+test('add: a quiet reply that asks a question is unread and sticky', (t) => {
+  const s = setup();
+  t.after(() => s.cleanup());
+  s.unread.add(entry('pm', { text: 'Both pass.\n**Merge it?**', quiet: true }));
   const it = s.unread.list().items[0];
-  assert.deepEqual(it.reasons, ['quiet']);
+  assert.deepEqual(it.reasons, ['quiet', 'question']);
   assert.equal(it.sticky, true);
+});
+
+test('load: plain quiet replies saved by an earlier version are dropped, and the rest are kept', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-test-'));
+  const file = path.join(home, 'pm', 'unread.json');
+  const saved = (id, reasons, attention = null) => ({ id, ts: '2026-10-28T10:00:00.000Z', preview: id, sticky: reasons.length > 0, reasons, attention, docId: null });
+  const kept = [saved('spoken', []), saved('asks', ['quiet', 'question']), saved('picture', ['quiet', 'image']), saved('file', ['quiet', 'file']),
+    saved('flagged', ['quiet', 'attention'], 'Pick one')];
+  store.writeJson(file, { items: [saved('old-1', ['quiet']), ...kept, saved('old-2', ['quiet'])] });
+  const s = setup(home);
+  t.after(() => s.cleanup());
+  const want = ['spoken', 'asks', 'picture', 'file', 'flagged'];
+  assert.deepEqual(ids(s.unread.list()), want);
+  assert.equal(s.unread.list().count, 5);
+  assert.deepEqual(store.readJson(file, null).items.map((it) => it.id), want, 'and the saved list is rewritten');
 });
 
 test('add: a reply ending in a question is sticky for the question reason, whatever closes the line', (t) => {
@@ -166,7 +189,7 @@ test('markRead with auto: quiet and plain entries are removed; entries that need
   const s = setup();
   t.after(() => s.cleanup());
   const plain = entry('pm', { text: 'Plain.' });
-  const quiet = entry('pm', { text: 'Quiet.', quiet: true });
+  const quiet = entry('pm', { text: 'Quiet?', quiet: true });
   const flagged = entry('pm', { text: 'Flagged.' });
   s.unread.add(plain);
   s.unread.add(quiet);
@@ -179,7 +202,7 @@ test('markAllRead: clears everything, sticky included; a second call changes not
   const s = setup();
   t.after(() => s.cleanup());
   s.unread.add(entry('pm', { text: 'Plain.' }));
-  s.unread.add(entry('pm', { text: 'Quiet.', quiet: true }));
+  s.unread.add(entry('pm', { text: 'Quiet?', quiet: true }));
   const list = s.unread.markAllRead();
   assert.deepEqual(list, { items: [], count: 0, attention: 0 });
   const before = s.emitted.length;
@@ -191,7 +214,7 @@ test('autoReadOnReply: the plain replies are cleared, sticky ones and flagged on
   const s = setup();
   t.after(() => s.cleanup());
   const plain = entry('pm', { text: 'Plain.' });
-  const quiet = entry('pm', { text: 'Quiet.', quiet: true });
+  const quiet = entry('pm', { text: 'Quiet?', quiet: true });
   const flagged = entry('pm', { text: 'Flagged.' });
   s.unread.add(plain);
   s.unread.add(quiet);
@@ -326,7 +349,7 @@ test('a broken unread.json starts the list empty, is logged, and is replaced by 
   assert.equal(s.logs.length, 1);
   assert.match(s.logs[0], /could not read/);
 
-  s.unread.add(entry('pm', { text: 'Fresh.', quiet: true }));
+  s.unread.add(entry('pm', { text: 'Fresh.' }));
   const saved = JSON.parse(fs.readFileSync(path.join(home, 'pm', 'unread.json'), 'utf8'));
   assert.equal(saved.items.length, 1);
 });
@@ -409,14 +432,14 @@ before(async () => {
   fs.mkdirSync(S.home, { recursive: true });
   fs.writeFileSync(path.join(S.home, 'settings.json'), JSON.stringify({ pm: { model: 'claude-sonnet-5-5' } }));
 
-  // An earlier conversation of 400 entries, with its oldest PM reply still unread (quiet, so it stays unread).
+  // An earlier conversation of 400 entries, with its oldest PM reply still unread (a picture, so it stays unread).
   fs.mkdirSync(path.join(S.home, 'pm'), { recursive: true });
   const old = Array.from({ length: 400 }, (_, i) => ({
     id: `e-old-${i}`, ts: '2026-10-01T10:00:00.000Z', role: i % 2 ? 'owner' : 'pm', text: `old ${i}`,
   }));
   fs.writeFileSync(path.join(S.home, 'pm', 'transcript.jsonl'), old.map((e) => `${JSON.stringify(e)}\n`).join(''));
   store.writeJson(path.join(S.home, 'pm', 'unread.json'), {
-    items: [{ id: 'e-old-0', ts: old[0].ts, preview: 'old 0', sticky: true, reasons: ['quiet'], attention: null }],
+    items: [{ id: 'e-old-0', ts: old[0].ts, preview: 'old 0', sticky: true, reasons: ['image'], attention: null }],
   });
 
   const port = await freePort();
@@ -484,27 +507,26 @@ test('read: ids must be 1 to 200 strings; auto keeps only the ones that need att
   assert.equal((await unreadNow()).count, 0);
 });
 
-test('the PM: a quiet reply stays unread; a plain reply is read when the owner sends the next message', async () => {
+test('the PM: a quiet reply is never unread; a plain reply is read when the owner sends the next message', async () => {
   assert.equal((await api('POST', '/api/pm/send', { text: 'QUIET hello' })).status, 200);
-  await waitFor('quiet reply unread', async () => (await unreadNow()).count === 1);
-  let list = await unreadNow();
-  assert.deepEqual(list.items[0].reasons, ['quiet']);
-  const quietId = list.items[0].id;
+  await waitFor('quiet reply in the transcript', async () => (await api('GET', '/api/state')).body.transcript.some((e) => e.role === 'pm' && e.quiet));
+  await waitFor('pm idle', pmIdle);
+  assert.equal((await unreadNow()).count, 0, 'a quiet reply is not unread');
 
   assert.equal((await api('POST', '/api/pm/send', { text: 'plain hi' })).status, 200);
-  list = await waitFor('plain reply unread', async () => {
-    const now = await unreadNow();
-    return now.items.some((it) => !it.sticky) ? now : null;
-  });
-  assert.equal(list.count, 2, 'the quiet reply stays after Sam sends');
-  const plainId = list.items.find((it) => !it.sticky).id;
+  const first = await waitFor('plain reply unread', async () => (await unreadNow()).items[0]);
+  assert.equal(first.sticky, false);
   await waitFor('pm idle', pmIdle);
 
-  // Auto-ticks (what the app sends when a row was seen on screen): the plain one and the quiet one both go.
-  const auto = await api('POST', '/api/pm/unread/read', { ids: [plainId, quietId], auto: true });
-  assert.deepEqual(auto.body.items, []);
-  // An explicit tick clears a quiet one too.
-  assert.equal((await api('POST', '/api/pm/unread/read', { ids: [quietId] })).body.count, 0);
+  assert.equal((await api('POST', '/api/pm/send', { text: 'plain again' })).status, 200);
+  const next = await waitFor('only the new plain reply is unread', async () => {
+    const now = await unreadNow();
+    return now.count === 1 && now.items[0].id !== first.id ? now.items[0] : null;
+  });
+  await waitFor('pm idle', pmIdle);
+
+  // An auto-tick (what the app sends when a row was seen on screen).
+  assert.deepEqual((await api('POST', '/api/pm/unread/read', { ids: [next.id], auto: true })).body.items, []);
 });
 
 test('needs_attention: the route refuses an empty or long summary; a note while idle flags a new PM entry at once', async () => {

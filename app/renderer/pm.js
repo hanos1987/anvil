@@ -1,9 +1,9 @@
 'use strict';
 // Anvil renderer: the Project Manager tab. Draws the transcript as one centred chat (PM replies on the left as
-// plain text, the owner's messages on the right in soft bubbles, events and tool calls as quiet lines), the live typing
-// line, and the composer: any secret boxes the PM opened, the listen bar, the attachment tray, the prompt box, and one
-// control row under it with the Send / Hold to talk split button, the attach buttons, the status, the voice toggles, the
-// model and a More menu.
+// plain text, the owner's messages on the right in soft bubbles, and the routine traffic between them (agent events, tool
+// calls, quiet replies) folded into one line), the live typing line, and the composer: any secret boxes the PM opened, the
+// listen bar, the attachment tray, the prompt box, and one control row under it with the Send / Hold to talk split button,
+// the attach buttons, the status, the voice toggles, the model and a More menu.
 // Attachments go two ways: pictures through images.js, every other file through files.js. Both show in one tray above
 // the prompt box.
 (function (A) {
@@ -18,7 +18,9 @@
   let unseen = 0;              // new messages that came in while the chat was scrolled up (the Latest button's count)
   let following = false;       // a smooth scroll to the newest entry is running; the scroll events it makes do not unstick the chat
   let followTimer = null;
-  let toolGroup = null;        // current run of consecutive tool chips
+  let holding = false;         // the owner opened a group or an item: the chat stays where it is until he goes to the bottom
+  let lastTop = 0;             // the scroll position the last scroll event saw (or the one this file set, see setTop)
+  let fold = null;             // the group new routine rows join; null once a real message shows after it
   let heardTimer = null;
   let flashTimer = null;       // ends the flash on the row that P.reveal last showed
   let lastDayKey = null;       // the local day (YYYY-MM-DD) of the last row drawn; a row on another day gets a divider first
@@ -60,20 +62,18 @@
     return row;
   }
   // ---- files in the transcript ------------------------------------------------------------------
-  // Each file is a chip: its icon, name, size and a download icon. A tap saves the file (A.files.download), and the chip
-  // is busy while the file is fetched. Audio and video get a player instead (media.js).
+  // Each file is a chip: its icon, name, size and a download icon. A tap saves the file, and the chip shows how far it is, or
+  // Retry when it stopped (A.files.attach). Audio and video get a player instead (media.js).
   function fileChip(f) {
     if (A.media.kindOf(f)) return A.media.player(f);
     const name = f.name || 'file';
+    const label = A.el('span', { class: 'file-chip-size' });
+    const retry = A.el('span', { class: 'dl-retry', text: 'Retry' });
     const chip = A.el('button', { class: 'file-chip', type: 'button', title: 'Download ' + name, 'aria-label': 'Download ' + name, dataset: { id: f.id } },
       A.icon('file', 22),
-      A.el('span', { class: 'file-chip-text' }, A.el('span', { class: 'file-chip-name', text: name }), A.el('span', { class: 'file-chip-size', text: A.files.size(f.bytes) })),
-      A.icon('download', 18));
-    chip.addEventListener('click', async () => {
-      if (chip.classList.contains('busy')) return;
-      chip.classList.add('busy');
-      try { await A.files.download(f.id); } finally { chip.classList.remove('busy'); }
-    });
+      A.el('span', { class: 'file-chip-text' }, A.el('span', { class: 'file-chip-name', text: name }), label),
+      retry, A.icon('download', 18));
+    A.files.attach(chip, f, label, retry);
     return chip;
   }
   function fileRow(files) {
@@ -106,20 +106,37 @@
     mark.querySelector('.unread-label').textContent = item && item.attention ? 'Needs you: ' + item.attention : 'Unread';
   }
   // Every drawn row, checked against A.state.unread.
+  // A quiet reply that is flagged now comes out of its group.
   P.unreadRefresh = () => {
     const items = new Map((A.state.unread.items || []).map((i) => [i.id, i]));
     for (const [id, node] of rendered) paintUnread(node, items.get(id));
+    if (!pullOut((id) => items.has(id) && !!items.get(id).attention)) paintFolds();
   };
-  P.rowFor = (id) => rendered.get(id) || null;
+  // The element that is on screen when a reply can be read (unread.js watches it): the row, or a quiet reply's bubble, since the
+  // row of a closed item shows only its one line.
+  P.rowFor = (id) => {
+    const node = rendered.get(id);
+    if (!node) return null;
+    return infoOf(node) ? node.querySelector('.bubble') || node : node;
+  };
   P.scroller = () => scroll || null;
   // Moves the chat so a row sits in the middle of the screen, and flashes it for a moment. The move is instant: a smooth
-  // scroll could stop short when the window is busy, and the row would not be in view.
+  // scroll could stop short when the window is busy, and the row would not be in view. A row in a group opens there first.
   P.reveal = (id) => {
     const node = rendered.get(id);
     if (!node || !scroll) return false;
+    const group = foldOf(node);
+    if (group) {
+      hold();
+      openFolds.add(id);
+      openItems.add(id);
+      paintItem(node);
+      paintFold(group);
+    }
     const r = node.getBoundingClientRect();
     const s = scroll.getBoundingClientRect();
     scroll.scrollTo({ top: scroll.scrollTop + (r.top - s.top) - (scroll.clientHeight - r.height) / 2, behavior: 'auto' });
+    if (group) { lastTop = scroll.scrollTop; updateJump(); }
     node.classList.remove('flash');
     void node.offsetWidth;   // restarts the flash when the same row is shown again
     node.classList.add('flash');
@@ -227,7 +244,8 @@
     const top = scroll.scrollTop;
     const held = partialNow;
     paintAll();
-    scroll.scrollTop = top + (scroll.scrollHeight - height);
+    list.style.paddingTop = '';
+    setTop(top + (scroll.scrollHeight - height));
     if (held) {
       partialNow = held;
       ensureTyping();
@@ -254,10 +272,11 @@
     A.clear(btn).append(A.icon(pinned ? 'pinFilled' : 'pin', 13));
   }
   const isPinned = (id) => (A.state.pins.items || []).some((i) => i.id === id);
-  // Every drawn row, checked against the pin list (no redraw of the transcript).
+  // Every drawn row, checked against the pin list (no redraw of the transcript). A quiet reply pinned now comes out of its group.
   P.pinsRefresh = () => {
     const ids = new Set((A.state.pins.items || []).map((i) => i.id));
     for (const [id, node] of rendered) paintPin(node, ids.has(id));
+    pullOut((id) => ids.has(id));
   };
 
   // ---- doc scope -------------------------------------------------------------------------------
@@ -265,10 +284,9 @@
   // and the doc's own events. Each row keeps its doc id on the element (dataset.doc, '' for none). Rows that do not belong are
   // hidden with a class and not removed, so turning the scope off (the PM tab, or Show all chat) shows them again at once.
   const scoped = () => scopeDoc !== null && !scopeAll;
-  // Hides or shows one row. A tool chip sits in its run's body; the run is repainted, so it is hidden when no chip in it shows.
+  // Hides or shows one row. The groups depend on which rows show, so they are made again after a change (regroup).
   function paintScope(node) {
     node.classList.toggle('scope-hidden', scoped() && node.dataset.doc !== scopeDoc);
-    if (node.classList.contains('tool-item')) paintGroup(node.parentNode.parentNode);
   }
   // The hint shows only in a doc's chat with no row for the doc yet.
   function paintHint() {
@@ -283,8 +301,10 @@
     if (!list) return;
     // A doc of a project's tree shows that project PM's rows too, so the rows are drawn again when the chat changes.
     if (shownKey !== pmKeyNow()) { P.renderAll(); loadShown(); return; }
-    for (const node of rendered.values()) paintScope(node);
-    paintDays();
+    regroup(() => {
+      for (const node of rendered.values()) paintScope(node);
+      list.style.paddingTop = '';
+    });
     paintHint();
     paintPartialBubble();
     if (stick) scroll.scrollTop = scroll.scrollHeight;
@@ -375,14 +395,14 @@
     div.classList.toggle('today', label === 'Today');
   }
   // Puts a divider above a row that starts a new day compared with the last row drawn (lastDayKey). A row with no valid time
-  // gets none, and a row that joins a run of tool chips does not come here (the run's divider is above the run).
-  function dayBreak(entry) {
-    const key = P.dayKey(entry.ts);
+  // gets none, and a row that joins a group does not come here (the group's divider is above the group).
+  function dayBreak(ts) {
+    const key = P.dayKey(ts);
     if (!key || key === lastDayKey) return;
     lastDayKey = key;
     const div = A.el('div', { class: 'day-divider', role: 'separator', dataset: { day: key } }, A.el('span', { class: 'day-label' }));
     paintDayText(div, Date.now());
-    list.append(div);
+    put(div);
   }
   // Midnight passing moves the names on (Today becomes Yesterday, and so on). The day is checked every half minute, which is cheap.
   function relabelDays() {
@@ -447,21 +467,22 @@
     if (tag) meta.append(' · ', tag);
     if (!entry.pm) meta.append(pinButton(entry.id));
     if (!mine && !entry.guest && !entry.pm) meta.append(unreadMark(entry.id));
-    return A.el('div', { class: 'row ' + (mine ? 'right' : 'left'), dataset: { id: entry.id } }, b, meta);
+    const routine = P.isRoutine(entry);
+    if (routine) b.dataset.id = entry.id;   // unread.js reads the id of the element it watches (see P.rowFor)
+    return A.el('div', { class: 'row ' + (mine ? 'right' : 'left') + (routine && entry.guest ? ' guest' : ''), dataset: { id: entry.id } },
+      routine ? foldLine(entry, 'comment') : null, b, meta);
   }
 
+  // An agent event, a digest, a doc digest or a project report: its line, and the card with the whole text under it.
   function eventCard(entry) {
     const text = String(entry.text || '').replace(/^\[Anvil event\]\s*/, '');
     const lines = text.split('\n');
-    const head = lines[0];
     const rest = lines.slice(1).join('\n').trim();
-    const card = A.el('div', { class: 'event-card' },
-      A.el('div', { class: 'event-head' }, A.icon('bolt', 16), A.el('span', { class: 'event-title', text: head }),
-        A.el('span', { class: 'event-time', text: A.fmtTime(entry.ts) })),
-      rest ? A.el('div', { class: 'event-body', text: rest }) : null);
-    if (rest) card.addEventListener('click', () => card.classList.toggle('open'));
-    if (rest) card.classList.add('has-body');
-    return A.el('div', { class: 'row center', dataset: { id: entry.id } }, card);
+    return A.el('div', { class: 'row center' + (entry.guest ? ' guest' : ''), dataset: { id: entry.id } }, foldLine(entry, 'bolt'),
+      A.el('div', { class: 'event-card' },
+        A.el('div', { class: 'event-head' }, A.icon('bolt', 16), A.el('span', { class: 'event-title', text: lines[0] }),
+          A.el('span', { class: 'event-time', text: A.fmtTime(entry.ts) })),
+        rest ? A.el('div', { class: 'event-body', text: rest }) : null));
   }
 
   // Internal plumbing the PM uses to load tools; never worth showing.
@@ -469,109 +490,340 @@
   // "mcp__anvil__list_agents" -> "list_agents"
   const plain = (s) => String(s || '').replace(/mcp__\S+?__/g, '');
 
-  // The name a chip counts under in its run's summary: the first word of its label, so "Read /opt/x.md" counts as "Read".
+  // A tool step: its line, and the call's input under it.
+  function toolRow(entry) {
+    const t = entry.tool || {};
+    return A.el('div', { class: 'row left' + (entry.guest ? ' guest' : ''), dataset: { id: entry.id } }, foldLine(entry, 'wrench'),
+      A.el('pre', { class: 'tool-detail', text: JSON.stringify(t.input === undefined ? {} : t.input, null, 2) }));
+  }
+
+  // ---- routine traffic: what it says ------------------------------------------------------------
+  // The rows between two real messages (agent events, digests, tool steps, quiet replies) fold into one line. The functions of
+  // this part are pure: they read only their arguments, so the tests can call them.
+  // Whether the last line of a reply is a question, by the rule server/unread.js keeps it unread for.
+  const asksSomething = (text) => /\?[\s"'`)*_\]]*$/.test(String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).pop() || '');
+  // Whether an entry is routine. A quiet reply that asks something, or has a picture, a file, a key card or a flag, is not: it
+  // always shows in full. So no routine row is ever unread, and a group's line never says so.
+  P.isRoutine = (entry) => {
+    if (entry.role === 'event' || entry.role === 'tool') return true;
+    const some = (list) => Array.isArray(list) && list.length > 0;
+    return entry.role === 'pm' && !!entry.quiet && !some(entry.images) && !some(entry.files) && !entry.secretCopy && !entry.attention && !asksSomething(entry.text);
+  };
+  // The name a tool step counts under: the first word of its label, so "Read /opt/x.md" counts as "Read".
   P.toolName = (entry) => {
     const t = entry.tool || {};
     return plain(entry.text || t.name).trim().split(/\s+/)[0] || 'tool';
   };
-  // The summary line of one run of tool chips, from the names of its shown chips in order: the total, then each name with
-  // its count ("×N" only past one, in the order each name first came). While the PM is still on the run (live), it shows
-  // the newest step instead. A run of fewer than two chips gets '' (no summary). Pure: it reads only its arguments.
-  P.toolSummary = (names, live) => {
-    const n = names.length;
-    if (n < 2) return '';
-    if (live) return `${n} steps: … ${names[n - 1]}`;
-    const counts = new Map();
-    for (const name of names) counts.set(name, (counts.get(name) || 0) + 1);
-    const parts = [...counts].map(([name, c]) => (c > 1 ? `${name} ×${c}` : name));
-    return `${n} steps: ${parts.join(', ')}`;
+  // The first line of a text that says anything, without its bold, code and heading marks.
+  const firstWords = (text) => String(text || '').split('\n').map((l) => l.replace(/\*\*|`/g, '').replace(/^\s*#+\s*/, '').trim()).find(Boolean) || '';
+
+  // The digest in an event's text (server/events.js digestText, and its two older wordings), or null. It is the whole text, or
+  // it comes after an agent's event and a blank line. A quoted one in an agent's own words has other lines after it.
+  const DIGEST_RE = /(?:^|\n\n)\[Anvil digest\] (\d+) routine (?:agent )?updates? /g;
+  function digestOf(text) {
+    const m = [...text.matchAll(DIGEST_RE)].pop();
+    if (!m) return null;
+    const lines = text.slice(m.index).trim().split('\n').slice(1);
+    if (!lines.every((l) => l.startsWith('- '))) return null;
+    const names = lines.map((l) => /^- Agent "(.+?)" \(a-[\w-]+, /.exec(l) || /^- (.+?) \(a-[\w-]+, /.exec(l)).filter(Boolean).map((x) => x[1]);
+    return { at: m.index, count: Number(m[1]), names };
+  }
+  // An agent's event (server/pm.js formatEvent): its name, its id and what happened, or null.
+  const EVENT_RE = /^\[Anvil event\] Agent "(.*?)" \((a-[\w-]+), project .*\) ([^)]+)\.$/;
+  function agentEvent(text) {
+    const m = EVENT_RE.exec(text.split('\n')[0]);
+    return m ? { name: m[1], id: m[2], verb: m[3] } : null;
+  }
+  // What a routine entry is, for the line of its group: { kind, count, names, state, agentId }. count is how many updates it holds
+  // (a digest holds several), state says it failed ('failed') or asked for permission ('waiting-candidate': see P.agentsRefresh).
+  P.foldInfo = (entry) => {
+    const info = (kind, count, names, state, agentId) => ({ kind, count, names, state: state || null, agentId: agentId || null });
+    if (entry.role === 'tool') return info('step', 1, [P.toolName(entry)]);
+    if (entry.role === 'pm') return info('quiet', 1, []);
+    const text = String(entry.text || '');
+    const digest = digestOf(text);
+    const ev = agentEvent(text);
+    if (ev) {
+      const state = ev.verb === 'failed' || ev.verb === 'exited' ? 'failed' : ev.verb === 'needs permission' ? 'waiting-candidate' : null;
+      return info('agent', 1 + (digest ? digest.count : 0), [ev.name, ...(digest ? digest.names : [])], state, ev.id);
+    }
+    if (digest) return info('agent', digest.count, digest.names);
+    const doc = /^\[Anvil doc\] .*? edited "(.*)" \(\d+ changes? since your last look\)/.exec(text);
+    if (doc) return info('doc', 1, [doc[1]]);
+    const reports = [...text.matchAll(/(?:^|\n\n)\[Project report\] (.+?) \((milestone|decision|failure|conflict)\): /g)];
+    if (reports.length) return info('project', reports.length, reports.map((r) => r[1]), reports.some((r) => r[2] === 'failure') ? 'failed' : null);
+    return info('other', 1, []);
+  };
+  // The one line a routine entry shows inside its group.
+  P.foldLabel = (entry) => {
+    if (entry.role === 'tool') return plain(entry.text || (entry.tool || {}).name) || 'tool';
+    const text = String(entry.text || '');
+    if (entry.role === 'pm') return firstWords(text) || 'quiet reply';
+    const digest = digestOf(text);
+    const ev = agentEvent(text);
+    if (ev) return [`${ev.name} ${ev.verb}`, firstWords((digest ? text.slice(0, digest.at) : text).split('\n').slice(1).join('\n'))].filter(Boolean).join(' · ');
+    if (digest) return `${digest.count} routine ${digest.count === 1 ? 'update' : 'updates'}: ${digest.names.join(', ')}`;
+    return firstWords(text.replace(/^\[(?:Anvil event|Anvil doc|Project report)\]\s*/, '')) || 'update';
+  };
+  const FOLD_WORDS = [['agent', 'agent update', 'agent updates'], ['doc', 'doc edit', 'doc edits'], ['project', 'project update', 'project updates'],
+    ['step', 'step', 'steps'], ['quiet', 'quiet reply', 'quiet replies'], ['other', 'update', 'updates']];
+  // The words of a group's line, from the P.foldInfo of its items in order: { text: '4 agent updates, 2 steps', names }. The names are
+  // the agents, docs and projects in it (three, then how many more), or its tools with "×N" when there are none. While the PM is
+  // still on it (live) and the newest item is a step, the names are that step's.
+  P.foldSummary = (items, live) => {
+    const text = FOLD_WORDS.map(([kind, one, many]) => {
+      const n = items.reduce((sum, i) => sum + (i.kind === kind ? i.count : 0), 0);
+      return n ? `${n} ${n === 1 ? one : many}` : '';
+    }).filter(Boolean).join(', ');
+    const last = items[items.length - 1];
+    if (live && last && last.kind === 'step') return { text, names: '… ' + last.names[0] };
+    const names = [...new Set(items.filter((i) => i.kind !== 'step').flatMap((i) => i.names))];
+    if (names.length) return { text, names: names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3}` : '') };
+    const tools = new Map();
+    for (const i of items) for (const name of i.names) tools.set(name, (tools.get(name) || 0) + 1);
+    return { text, names: [...tools].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name)).join(', ') };
   };
 
-  // A run of tool chips is one row: a summary button above a body that holds the chips. A run with two or more shown chips
-  // gets the summary. The run starts collapsed; the owner's choice is the class 'expanded' on the row, which survives new chips.
-  let groupSeq = 0;            // numbers the run bodies, so each summary can name its body (aria-controls)
-  // True while the PM is still on this run: it is the last row (the typing dots do not count) and the PM is thinking.
-  function runIsLive(group) {
-    let next = group.nextElementSibling;
-    while (next && next.classList.contains('typing-row')) next = next.nextElementSibling;
-    return !next && statusNow().status === 'thinking';
+  // ---- routine traffic: the groups ---------------------------------------------------------------
+  // A group (.fold) is one line above a body that holds its rows. Closed by default. What the owner opened is kept by entry id, so
+  // it survives new rows and a redraw of the chat; a page reload closes everything.
+  const facts = new WeakMap();   // row element -> { ts, info } (info: its P.foldInfo, or null for a real message)
+  const openFolds = new Set();   // a group is open when the id of one of its rows is here
+  const openItems = new Set();   // ids of the rows open to their full text
+  const asks = new Map();        // agent id -> the row of its newest permission request
+  let waiting = new Set();       // the rows of the requests still waiting
+  let foldSeq = 0;               // numbers the groups' bodies, so each line can name its body (aria-controls)
+  const infoOf = (node) => (facts.get(node) || {}).info || null;
+  const foldOf = (node) => (node.parentNode && node.parentNode.classList.contains('fold-body') ? node.parentNode.parentNode : null);
+  // The rows of a group that show in this chat (the doc's scope hides the others).
+  const shownIn = (group) => [...group.querySelector('.fold-body').children].filter((n) => !n.classList.contains('scope-hidden'));
+
+  // The one line of a routine row, which opens the rest of the row. It shows only inside a group (chat.css).
+  function foldLine(entry, icon) {
+    const label = P.foldLabel(entry);
+    const line = A.el('button', { class: 'fold-line', type: 'button', title: label, 'aria-expanded': 'false' }, A.icon(icon, 14),
+      A.el('span', { class: 'fold-label', text: label }), entry.guest ? guestLabel(entry) : null, A.el('span', { class: 'fold-line-time', text: A.fmtTime(entry.ts) }));
+    line.addEventListener('click', () => {
+      const opening = !openItems.has(entry.id);
+      if (opening) { hold(); openItems.add(entry.id); } else openItems.delete(entry.id);
+      paintItem(line.parentNode);
+      settle(opening);
+    });
+    return line;
   }
-  // Puts one run in step: its summary, its body's open or closed state, and the newest step while the PM is on it.
-  // A chip hidden by the doc's scope is not counted, and a run with no chip showing is hidden.
-  function paintGroup(group) {
-    const body = group.querySelector(':scope > .tool-body');
-    const shown = [...body.children].filter((n) => !n.classList.contains('scope-hidden'));
-    group.classList.toggle('scope-hidden', !shown.length);
-    const text = P.toolSummary(shown.map((n) => n.dataset.tool), runIsLive(group));
-    let sum = group.querySelector(':scope > .tool-sum');
-    if (!text) {
-      // One chip (or none) shows as it always did: no summary, and the chips are not hidden.
-      if (sum) sum.remove();
-      body.classList.remove('hidden');
-      return;
-    }
-    if (!sum) {
-      sum = A.el('button', { class: 'tool-sum', type: 'button' }, A.el('span'));
-      sum.setAttribute('aria-controls', body.id);
-      sum.addEventListener('click', () => { group.classList.toggle('expanded'); paintGroup(group); });
-      group.prepend(sum);
-    }
-    const open = group.classList.contains('expanded');
-    sum.querySelector('span').textContent = text;
-    sum.title = text;
-    sum.setAttribute('aria-expanded', String(open));
-    body.classList.toggle('hidden', !open);
+  function paintItem(node) {
+    const open = openItems.has(node.dataset.id);
+    node.classList.toggle('open', open);
+    node.querySelector(':scope > .fold-line').setAttribute('aria-expanded', String(open));
   }
 
-  function toolChip(entry) {
-    const t = entry.tool || {};
-    const detail = A.el('pre', { class: 'tool-detail hidden', text: JSON.stringify(t.input === undefined ? {} : t.input, null, 2) });
-    const chip = A.el('button', { class: 'tool-chip', type: 'button', title: 'Show details' },
-      A.icon('wrench', 14), A.el('span', { text: plain(entry.text || t.name) || 'tool' }), entry.guest ? guestLabel(entry) : null);
-    chip.addEventListener('click', () => { detail.classList.toggle('hidden'); chip.classList.toggle('open'); });
-    return A.el('div', { class: 'tool-item' + (entry.guest ? ' guest' : ''), dataset: { id: entry.id, tool: P.toolName(entry) } }, chip, detail);
+  function makeFold() {
+    const id = 'fold-' + (++foldSeq);
+    const body = A.el('div', { class: 'fold-body hidden', id });
+    const sum = A.el('button', { class: 'fold-sum', type: 'button', 'aria-expanded': 'false', 'aria-controls': id },
+      A.el('span', { class: 'fold-text' }), A.el('span', { class: 'fold-names' }), A.el('span', { class: 'fold-time' }));
+    const group = A.el('div', { class: 'fold' }, A.el('div', { class: 'fold-head' }, sum), body);
+    sum.addEventListener('click', () => {
+      const ids = shownIn(group).map((n) => n.dataset.id);
+      const opening = !group.classList.contains('open');
+      if (opening) { hold(); openFolds.add(ids[0]); } else ids.forEach((id) => openFolds.delete(id));
+      paintFold(group);
+      settle(opening);
+    });
+    return group;
+  }
+  // Puts one group in step with its rows: the words, the time of the newest one, the marks, and open or closed. It has no unread
+  // mark: nothing routine is unread.
+  function paintFold(group) {
+    const shown = shownIn(group);
+    group.classList.toggle('scope-hidden', !shown.length);
+    if (!shown.length) return;
+    const sum = group.querySelector('.fold-sum');
+    // The group new rows join is the last thing in the chat, so it is the one the PM can still be on.
+    const { text, names } = P.foldSummary(shown.map(infoOf), group === fold && statusNow().status === 'thinking');
+    const time = A.fmtTime(facts.get(shown[shown.length - 1]).ts);
+    const failed = shown.filter((n) => n.classList.contains('failed')).length;
+    const asking = shown.filter((n) => n.classList.contains('waiting')).length;
+    sum.querySelector('.fold-text').textContent = text;
+    sum.querySelector('.fold-names').textContent = names;
+    sum.querySelector('.fold-time').textContent = time;
+    for (const mark of sum.querySelectorAll('.fold-mark')) mark.remove();
+    const mark = (kind, n, icon) => { if (n) sum.append(A.el('span', { class: 'fold-mark ' + kind }, icon, A.el('span', { class: 'fold-count', text: String(n) }))); };
+    mark('failed', failed, A.icon('x', 11));
+    mark('waiting', asking, A.el('b', { class: 'fold-ask', 'aria-hidden': 'true' }));
+    const whole = [text, names, time, failed && `${failed} failed or exited`, asking && `${asking} waiting for permission`].filter(Boolean).join(' · ');
+    sum.title = whole;
+    sum.setAttribute('aria-label', whole);
+    const open = shown.some((n) => openFolds.has(n.dataset.id));
+    group.classList.toggle('open', open);
+    sum.setAttribute('aria-expanded', String(open));
+    group.querySelector('.fold-body').classList.toggle('hidden', !open);
+  }
+  function paintFolds() {
+    if (list) list.querySelectorAll('.fold').forEach(paintFold);
+  }
+
+  // A permission request counts on its group's line while it still waits: it is the agent's newest one, and the agent is still at
+  // it. The agents change often, so nothing is painted while the same requests wait.
+  P.agentsRefresh = () => {
+    const asking = new Set((A.state.agents || []).filter((a) => a.status === 'attention').map((a) => a.id));
+    const now = new Set([...asks].filter(([id]) => asking.has(id)).map(([, node]) => node));
+    const changed = [...now, ...waiting].filter((node) => now.has(node) !== waiting.has(node));
+    if (!changed.length) return;
+    waiting = now;
+    for (const node of changed) node.classList.toggle('waiting', now.has(node));
+    new Set(changed.map(foldOf)).forEach((group) => { if (group) paintFold(group); });
+  };
+
+  // ---- routine traffic: where the rows go ---------------------------------------------------------
+  let nextRow = null;            // rows and dividers go in before this element (null: at the end), see put
+  // Puts an element in the chat at the place reached. One that is there already is not moved, so a player in it plays on.
+  function put(el) {
+    if (el === nextRow) nextRow = el.nextElementSibling;
+    else if (nextRow) list.insertBefore(el, nextRow);
+    else list.append(el);
+  }
+  // Puts one row in the chat. A routine row joins the group above it, or starts one. A real message ends the group, but not one
+  // the doc's scope hides: in a doc's chat the rows between two messages on show are one group. A group with nothing on show yet is
+  // not joined by a row that shows, so the day above the group is the day of its first row on show.
+  function place(node) {
+    const { ts, info } = facts.get(node);
+    const shows = !node.classList.contains('scope-hidden');
+    if (!info || node.dataset.out) {
+      dayBreak(ts);
+      put(node);
+      if (shows) fold = null;
+      return;
+    }
+    if (!fold || (shows && !shownIn(fold).length)) {
+      dayBreak(ts);
+      fold = makeFold();
+      put(fold);
+    }
+    fold.querySelector('.fold-body').append(node);
+  }
+  // Makes the groups and the dividers again after change() has altered which rows show or fold. The rows are the same elements. What
+  // is open stays open (both parts of a group that splits), and so do the place on screen and the focus.
+  function regroup(change) {
+    const back = keepPlace();
+    const had = document.activeElement && list.contains(document.activeElement) ? document.activeElement : null;
+    const hadHead = had && had.closest('.fold-head');
+    const hadRows = hadHead ? shownIn(hadHead.parentNode) : [];
+    const folds = [...list.querySelectorAll('.fold')];
+    for (const group of folds) if (group.classList.contains('open')) for (const n of shownIn(group)) openFolds.add(n.dataset.id);
+    change();
+    folds.forEach((group) => group.remove());
+    list.querySelectorAll('.day-divider').forEach((div) => div.remove());
+    fold = null;
+    lastDayKey = null;
+    nextRow = [...list.children].find((n) => n.classList.contains('row')) || null;
+    for (const node of rendered.values()) place(node);
+    nextRow = null;
+    paintFolds();
+    paintDays();
+    back();
+    if (had && document.activeElement !== had) {
+      const group = hadRows.map(foldOf).find((g) => g && !g.classList.contains('scope-hidden'));
+      const to = hadHead ? group && group.querySelector('.fold-sum') : had;
+      if (to) to.focus({ preventScroll: true });
+    }
+  }
+  // Takes the quiet replies that wanted(id) names out of their groups, to show in full. They stay out until the chat is drawn again
+  // from its rows, so unpinning or ticking one does not take it away from under the pointer. Says whether there were any.
+  function pullOut(wanted) {
+    const nodes = [...rendered].filter(([id, node]) => foldOf(node) && infoOf(node).kind === 'quiet' && wanted(id)).map(([, node]) => node);
+    if (nodes.length) regroup(() => nodes.forEach((node) => { node.dataset.out = '1'; }));
+    return nodes.length > 0;
   }
 
   function addEntry(entry, instant) {
     if (!entry || rendered.has(entry.id) || hidden(entry)) return;
     let node;
-    if (entry.role === 'tool') {
-      if (!toolGroup || toolGroup.parentNode !== list) {
-        // A run that starts on a new day gets its divider above the run.
-        dayBreak(entry);
-        toolGroup = A.el('div', { class: 'row left tool-group' }, A.el('div', { class: 'tool-body', id: 'tool-run-' + (++groupSeq) }));
-        list.append(toolGroup);
-      }
-      node = toolChip(entry);
-      toolGroup.querySelector(':scope > .tool-body').append(node);
-    } else {
-      const run = toolGroup;   // the run this row ends, if any
-      toolGroup = null;
-      if (entry.role === 'event') node = eventCard(entry);
-      // A guest's system line (the guest's message, or "Replied to <name> in the guest chat.") is a quiet note; its text names the guest.
-      else if (entry.role === 'system') node = A.el('div', { class: 'row center' + (entry.guest ? ' guest' : ''), dataset: { id: entry.id } }, A.el('div', { class: 'system-line', text: entry.text }));
-      else node = bubble(entry);
-      dayBreak(entry);
-      list.append(node);
-      lazyPictures(node);
-      // The run is over, so its summary drops the live step and shows the counts.
-      if (run) paintGroup(run);
-    }
+    if (entry.role === 'tool') node = toolRow(entry);
+    else if (entry.role === 'event') node = eventCard(entry);
+    // A guest's system line (the guest's message, or "Replied to <name> in the guest chat.") is a quiet note; its text names the guest.
+    else if (entry.role === 'system') node = A.el('div', { class: 'row center' + (entry.guest ? ' guest' : ''), dataset: { id: entry.id } }, A.el('div', { class: 'system-line', text: entry.text }));
+    else node = bubble(entry);
+    const info = P.isRoutine(entry) ? P.foldInfo(entry) : null;
+    facts.set(node, { ts: entry.ts, info });
     rendered.set(entry.id, node);
     node.dataset.doc = entry.docId || '';
     paintScope(node);
-    if (entry.role === 'pm' && !entry.guest) paintUnread(node, (A.state.unread.items || []).find((i) => i.id === entry.id));
+    const item = (A.state.unread.items || []).find((i) => i.id === entry.id);
+    if (entry.role === 'pm' && !entry.guest) paintUnread(node, item);
     if (entry.role === 'pm' || A.isOwnerRole(entry.role)) paintPin(node, isPinned(entry.id));
-    if (typing && typing.parentNode === list) list.append(typing); // typing bubble always last
+    if (info) {
+      paintItem(node);
+      if (info.state === 'failed') node.classList.add('failed');
+      if (info.state === 'waiting-candidate') asks.set(info.agentId, node);
+      if (info.kind === 'quiet' && (isPinned(entry.id) || (item && item.attention))) node.dataset.out = '1';
+    }
+    const before = fold;   // the group this row may end
+    nextRow = typing && typing.parentNode === list ? typing : null; // typing bubble always last
+    place(node);
+    nextRow = null;
+    lazyPictures(node);
     if (!instant) {
+      P.agentsRefresh();
+      // A group that has ended drops the live step and shows its names.
+      for (const group of new Set([before, foldOf(node)])) if (group) paintFold(group);
       paintDays();
       paintHint();
-      // A new reply that lands while the chat is scrolled up counts on the Latest button. The owner's own message, a tool chip, a
-      // guest's row and a row hidden by the doc's scope do not.
+      // A new reply that lands while the chat is scrolled up counts on the Latest button. The owner's own message, a guest's row, a row
+      // hidden by the doc's scope and a folded row do not; a failure or a permission request counts, folded or not.
       const hiddenNow = node.classList.contains('scope-hidden');
-      if (!stick && !hiddenNow && !entry.guest && !A.isOwnerRole(entry.role) && entry.role !== 'tool') unseen++;
+      const folded = !!foldOf(node) && !info.state;
+      if (!stick && !hiddenNow && !entry.guest && !A.isOwnerRole(entry.role) && !folded) unseen++;
       afterAppend(A.isOwnerRole(entry.role));
     }
+  }
+
+  // ---- the place on screen ------------------------------------------------------------------------
+  // Moves the chat without the scroll event taking it for the owner's own scroll.
+  function setTop(top) {
+    scroll.scrollTop = top;
+    lastTop = scroll.scrollTop;
+  }
+  // The owner is opening something: the chat stays where it is, so what he clicked does not move and new rows do not pull him away.
+  // It ends when he goes back to the bottom (a scroll, the Latest button, his own message) or closes the last open group.
+  function hold() {
+    clearTimeout(followTimer);
+    following = false;
+    stick = false;
+    setTop(scroll.scrollTop);   // stops a smooth scroll that is still running
+    if (holding) return;
+    holding = true;
+    // A chat shorter than the screen sits at its bottom, and would grow upwards. The room above it is held, so it grows down.
+    const first = [...list.children].find((n) => n.getBoundingClientRect().height > 0);
+    const room = first ? first.getBoundingClientRect().top - list.getBoundingClientRect().top : 0;
+    if (room > 0) list.style.paddingTop = room + 'px';
+  }
+  // After a group or an item opened or closed: closing the last open group lets the chat follow new messages again when it is at its end.
+  function settle(opening) {
+    if (!opening && !following && !list.querySelector('.fold.open')) {
+      holding = false;
+      list.style.paddingTop = '';
+      stick = below() < 80;
+      if (stick) unseen = 0;
+    }
+    updateJump();
+  }
+  // Remembers where the rows on screen are (a row in a closed group is where the group's line is). The function it returns puts the
+  // first one that still shows back in its place, or the chat at its end when it was there.
+  function keepPlace() {
+    const boxOf = (node) => { const group = foldOf(node); return (group && !group.classList.contains('open') ? group : node).getBoundingClientRect(); };
+    const edge = scroll.getBoundingClientRect().top;
+    const spots = [];
+    for (const node of rendered.values()) {
+      const r = boxOf(node);
+      if (r.height > 0 && r.bottom > edge) spots.push([node, r.top]);
+    }
+    return () => {
+      if (stick) { scroll.scrollTop = scroll.scrollHeight; return; }
+      const spot = spots.find(([node]) => boxOf(node).height > 0);
+      if (spot) setTop(scroll.scrollTop + boxOf(spot[0]).top - spot[1]);
+      updateJump();
+    };
   }
 
   function afterAppend(force) {
@@ -579,6 +831,8 @@
     else updateJump();
   }
   function scrollDown(smooth) {
+    holding = false;
+    list.style.paddingTop = '';
     scroll.scrollTo({ top: scroll.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
     stick = true;
     unseen = 0;
@@ -594,9 +848,11 @@
     clearTimeout(followTimer);
     if (stick) scroll.scrollTop = scroll.scrollHeight;
   }
+  // How much of the chat is below the part on screen, in px.
+  const below = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
   // The Latest button shows whenever the chat is scrolled up, and its badge counts the new replies since then.
   function updateJump() {
-    jumpBtn.classList.toggle('hidden', stick);
+    jumpBtn.classList.toggle('hidden', stick || below() < 2);
     jumpCount.textContent = unseen > 99 ? '99+' : String(unseen);
     jumpCount.classList.toggle('hidden', !unseen);
     jumpBtn.setAttribute('aria-label', unseen ? `Latest message, ${unseen} new` : 'Latest message');
@@ -606,7 +862,9 @@
   function paintAll() {
     A.clear(list);
     rendered.clear();
-    toolGroup = null;
+    fold = null;
+    asks.clear();
+    waiting = new Set();
     lastDayKey = null;   // the first row of the transcript gets a divider, as a new day does
     typing = null;
     partialNow = null;
@@ -624,9 +882,10 @@
     }
     for (const e of rows) addEntry(e, true);
     shownKey = pmKeyNow();
+    P.agentsRefresh();
+    P.unreadRefresh();   // paints every group too, and the dividers depend on which groups show
     paintDays();
     paintHint();
-    P.unreadRefresh();
     P.status();
   }
   P.renderAll = () => {
@@ -754,8 +1013,8 @@
     // Stop shows only while the PM is thinking or has a queue, and is disabled when there is nothing to stop.
     stopBtn.classList.toggle('hidden', !main || (s !== 'thinking' && !st.queue));
     stopBtn.disabled = s !== 'thinking' && !st.queue;
-    // The last run shows its newest step only while the PM is thinking, so it is repainted with the status.
-    if (toolGroup) paintGroup(toolGroup);
+    // The last group shows its newest step only while the PM is thinking, so it is repainted with the status.
+    if (fold) paintFold(fold);
     updateTyping();
   };
 
@@ -766,7 +1025,7 @@
     const gb = (mib) => `${Math.round((Number(mib) || 0) / 1024)} GB`;
     if (local.state === 'waking') return 'Qwen4 waking...';
     if (local.state === 'blocked' && local.blocked) {
-      return `Qwen4 cannot start: it needs ${gb(local.blocked.needMiB)} and card 04:00 has ${gb(local.blocked.freeMiB)} free.`;
+      return `Qwen4 cannot start: it needs ${gb(local.blocked.needMiB)} and its card has ${gb(local.blocked.freeMiB)} free.`;
     }
     if (local.state === 'ready' && Array.isArray(local.paused) && local.paused.length) {
       return `Qwen4 ready, paused: ${local.paused.map((p) => p.name).join(' / ')}`;
@@ -799,8 +1058,7 @@
     }
     if (!model) { modelSel.classList.add('hidden'); return; }
     modelSel.classList.remove('hidden');
-    if (![...modelSel.options].some((o) => o.value === model)) modelSel.append(A.el('option', { value: model, text: model }));
-    modelSel.value = model;
+    A.selectModel(modelSel, model);
   }
   async function chooseModel() {
     const target = modelSel.value;
@@ -815,11 +1073,15 @@
 
   // ---- effort ----------------------------------------------------------------------------------
   // The effort select sits next to the model. It shows the effort the PM runs at (pm.status's effort): Fable always has
-  // one (low when Default), other models have none for Default. It is hidden for opencode models, which take no effort.
+  // one (low when Default), as do Opus and Sonnet 5.6 (medium). It is hidden for opencode models, which take no effort.
   // The models with no effort: opencode's and the local Qwen4 model (which runs on opencode).
   const takesNoEffort = (m) => /^(opencode|local)\//.test(String(m || ''));
-  // The effort a choice gives on a model: Fable's Default is low, any other model's Default is no effort ('').
-  const effectiveEffort = (model, choice) => (/fable/i.test(model || '') ? choice || 'low' : choice || '');
+  // Match the server when the PM changes back to Default.
+  function effectiveEffort(model, choice) {
+    if (choice) return choice;
+    if (/fable/i.test(model || '')) return 'low';
+    return /^(?:claude2\/)?claude-(?:opus|sonnet)-5-6$/.test(model) ? 'medium' : '';
+  }
   // Same shape as setPending: disabled and "switching..." until pm.status reports the new effort.
   function setEffortPending(effort) {
     clearTimeout(effortTimer);
@@ -895,7 +1157,9 @@
     }
     hfBtn.classList.toggle('on', !!set.handsFree);
     hfBtn.setAttribute('aria-pressed', set.handsFree ? 'true' : 'false');
+    // The car app that driving mode is for is not part of this repo, so its button shows only while the mode is on (to turn it off).
     const driving = drivingOn();
+    driveBtn.classList.toggle('hidden', !driving);
     driveBtn.classList.toggle('on', driving);
     driveBtn.setAttribute('aria-pressed', driving ? 'true' : 'false');
     // The speaker toggle shows its state as an icon, and its words are in a hidden span so the name is still read out.
@@ -1217,29 +1481,9 @@
     const t = await A.post(`/api/secret-copy/${A.enc(id)}/token`, { client: clientId() });
     return A.post('/api/secret-copy/reveal', { token: t.token, client: clientId() });
   }
-  // The last fallback: an off-screen read-only box holds the value only while the copy runs. It is emptied and removed in
-  // the finally, so no copy of the key stays on the page. Resolves whether the browser said the copy worked.
-  function copyThroughTextarea(value) {
-    const ta = document.createElement('textarea');
-    ta.readOnly = true;
-    ta.setAttribute('aria-hidden', 'true');
-    ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0';
-    document.body.append(ta);
-    try {
-      ta.value = value;
-      ta.select();
-      ta.setSelectionRange(0, value.length);
-      return document.execCommand('copy');
-    } catch {
-      return false;
-    } finally {
-      ta.value = '';
-      ta.remove();
-    }
-  }
   // A browser copy. First choice: navigator.clipboard.write with a promise for the value, so the fetches run inside the click
   // (Safari on iOS needs the click's permission to still be live). If that write fails for a reason other than the server's
-  // answer, a fresh token and writeText; then the textarea. The value is dropped as soon as it is written.
+  // answer, a fresh token and writeText; then the textarea (A.copyThroughTextarea). The value is dropped as soon as it is written.
   async function copyInBrowser(id) {
     const clip = navigator.clipboard;
     if (clip && typeof clip.write === 'function' && window.ClipboardItem) {
@@ -1258,7 +1502,7 @@
     if (clip && typeof clip.writeText === 'function') {
       try { await clip.writeText(r.value); return; } catch { /* the textarea below is the last try */ }
     }
-    if (!copyThroughTextarea(r.value)) throw copyError(null, 'The browser blocked the copy.');
+    if (!A.copyThroughTextarea(r.value)) throw copyError(null, 'The browser blocked the copy.');
   }
   // One copy of a key. The desktop app copies it itself (window.anvil.secretCopy, see app/main.js); a browser uses copyInBrowser.
   // Resolves when the value is on the clipboard; throws an Error with .status for a server answer.
@@ -1342,9 +1586,16 @@
 
   // ---- build -----------------------------------------------------------------------------------
   P.build = () => {
+    const modelOptions = () => A.PM_MODELS.map(([id, label]) => A.el('option', { value: id, text: label }));
     modelSel = A.el('select', { class: 'model-select hidden', id: 'pm-model', title: 'Switch the Project Manager model', 'aria-label': 'Project Manager model' },
-      A.PM_MODELS.map(([id, label]) => A.el('option', { value: id, text: label })));
+      modelOptions());
     modelSel.addEventListener('change', chooseModel);
+    // The list changed: the menu is filled again, with the model on show still picked.
+    A.on('pm.models', () => {
+      const shown = modelSel.value;
+      modelSel.replaceChildren(...modelOptions());
+      if (shown) A.selectModel(modelSel, shown);
+    });
     modelNote = A.el('span', { class: 'model-note hidden', id: 'pm-model-note', text: 'switching...' });
     effortSel = A.el('select', { class: 'model-select hidden', id: 'pm-effort', title: 'Thinking effort', 'aria-label': 'Project Manager effort' },
       [['', 'Default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max']].map(([id, label]) => A.el('option', { value: id, text: label })));
@@ -1384,19 +1635,22 @@
 
     list = A.el('div', { class: 'transcript' });
     scroll = A.el('div', { class: 'transcript-scroll', id: 'pm-scroll' }, list);
-    let lastTop = 0;
     scroll.addEventListener('scroll', () => {
+      const down = scroll.scrollTop > lastTop;
       // A smooth follow only ever moves down. A move up while it runs is the owner scrolling away (or a jump to an older reply), so
       // the follow ends there: it must not pull the chat back to the newest entry when it lands.
       if (following && scroll.scrollTop < lastTop - 1) { following = false; clearTimeout(followTimer); }
       lastTop = scroll.scrollTop;
-      if (!following) stick = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 80;
+      // While the owner reads something he opened, only his own scroll down to the end sticks the chat again. A move up does not:
+      // the chat also moves up by itself when the typing line goes.
+      if (!following) stick = below() < 80 && (!holding || down);
+      if (stick) holding = false;
       if (stick) unseen = 0;
       updateJump();
     });
     scroll.addEventListener('scrollend', endFollow);
     // Keep the newest message in view when the layout changes (the listening bar appearing, window resize).
-    const keepStuck = new ResizeObserver(() => { if (stick) scroll.scrollTop = scroll.scrollHeight; });
+    const keepStuck = new ResizeObserver(() => { if (stick) scroll.scrollTop = scroll.scrollHeight; else updateJump(); });
     keepStuck.observe(scroll);
     keepStuck.observe(list);
     // The round Latest button over the chat's bottom right: an arrow, and a badge with the count of new replies.
@@ -1468,7 +1722,7 @@
     hfBtn = A.el('button', { class: 'icon-toggle', id: 'hf-btn', type: 'button', title: 'Keep listening and send each sentence when you pause', 'aria-label': 'Hands-free' },
       A.icon('hands', 18), A.el('span', { class: 'sr', text: 'Hands-free' }));
     hfBtn.addEventListener('click', () => A.voice.setHandsFree(!(A.state.settings.voice || {}).handsFree));
-    driveBtn = A.el('button', { class: 'icon-toggle', id: 'drive-btn', type: 'button', title: 'Driving mode: short spoken answers, one topic at a time', 'aria-label': 'Driving mode' },
+    driveBtn = A.el('button', { class: 'icon-toggle hidden', id: 'drive-btn', type: 'button', title: 'Driving mode: short spoken answers, one topic at a time', 'aria-label': 'Driving mode' },
       A.icon('car', 18), A.el('span', { class: 'sr', text: 'Driving mode' }));
     driveBtn.addEventListener('click', () => setDriving(!drivingOn()));
     speakBtn = A.el('button', { class: 'icon-toggle', id: 'speak-btn', type: 'button', title: 'Speak the PM\'s replies out loud' });
@@ -1522,6 +1776,7 @@
     A.on('pm.partial', P.partial);
     A.on('pm.unread', P.unreadRefresh);
     A.on('pm.pins', P.pinsRefresh);
+    A.on('agents', P.agentsRefresh);
     A.on('secret.open', P.secretOpen);
     A.on('secret.close', P.secretClose);
     A.on('secretcopy.state', P.copyState);

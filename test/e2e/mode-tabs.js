@@ -1,8 +1,8 @@
 'use strict';
-// Clicks a mode on the top bar's switcher, for the e2e tests. Home and Game Studio are on the bar; the Studios modes (Doc, Web, Image,
-// 3D, Views, App, CAD) are in the Studios menu, which is closed until its button opens it. So a Studios mode opens the menu first,
+// Clicks a mode on the top bar's switcher, for the e2e tests. Home is on the bar; the Studios modes (Web, Image, 3D and
+// Views) are in the Studios menu, which is closed until its button opens it. So a Studios mode opens the menu first,
 // the way the owner does, and then picks the item. Desktop only: a phone picks from the drawer's select.
-const STUDIOS = ['doc', 'web', 'image', '3d', 'views', 'app', 'cad'];
+const STUDIOS = ['web', 'image', '3d', 'views'];
 
 async function clickMode(pg, id) {
   if (STUDIOS.includes(id)) {

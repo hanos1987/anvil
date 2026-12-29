@@ -176,7 +176,8 @@ test('the generic PM prompt has the Anvil folder note, with the real folder fill
   assert.ok(at > 0, 'the note is there');
   const note = text.slice(at, text.indexOf('## Rules', at));
   assert.ok(note.includes(`Anvil's code lives in ${REPO}.`), 'the folder is named');
-  assert.ok(note.includes(`${REPO} as a project folder first.`), 'the project folder offer names it too');
+  assert.ok(note.includes(`Add existing folder and enter ${REPO};`), 'the step to add it as a project names it too');
+  assert.ok(note.includes('Project folders'), 'and the folder switch is named');
   assert.ok(note.includes('npm test') && note.includes('own yes'), 'the tests and the restart rule are there');
   assert.equal(text.includes('{{ANVIL_DIR}}'), false);
 });

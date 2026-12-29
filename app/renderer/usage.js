@@ -1,7 +1,7 @@
 'use strict';
-// Anvil renderer: the AI usage strip, in the top bar. Claude's weekly window (and Fable's) is drawn in full, first.
-// Codex and Gemini follow as short items with their weekly percent. Every other provider is a short item after them
-// (its balance or error), and each local GPU is its own short item.
+// Anvil renderer: the AI usage strip, in the top bar. The first provider is drawn in full, with its weekly window and pace dots.
+// Codex goes before Gemini, and Gemini before the rest. Every provider after the first is a short item (its weekly percent, its
+// balance or its error), and each local GPU is its own short item.
 // The items that do not fit the strip's width are hidden, and a "+N more" chip counts them.
 // Click the strip (or press Enter on it) for the full panel: every window with its reset time, the money, the
 // errors and a Refresh now button. The numbers come from the backend (in the snapshot and in 'usage' messages);
@@ -10,7 +10,7 @@
   const U = (A.usage = { data: null, open: false, strip: null, detail: null, list: null, foot: null, refresh: null });
   const MIN = 60000;
   const HOUR = 60 * MIN;
-  const STATE_TEXT = { checking: 'checking', ok: 'ok', stale: 'stale', error: 'error', 'no-api': 'no usage API' };
+  const STATE_TEXT = { checking: 'checking', ok: 'ok', stale: 'stale', error: 'error' };
 
   // ---- small helpers --------------------------------------------------------------------------------
   const has = (v) => v !== null && v !== undefined;
@@ -184,12 +184,11 @@
     return parts.join(' · ');
   }
 
-  // Puts a blank text node between the parts, so the text reads "Claude 92%" (the flex gap draws the space).
+  // Puts a blank text node between the parts, so the text reads "Codex 92%" (the flex gap draws the space).
   const spaced = (kids) => kids.flatMap((k, i) => (i ? [' ', k] : [k]));
 
-  // The windows the strip shows: the 7d window and the Fable 7d window. The 5h window and the other model windows
-  // stay in the panel and the tooltip, so the strip stays short.
-  const stripWindows = (seg) => (seg.windows || []).filter((w) => w.label === '7d' || w.label === '7d Fable');
+  // The window the strip shows: the 7d one. The 5h window and any other stay in the panel and the tooltip, so the strip stays short.
+  const stripWindows = (seg) => (seg.windows || []).filter((w) => w.label === '7d');
 
   // A short form of an error for the strip: the HTTP code when there is one, else the first words.
   function shortError(err) {
@@ -197,12 +196,6 @@
     if (m) return m[1];
     const text = String(err || 'error');
     return text.length > 24 ? text.slice(0, 23) + '…' : text;
-  }
-
-  // The words for a provider with no usage API: "no usage API (opencode free tier)" when the backend says why.
-  function noApiLabel(note) {
-    const rest = String(note || '').replace('no usage API', '').replace(/·/g, '').trim();
-    return 'no usage API' + (rest ? ' (' + rest + ')' : '');
   }
 
   // The other quota groups of a provider (Gemini's "Claude and GPT models"), one line each: "name: 5h 0% · 7d 3%".
@@ -222,7 +215,7 @@
     }
     if (seg.limited) lines.push('Limit reached');
     lines.push(...otherQuotaLines(seg), ...agyLines(seg.agy), ...moneyLines(seg.money), ...localLines(seg.local));
-    if (seg.note) lines.push(seg.state === 'no-api' ? noApiLabel(seg.note) : seg.note);
+    if (seg.note) lines.push(seg.note);
     if (seg.error) lines.push('Error: ' + seg.error);
     if (seg.state === 'stale' && seg.fetchedAt) lines.push('Last good data ' + absTime(seg.fetchedAt));
     lines.push(whenLine(seg));
@@ -316,13 +309,11 @@
     return A.el('span', { class: 'usage-dots', title: p.text, 'aria-label': p.text }, ...dots);
   }
 
-  // One window on the strip: its percent in its severity colour, e.g. "92%". The Fable window reads "Fable 10%".
-  // The 7d window also gets its pace dots after the percent. The class stays on the window, since app.css colours the percent inside it.
+  // The 7d window on the strip: its percent in its severity colour, e.g. "92%", then its pace dots. The class stays on the
+  // window, since app.css colours the percent inside it.
   function windowEl(w) {
-    const name = w.label === '7d Fable' ? 'Fable ' : '';
-    const kids = [A.el('span', { class: 'usage-pct', text: name + pctText(w.percent) })];
-    if (w.label === '7d') kids.push(dotsEl(paceDots(w.percent, w.resetsAt, Date.now())));
-    return A.el('span', { class: 'usage-win sev-' + severityOf(w) + (w.label === '7d Fable' ? ' usage-fable' : '') }, ...kids);
+    return A.el('span', { class: 'usage-win sev-' + severityOf(w) },
+      A.el('span', { class: 'usage-pct', text: pctText(w.percent) }), dotsEl(paceDots(w.percent, w.resetsAt, Date.now())));
   }
 
   // One GPU's core use and memory use as whole percents, '--' when a number is unknown (the % sign is added by the caller).
@@ -346,13 +337,12 @@
     return A.el('span', { class: 'usage-muted', text: s.text });
   }
 
-  // One provider in full: the name, then its 7d and Fable windows with the pace dots. Only Claude's segment is drawn this way.
+  // One provider in full: the name, then its 7d window with the pace dots. Only the first segment is drawn this way.
   // The plan and the full notes are in the tooltip and the panel.
   function segmentEl(seg) {
     const kids = [A.el('span', { class: 'usage-name', text: seg.name })];
     const head = (node) => kids.push(A.el('span', { class: 'usage-sep', text: '·' }), node);
     const muted = (t) => A.el('span', { class: 'usage-muted', text: t });
-    if (seg.state === 'no-api') kids.push(muted('n/a'));
     if (seg.state === 'checking' && !hasData(seg)) head(muted('…'));
     if (seg.state === 'error') kids.push(A.el('span', { class: 'usage-err', text: shortError(seg.error) }));
     stripWindows(seg).forEach((w) => kids.push(windowEl(w)));
@@ -365,9 +355,9 @@
   }
 
   // The short label for a provider on the strip. A provider not listed here keeps its name.
-  // Providers whose strip item is a real quota percent, and the order they come in after Claude: Codex, then Gemini.
+  // Providers whose strip item is a real quota percent, and the order they come in: Codex, then Gemini.
   const QUOTA_IDS = ['codex', 'gemini'];
-  const SHORT_NAME = { openrouter: 'OR', runpod: 'RP', elevenlabs: '11L', deepseek: 'DS', nemotron: 'NEM' };
+  const SHORT_NAME = { openrouter: 'OR', runpod: 'RP', elevenlabs: '11L' };
 
   // The money balance in a short form: "$362" (no cents), "1234cr" for credits, else the amount and the currency code.
   function compactMoney(m) {
@@ -376,11 +366,10 @@
     return !m.currency || m.currency === 'USD' ? '$' + n : n + ' ' + m.currency;
   }
 
-  // The value of a compact provider: a short error, n/a, the balance, or the first window's percent. '…' while it waits
+  // The value of a compact provider: a short error, the balance, or the first window's percent. '…' while it waits
   // for its first check.
   function shortValue(seg) {
     if (seg.state === 'error') return shortError(seg.error);
-    if (seg.state === 'no-api') return 'n/a';
     if (seg.money && has(seg.money.balance)) return compactMoney(seg.money);
     if ((seg.windows || []).length) return pctText(seg.windows[0].percent);
     return '…';
@@ -418,16 +407,6 @@
       return compactItem(seg, 'SRV', servers.length ? `${servers.filter((s) => s.up).length}/${servers.length}` : '…', lines);
     }
     if (seg.state === 'error' && QUOTA_IDS.includes(seg.id) && !hasData(seg)) return compactItem(seg, seg.name, 'n/a', lines);
-    if (seg.id === 'claude2' && (seg.windows || []).length && seg.state !== 'error') {
-      // Account 2's 5h and 7d percents, each in its severity colour: "Claude 2 5h 40% 7d 12%".
-      const kids = [A.el('span', { class: 'usage-name', text: 'Claude 2' })];
-      for (const w of seg.windows.filter((x) => x.label === '5h' || x.label === '7d')) {
-        kids.push(A.el('span', { class: 'usage-win sev-' + severityOf(w) }, A.el('span', { class: 'usage-muted', text: w.label + ' ' }), A.el('span', { class: 'usage-pct', text: pctText(w.percent) })));
-      }
-      return A.el('span', {
-        class: 'usage-seg usage-compact' + (seg.state === 'stale' ? ' stale' : ''), dataset: { provider: seg.id }, title: lines,
-      }, ...spaced(kids));
-    }
     if ((seg.id === 'codex' || seg.agy) && (seg.windows || []).length && seg.state !== 'error') {
       const kids = [A.el('span', { class: 'usage-name', text: SHORT_NAME[seg.id] || seg.name }), weeklyEl(seg)];
       return A.el('span', {
@@ -456,7 +435,7 @@
       absTime(w.resetsAt) ? A.el('span', { class: 'usage-muted', text: 'resets ' + absTime(w.resetsAt) }) : null);
   }
 
-  // Rolling 5h/7d and per-family rows for Gemini in the detail panel, matching Claude's row layout.
+  // Rolling 5h/7d and per-family rows for Gemini in the detail panel, in the same layout as the window rows.
   // `real` is true when the provider also shows real quota windows, so these rows are labelled as the local tally.
   function agyDetailRows(agy, real) {
     const rows = [];
@@ -509,7 +488,7 @@
     if (seg.agy) for (const r of agyDetailRows(seg.agy, hasWeekly(seg))) sec.append(r);
     for (const t of moneyLines(seg.money)) sec.append(line(t));
     for (const t of localLines(seg.local)) sec.append(line(t));
-    if (seg.state === 'no-api' || seg.note) sec.append(line(seg.state === 'no-api' ? noApiLabel(seg.note) : seg.note, 'usage-muted'));
+    if (seg.note) sec.append(line(seg.note, 'usage-muted'));
     if (seg.state === 'stale') sec.append(line(`Last good data: ${absTime(seg.fetchedAt) || 'unknown'}. The last check failed, so these numbers may be out of date.`, 'usage-muted'));
     if (seg.error) sec.append(line('Error: ' + seg.error, 'usage-err'));
     if (seg.state === 'checking' && !hasData(seg)) sec.append(line('Waiting for the first check.', 'usage-muted'));
@@ -523,13 +502,10 @@
   function shownSegs(all) {
     const byId = new Map(all.map((s) => [s.id, s]));
     const ids = [...new Set(A.usageShown())];
-    // Claude 2 is not in the Settings list: it shows right after Claude whenever Claude is shown and the server sent it.
-    const i = ids.indexOf('claude');
-    if (i >= 0 && byId.has('claude2') && !ids.includes('claude2')) ids.splice(i + 1, 0, 'claude2');
     return ids.map((id) => byId.get(id)).filter(Boolean);
   }
 
-  // The items the strip draws, in order: Claude's first, then Codex, then Gemini, then the others in the Settings order. A local provider
+  // The items the strip draws, in order: Codex, then Gemini, then the others in the Settings order. A local provider
   // with GPUs is one item per GPU, in index order. Without GPUs it is one item for its servers.
   function itemsOf(segs) {
     const items = [];
@@ -541,7 +517,7 @@
     return items;
   }
 
-  // Redraws the strip (and the panel when it is open) from U.data. Claude's segment is drawn in full and always comes first
+  // Redraws the strip (and the panel when it is open) from U.data. The first segment is drawn in full
   // (it gets the usage-first class, which the 420 px rule reads). Every other item is drawn short. Then fit() hides the items
   // that do not fit, and the +N chip counts them.
   function render() {
@@ -553,7 +529,7 @@
         A.el('span', { class: 'usage-name', text: 'Usage' }), A.el('span', { class: 'usage-sep', text: '·' }), A.el('span', { class: 'usage-muted', text: 'checking…' })));
     } else {
       const segs = shownSegs(all);
-      const rank = (s) => (s.id === 'claude' ? 0 : s.id === 'claude2' ? 1 : s.id === 'codex' ? 2 : s.id === 'gemini' ? 3 : 4);
+      const rank = (s) => (s.id === 'codex' ? 0 : s.id === 'gemini' ? 1 : 2);
       const ordered = segs.map((s, i) => [s, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
       itemsOf(ordered).forEach((item, i) => {
         const full = i === 0 && !item.gpu && !item.seg.local;
@@ -582,22 +558,19 @@
   const isPhone = () => window.matchMedia('(max-width: 820px)').matches;
 
   // Fits the strip to its width, measured in the DOM. Every item is drawn first, then the strip gives up room in this order:
-  // 1. While it overflows, the last visible short item (not Claude's) is hidden (usage-off) and the chip counts it.
-  //    Claude's 7d window and its pace dots never hide, and Fable's window is kept before any short item.
-  // 2. On a phone, when only Claude is left and it still overflows, the word "Claude" is dropped (usage-noname).
-  // 3. Still overflowing on a phone: Fable's window is hidden (usage-off) and counted in the chip.
-  // 4. Still overflowing: the chip reads "+N" instead of "+N more" (usage-short).
+  // 1. While it overflows, the last visible short item (not the first one) is hidden (usage-off) and the chip counts it.
+  //    The first one's 7d window and its pace dots never hide.
+  // 2. On a phone, when only the first one is left and it still overflows, its name is dropped (usage-noname).
+  // 3. Still overflowing: the chip reads "+N" instead of "+N more" (usage-short).
   // A hidden item stays in the DOM, so the item count does not change.
   function fit() {
     if (!U.strip || !U.more) return;
     const segs = [...U.strip.querySelectorAll('.usage-seg')];
     const first = U.strip.querySelector('.usage-first');
-    const fable = U.strip.querySelector('.usage-fable');
     for (const el of U.strip.querySelectorAll('.usage-off')) el.classList.remove('usage-off');
     if (first) first.classList.remove('usage-noname');
     U.more.classList.remove('usage-short');
     const over = () => U.strip.scrollWidth > U.strip.clientWidth;
-    const fableHidden = () => (fable && fable.classList.contains('usage-off') ? 1 : 0);
     setMore(0);
     let hidden = 0;
     while (over()) {
@@ -606,13 +579,7 @@
       last.classList.add('usage-off');
       setMore(++hidden);
     }
-    if (over() && first && first.dataset.provider === 'claude' && isPhone()) {
-      first.classList.add('usage-noname');
-      if (over() && fable) {
-        fable.classList.add('usage-off');
-        setMore(hidden + 1);
-      }
-    }
+    if (over() && first && isPhone()) first.classList.add('usage-noname');
     if (over()) {
       U.more.classList.add('usage-short');
       setMore(U.moreN);

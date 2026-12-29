@@ -171,10 +171,13 @@
       invList, invEmpty,
       A.el('h3', { class: 'guest-head' }, 'Invite a friend'),
       createForm, linkBox,
-      A.el('h3', { class: 'guest-head' }, 'Wrappit pages in this doc'),
-      A.el('p', { class: 'guest-hint' }, 'A Wrappit page opens straight from Wrappit. Anvil does not pass it on, and the guest gets no Wrappit login. Tick a private page to make a read-only link to it. Only the ticked ones are shared.'),
-      pageList, pageEmpty,
-      A.el('div', { class: 'guest-apply' }, applyBtn, pageMsg));
+      // Only where the wrappit command is installed.
+      ...(A.extras.wrappit ? [
+        A.el('h3', { class: 'guest-head' }, 'Wrappit pages in this doc'),
+        A.el('p', { class: 'guest-hint' }, 'A Wrappit page opens straight from Wrappit. Anvil does not pass it on, and the guest gets no Wrappit login. Tick a private page to make a read-only link to it. Only the ticked ones are shared.'),
+        pageList, pageEmpty,
+        A.el('div', { class: 'guest-apply' }, applyBtn, pageMsg),
+      ] : []));
 
     // ---- notes: the review tray ----
     const trayList = A.el('div', { class: 'guest-list', dataset: { testid: 'guest-tray' } });
@@ -388,6 +391,7 @@
     // ---- friends: the Wrappit pages ----------------------------------------------------------------------
     // Asks for the Wrappit pages linked in the tree and draws them. A ticked page that is gone or shared is unticked.
     async function loadPages() {
+      if (!A.extras.wrappit) return;
       try {
         const r = await A.get(`/api/guest/pages?doc=${A.enc(root)}`);
         state.pages = r.pages || [];

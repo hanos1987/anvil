@@ -1,5 +1,6 @@
 'use strict';
-// Unread markers for the Project Manager's replies: which PM entries the owner has not seen yet, and which need him.
+// Unread markers for the Project Manager's replies: which PM entries the owner has not seen yet, and which need him. A quiet
+// reply is routine and is never unread, unless it asks a question, carries a picture or a file, or is flagged.
 // The list is saved in <home>/pm/unread.json, so every device (the Electron app and the web page) sees the same markers.
 // Every change goes out over ctx.bus as pm.unread.
 
@@ -21,6 +22,11 @@ function previewOf(text) {
 function isQuestion(text) {
   const lines = String(text || '').split('\n').map((s) => s.trim()).filter(Boolean);
   return lines.length > 0 && QUESTION_RE.test(lines[lines.length - 1]);
+}
+
+/** True for an item that is unread only because a quiet reply was once counted: nothing in it needs the owner. */
+function onlyQuiet(item) {
+  return !item.attention && item.reasons.length === 1 && item.reasons[0] === 'quiet';
 }
 
 /**
@@ -54,15 +60,19 @@ function create(ctx) {
   const log = (msg) => (typeof ctx.log === 'function' ? ctx.log(msg) : console.log(`[anvil] ${msg}`));
   const file = path.join(config.home, 'pm', 'unread.json');
 
-  /** Read the saved list. A broken file starts the list empty; the next change replaces it. */
+  /**
+   * Read the saved list, without the plain quiet replies an earlier version kept in it. A broken file starts the list empty;
+   * the next change replaces it.
+   */
   function load() {
     try {
       const data = store.readJson(file, { items: [] });
       const saved = data && Array.isArray(data.items) ? data.items : [];
       // Items saved before docId was kept have none, which is the same as a reply from the PM tab.
-      return saved
-        .filter((it) => it && typeof it.id === 'string' && Array.isArray(it.reasons))
-        .map((it) => ({ ...it, docId: it.docId || null }));
+      const valid = saved.filter((it) => it && typeof it.id === 'string' && Array.isArray(it.reasons));
+      const kept = valid.filter((it) => !onlyQuiet(it)).map((it) => ({ ...it, docId: it.docId || null }));
+      if (kept.length !== valid.length) store.writeJson(file, { items: kept });
+      return kept;
     } catch (err) {
       log(`unread: could not read ${file}, starting empty (${err.message})`);
       return [];
@@ -95,12 +105,15 @@ function create(ctx) {
   }
 
   /**
-   * A transcript entry was added. Only PM entries become unread; owner, tool, event and system entries never do, and an
-   * entry already in the list is not added twice.
+   * A transcript entry was added. Only PM entries become unread; owner, tool, event and system entries never do, nor does a
+   * quiet reply with nothing in it that needs the owner, and an entry already in the list is not added twice. A quiet reply
+   * that is flagged later joins the list then (flag).
    */
   function add(entry) {
     if (!entry || entry.role !== 'pm' || items.some((it) => it.id === entry.id)) return;
-    items.push(itemFor(entry));
+    const item = itemFor(entry);
+    if (onlyQuiet(item)) return;
+    items.push(item);
     trim();
     changed();
   }

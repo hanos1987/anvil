@@ -123,30 +123,40 @@ test('limitedCarriers reads the usage strip: 100% or flagged limited, mapped to 
   const snap = {
     updatedAt: now,
     providers: [
-      { id: 'claude', state: 'ok', limited: false, windows: [{ label: '5h', percent: 100 }] },
       { id: 'codex', state: 'ok', limited: true, windows: [] },
       { id: 'gemini', state: 'ok', limited: false, windows: [{ label: 'Neon', percent: 99 }] },
       { id: 'openrouter', state: 'ok', limited: true, windows: [{ label: 'x', percent: 100 }] },
     ],
   };
-  assert.deepEqual([...limitedCarriers({}, snap, now)].sort(), ['claude', 'codex']);
+  assert.deepEqual([...limitedCarriers({}, snap, now)], ['codex']);
+  const codexFull = { providers: [{ id: 'codex', state: 'ok', limited: false, windows: [{ label: '5h', percent: 100 }] }] };
+  assert.deepEqual([...limitedCarriers({}, codexFull, now)], ['codex']);
   const agyFull = { providers: [{ id: 'gemini', state: 'ok', windows: [{ label: 'Neon', percent: 100 }] }] };
   assert.deepEqual([...limitedCarriers({}, agyFull, now)], ['agy']);
 });
 
+test('limitedCarriers knows about Claude from the failover record only: the strip has no Claude number', () => {
+  const now = 1000;
+  const strip = { providers: [{ id: 'codex', state: 'ok', windows: [{ percent: 5 }] }] };
+  assert.equal(limitedCarriers({}, strip, now).size, 0, 'no record: Claude counts as usable');
+  assert.deepEqual([...limitedCarriers({ limited: { claude: 2000 } }, strip, now)], ['claude']);
+  const claude = { providers: [{ id: 'claude', state: 'ok', limited: true, windows: [{ percent: 100 }] }] };
+  assert.equal(limitedCarriers({}, claude, now).size, 0, 'a Claude item would not count');
+});
+
 test('limitedCarriers ignores strip providers that do not know the answer', () => {
   const snap = { providers: [
-    { id: 'claude', state: 'error', limited: true, windows: [{ percent: 100 }] },
+    { id: 'codex', state: 'error', limited: true, windows: [{ percent: 100 }] },
     { id: 'codex', state: 'checking', windows: [{ percent: 100 }] },
-    { id: 'gemini', state: 'no-api', windows: [] },
+    { id: 'gemini', state: 'no-api', windows: [{ percent: 100 }] },
   ] };
   assert.equal(limitedCarriers({}, snap, 1).size, 0);
 });
 
 test('limitedCarriers combines the failover record and the strip', () => {
   const now = 1000;
-  const set = limitedCarriers({ limited: { agy: 2000 } }, { providers: [{ id: 'claude', state: 'ok', windows: [{ percent: 100 }] }] }, now);
-  assert.deepEqual([...set].sort(), ['agy', 'claude']);
+  const set = limitedCarriers({ limited: { agy: 2000 } }, { providers: [{ id: 'codex', state: 'ok', windows: [{ percent: 100 }] }] }, now);
+  assert.deepEqual([...set].sort(), ['agy', 'codex']);
 });
 
 test('limitedCarriers returns an empty Set for garbage input', () => {
@@ -154,9 +164,9 @@ test('limitedCarriers returns an empty Set for garbage input', () => {
   const junk = [
     [undefined, undefined, undefined], [null, null, null], ['x', 5, 'y'], [[], [], []],
     [{ limited: 'codex' }, 'nope', now], [{ limited: { codex: 'soon' } }, {}, now],
-    [{ limited: { codex: NaN } }, { providers: 'no' }, now], [{}, { providers: [null, 3, { id: 'claude', windows: 'x' }] }, now],
+    [{ limited: { codex: NaN } }, { providers: 'no' }, now], [{}, { providers: [null, 3, { id: 'codex', windows: 'x' }] }, now],
     [{ limited: { codex: 5000 } }, { providers: [] }, NaN],
-    [{ limited: { codex: 5000 } }, { providers: [{ id: 'claude', windows: [{ percent: '100' }] }] }, undefined],
+    [{ limited: { codex: 5000 } }, { providers: [{ id: 'codex', windows: [{ percent: '100' }] }] }, undefined],
   ];
   for (const [a, b, c] of junk) {
     const set = limitedCarriers(a, b, c);

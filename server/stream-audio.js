@@ -101,18 +101,28 @@ function prelude() {
     'anvil_wait "$R/pipewire-0"',
     'pipewire-pulse -c "$R/pulse.conf" 3<&- 4<&- 5>&- >/dev/null 2>&1 &',
     'anvil_wait "$R/pulse/native"',
-    'wireplumber 3<&- 4<&- 5>&- >/dev/null 2>&1 &',
-    // Up when the sink is listed, about three seconds at most.
-    'AUDIO=no; i=0',
-    'while [ "$i" -lt 30 ]; do',
-    '  if [ -e "$R/pulse/native" ] && timeout 1 pw-cli ls Node 2>/dev/null | grep -q \'node.name = "anvil_sink"\'; then AUDIO=yes; break; fi',
-    '  sleep 0.1; i=$((i+1))',
+    // Up when the sink's monitor has its port: WirePlumber makes it, and without it nothing can be captured. On a busy computer
+    // WirePlumber sometimes starts and never does its work, so it is started again after three to four seconds, twice at most.
+    'AUDIO=no; n=0',
+    'while [ "$AUDIO" = no ] && [ "$n" -lt 3 ] && [ -e "$R/pulse/native" ]; do',
+    '  wireplumber 3<&- 4<&- 5>&- >/dev/null 2>&1 &',
+    '  WP=$!; n=$((n+1)); T0=$(date +%s)',
+    '  while [ $(($(date +%s) - T0)) -lt 4 ]; do',
+    '    if timeout 1 pw-link -o 2>/dev/null | grep -q "^anvil_sink:monitor"; then AUDIO=yes; break; fi',
+    '    sleep 0.1',
+    '  done',
+    '  [ "$AUDIO" = yes ] || kill "$WP" 2>/dev/null',
     'done',
     'AUDIO_FLAG=--mute-audio',
     'if [ "$AUDIO" = yes ]; then',
     // The status line goes first, so it is never mixed into the Ogg bytes.
     `  printf '%s\\n' '${STATUS_ON}' >&5`,
-    '  ffmpeg -nostdin -hide_banner -loglevel error -f pulse -name anvil-capture -i anvil_sink.monitor -ac 2 -ar 48000 -c:a libopus -application lowdelay -b:a 64k -frame_duration 20 -page_duration 20000 -flush_packets 1 -f ogg pipe:1 3<&- 4<&- </dev/null >&5 2>/dev/null &',
+    // Without a new start, an ffmpeg that ends early would leave the browser with no sound for good. It gets 20 starts, a quarter
+    // of a second apart.
+    '  (i=0; while [ "$i" -lt 20 ]; do',
+    '    ffmpeg -nostdin -hide_banner -loglevel error -f pulse -name anvil-capture -i anvil_sink.monitor -ac 2 -ar 48000 -c:a libopus -application lowdelay -b:a 64k -frame_duration 20 -page_duration 20000 -flush_packets 1 -f ogg pipe:1 >&5 2>/dev/null',
+    '    sleep 0.25; i=$((i+1))',
+    '  done) 3<&- 4<&- </dev/null &',
     '  AUDIO_FLAG=--autoplay-policy=no-user-gesture-required',
     'else',
     `  printf '%s\\n' '${STATUS_OFF}' >&5`,

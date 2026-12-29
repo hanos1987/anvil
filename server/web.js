@@ -54,7 +54,7 @@ const STUDIO_VIEW_RE = /^\/api\/studio\/view\/[^/]+\/(preview|asset\/[^/]+)$/;
 // frame rule (and X-Frame-Options goes), so Anvil's page may frame the preview; nothing else may.
 const VIEW_HEADERS = ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'X-Content-Type-Options', 'Content-Security-Policy', 'Cache-Control', 'Content-Disposition'];
 // Headers from the backend's raw answer that go on to the browser. Anything else from the backend is dropped.
-const RAW_HEADERS = ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'X-Content-Type-Options', 'Cache-Control'];
+const RAW_HEADERS = ['Content-Type', 'Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'X-Content-Type-Options', 'Cache-Control'];
 // The guest server (server/guest.js) on the PC, reached through the proxy listener under /g/. Only the guest page files and
 // the guest API get through, with no owner login: the invite token is checked by the guest server itself.
 const DEFAULT_GUEST_PORT = 11461;
@@ -708,10 +708,10 @@ async function relayApi(app, kind, req, res) {
     up.destroy();
   });
   up.on('response', (ures) => sendApiAnswer(req, res, ures));
-  up.on('error', () => {
+  up.on('error', (e) => {
     if (gone) return;
     if (res.headersSent) return res.destroy();
-    app.log(`backend unreachable ${req.method} ${safePath(req.url)}`);
+    app.log(`backend unreachable (${e.code || e.message}) ${req.method} ${safePath(req.url)}`);
     sendJson(res, 502, { error: 'backend unreachable' });
   });
   up.end(body);
@@ -753,7 +753,7 @@ function sendApiAnswer(req, res, ures) {
 }
 
 // Streams one file from the backend for GET and HEAD. The web token comes from ?token= and is checked here. The backend
-// gets the master token as a Bearer header and the Range header, and the query string without the token (a folder file's
+// gets the master token as a Bearer header and the Range and If-Range headers, and the query string without the token (a folder file's
 // name is in it). Its answer is piped, not buffered.
 function relayRaw(app, kind, req, res) {
   const { cfg } = app;
@@ -767,6 +767,7 @@ function relayRaw(app, kind, req, res) {
   const target = new URL(cfg.backendUrl);
   const headers = { Authorization: `Bearer ${cfg.masterToken}`, ...forwardedHeaders(kind, req) };
   if (req.headers.range) headers.Range = req.headers.range;
+  if (req.headers['if-range']) headers['If-Range'] = req.headers['if-range'];
   const left = query.toString();
   const up = http.request({
     protocol: target.protocol,
@@ -788,10 +789,10 @@ function relayRaw(app, kind, req, res) {
     ures.on('error', () => res.destroy());
     ures.pipe(res);
   });
-  up.on('error', () => {
+  up.on('error', (e) => {
     if (res.destroyed) return;
     if (res.headersSent) return res.destroy();
-    app.log(`backend unreachable ${req.method} ${safePath(req.url)}`);
+    app.log(`backend unreachable (${e.code || e.message}) ${req.method} ${safePath(req.url)}`);
     sendJson(res, 502, { error: 'backend unreachable' });
   });
   up.end();
@@ -1334,16 +1335,66 @@ async function start(opts = {}) {
   return { close, proxyAddress, tailscalePath: cfg.tailscale ? cfg.tailscale.socket : null };
 }
 
-module.exports = { start, loadConfig, streamVerdict };
+const SETTINGS_TIMEOUT_MS = 5000;
+
+// Asks the backend for its settings with the master token. Resolves with the status and the body text. Rejects when the
+// backend cannot be reached or does not answer in time.
+function fetchBackendSettings(cfg) {
+  return new Promise((resolve, reject) => {
+    const headers = { Authorization: `Bearer ${cfg.masterToken}` };
+    const req = http.request(`${cfg.backendUrl}/api/settings`, { headers, timeout: SETTINGS_TIMEOUT_MS }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+      res.on('error', reject);
+    });
+    req.on('timeout', () => req.destroy(new Error('the backend did not answer in time')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+// Whether the outside switch is on, for main. The saved switch is read from the local file and the data folder. On a real
+// install both are root-only, so when this user cannot read them the backend is asked instead. Any other error, a bad answer
+// or an unreachable backend throws: the gateway never starts on an answer it does not know.
+async function outsideOn(env, cfg, {
+  readSaved = (e) => require('./permissions').outsideSaved(e),
+  fetchSettings = fetchBackendSettings,
+} = {}) {
+  let saved;
+  try {
+    saved = readSaved(env);
+  } catch (err) {
+    if (err.code !== 'EACCES' && err.code !== 'EPERM') throw err;
+    console.log('[anvil-web] this user cannot read the settings files, so the backend was asked for the outside switch');
+    const answer = await fetchSettings(cfg);
+    if (answer.status !== 200) throw new Error(`the backend answered ${answer.status} for its settings`);
+    let body;
+    try {
+      body = JSON.parse(answer.text);
+    } catch (e) {
+      throw new Error('the backend settings are not JSON');
+    }
+    const outside = body && body.permissions ? body.permissions.outside : undefined;
+    if (typeof outside !== 'boolean') throw new Error('the backend settings have no outside switch');
+    return outside;
+  }
+  if (typeof saved !== 'boolean') throw new Error('the saved outside switch is not true or false');
+  return saved;
+}
+
+module.exports = { start, loadConfig, streamVerdict, outsideOn };
 
 // Command line: reads ANVIL_WEB_CONFIG and runs until stopped.
 async function main() {
+  // Read the config first: it is the gateway's own file, which this user can read.
+  const cfg = loadConfig(process.env);
   // The gateway listens only while the outside switch is on (server/permissions.js). Off: it logs why and returns.
-  if (!require('./permissions').outsideSaved(process.env)) {
+  if (!(await outsideOn(process.env, cfg))) {
     console.log('[anvil-web] not started: the outside switch is off in Anvil\'s permissions');
     return;
   }
-  const handle = await start(loadConfig(process.env));
+  const handle = await start(cfg);
   const stop = () => handle.close().then(() => process.exit(0), () => process.exit(1));
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);

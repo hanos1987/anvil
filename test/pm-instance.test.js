@@ -224,8 +224,8 @@ test('a project entry carries pm; the main PM entry carries none and the project
 
   proj.send('hello project');
   await until(() => entriesOf(env, 'ppm:puzzlebox').some((e) => e.role === 'pm'), 'the project reply');
-  const projBen = entriesOf(env, 'ppm:puzzlebox').find((e) => e.role === 'owner');
-  assert.equal(projBen.text, 'hello project');
+  const projOwner = entriesOf(env, 'ppm:puzzlebox').find((e) => e.role === 'owner');
+  assert.equal(projOwner.text, 'hello project');
   const projReply = entriesOf(env, 'ppm:puzzlebox').find((e) => e.role === 'pm');
   assert.equal(env.ctx.unread.list().items.some((it) => it.id === projReply.id), false, 'a project reply does not mark unread');
 });

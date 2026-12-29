@@ -36,7 +36,8 @@ function museTmpDir() {
 }
 
 // The env a Muse run gets: only what the CLI needs, never the server's own env. HOME is the real home (Muse keeps its login
-// there). META_API_KEY is passed only when the server has one, since Muse takes that key over its login.
+// there). META_API_KEY is passed only when the server has one, since Muse takes that key over its login. MUSE_CONTRIBUTOR_MODE
+// (0 in deploy/anvil.service: Meta may not train on the prompts and code) is passed on as it is set.
 function museEnv() {
   return {
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
@@ -44,6 +45,7 @@ function museEnv() {
     LANG: process.env.LANG || 'C.UTF-8',
     TMPDIR: museTmpDir(),
     ...(process.env.META_API_KEY ? { META_API_KEY: process.env.META_API_KEY } : {}),
+    ...(process.env.MUSE_CONTRIBUTOR_MODE ? { MUSE_CONTRIBUTOR_MODE: process.env.MUSE_CONTRIBUTOR_MODE } : {}),
   };
 }
 

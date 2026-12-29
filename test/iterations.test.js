@@ -10,8 +10,8 @@ const assert = require('node:assert/strict');
 const EventEmitter = require('events');
 const fs = require('fs');
 const net = require('net');
-const os = require('os');
 const path = require('path');
+const { tempDir } = require('./fake/temp-dir');
 const crypto = require('crypto');
 const WebSocket = require('ws');
 const it = require('../server/iterations.js');
@@ -27,7 +27,7 @@ const S = {};
 
 /** A fresh temp folder, real path (so the roots compare equal to realpaths). */
 function tmpDir(name) {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `anvil-iter-${name}-`)));
+  return fs.realpathSync(tempDir(`anvil-iter-${name}-`));
 }
 
 /** Writes a file and sets its mtime to t seconds after the epoch. */
@@ -225,6 +225,41 @@ test('security: paths outside the allowed roots are refused at set time', () => 
   assertStatus(() => mod.set({ name: 'Out', reference_path: `${root}/a/../../etc/passwd`, watch_glob: `${root}/a/*.png` }), 400);
   assertStatus(() => mod.set({ name: 'Out', reference_path: 'ref.png', watch_glob: `${root}/a/*.png` }), 400);
   assert.ok(!mod.list().some((v) => v.name === 'Out'), 'nothing was stored');
+});
+
+test('the projects folders in the settings are roots too, at once and without their secret folders', () => {
+  const anvilHome = tmpDir('projhome');
+  const user = tmpDir('projuser'); // stands for a home folder that is listed as a project folder
+  const project = put(path.join(tmpDir('projroot'), 'delta', 'after1.png'), PNG, 1);
+  const listed = put(path.join(user, 'work', 'after1.png'), PNG, 1);
+  const key = put(path.join(user, '.ssh', 'after1.png'), PNG, 1);
+  const data = put(path.join(anvilHome, 'pm', 'after1.png'), PNG, 1);
+  const values = { agents: { projectsRoot: path.dirname(path.dirname(project)) }, permissions: { projectFolders: [] } };
+  const make = (config) => it.create({ config: { home: anvilHome, iterationRoots: [], ...config }, settings: { get: () => values }, bus: new EventEmitter() });
+  const set = (mod, file) => mod.set({ name: 'Run', reference_path: file, watch_glob: `${path.dirname(file)}/*.png` });
+  const realHome = process.env.HOME;
+  process.env.HOME = user;
+  try {
+    const mod = make({});
+    set(mod, project);
+    assert.equal(mod.image('run', { ref: true }).path, project);
+    assertStatus(() => set(mod, listed), 400);
+
+    values.permissions.projectFolders = [user, anvilHome, 'not/absolute', path.join(user, 'missing')];
+    set(mod, listed);
+    assert.equal(mod.detail('run').reference.name, 'after1.png', 'a folder listed later works without a restart');
+    assertStatus(() => set(mod, key), 400);
+    assertStatus(() => set(mod, data), 400);
+    fs.symlinkSync(key, path.join(user, 'work', 'after2.png'));
+    assertStatus(() => mod.image('run', { file: 'after2.png' }), 404);
+    values.permissions.projectFolders = [path.join(user, '.ssh')];
+    assertStatus(() => set(mod, key), 400);
+
+    // ANVIL_ITERATION_ROOTS replaces every default, these folders too.
+    assertStatus(() => set(make({ iterationRootsSet: true }), project), 400);
+  } finally {
+    process.env.HOME = realHome;
+  }
 });
 
 test('security: a symlink out of the roots is never listed, never served, and a reference that turns into one is refused', () => {

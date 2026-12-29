@@ -10,6 +10,9 @@ User=@ANVIL_USER@
 WorkingDirectory=@REPO@
 Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8 LC_ALL=C.UTF-8 COLORTERM=truecolor
+@DESKTOP_USER_ENV@
+# Muse subscriptions let Meta train on your prompts and code unless this is 0. Remove the line if you want to allow that.
+Environment=MUSE_CONTRIBUTOR_MODE=0
 ExecStart=@NODE@ server/index.js
 Restart=always
 RestartSec=2

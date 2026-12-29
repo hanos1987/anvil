@@ -10,8 +10,9 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { ListToolsRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
 const { z } = require('zod');
-// The models the PM may run on: the same list the backend checks (PUT /api/pm/model), so the tool and the backend never differ.
-const { PM_MODELS } = require('../server/settings');
+const path = require('node:path');
+// Offer current choices and keep accepting requests from older clients.
+const { ACCEPTED_PM_MODELS, offeredPmModels } = require('../server/settings');
 const { formatRead } = require('../server/agent-read');
 // The main PM's shared memory folder, read and written here on this machine (no backend call).
 const memory = require('../server/pm-memory');
@@ -25,6 +26,16 @@ const TIMEOUT_MS = 60000;
 const SECRET_WAIT_MS = 11 * 60 * 1000;
 // A project PM can take up to ten minutes to answer a question (server/ppm.js), so ask_project_pm waits a little longer.
 const ASK_WAIT_MS = 11 * 60 * 1000;
+
+// The optional parts this machine has (server/extras.js), e.g. "local,wrappit". What is missing is not offered.
+const EXTRAS = (process.env.ANVIL_EXTRAS || '').split(',');
+const HAS_LOCAL = EXTRAS.includes('local');
+const HAS_CLAUDE2 = EXTRAS.includes('claude2');
+const HAS_OPENCODE = EXTRAS.includes('opencode');
+const HAS_WRAPPIT = EXTRAS.includes('wrappit');
+const HAS_DESKTOP = EXTRAS.includes('desktop');
+
+const CLAUDE2_WORDS = `claude2/<claude model> such as claude2/claude-sonnet-5-6 or claude2/claude-opus-5-6 (the second Claude account, chosen by hand only when ${ownerName()} asks)`;
 
 const enc = encodeURIComponent;
 
@@ -138,20 +149,39 @@ function liteSchema(node) {
   return out;
 }
 
-/** Wraps the server's tools/list answer so every tool's inputSchema is the lite one. The SDK registers that handler on first use. */
-function liteToolList(mcp) {
+/** The PM models the backend knows now, the ones the signed-in CLIs listed included. The built-in list when it does not answer. */
+async function pmModels() {
+  try {
+    const { models } = await api('GET', '/api/pm/models', undefined, 3000); // the tool list waits for it
+    if (Array.isArray(models) && models.length && models.every((m) => typeof m === 'string')) return models;
+  } catch {
+    // an older backend, or none
+  }
+  return offeredPmModels({ local: HAS_LOCAL, claude2: HAS_CLAUDE2, opencode: HAS_OPENCODE });
+}
+
+/** Show current PM models in tools/list and simplify schemas for local runners. The SDK registers that handler on first use. */
+function configureToolList(mcp, lite) {
   const setHandler = mcp.server.setRequestHandler.bind(mcp.server);
   mcp.server.setRequestHandler = (schema, handler) => {
     if (schema !== ListToolsRequestSchema) return setHandler(schema, handler);
     return setHandler(schema, async (request, extra) => {
       const list = await handler(request, extra);
-      return { ...list, tools: list.tools.map((t) => ({ ...t, inputSchema: liteSchema(t.inputSchema) })) };
+      const models = list.tools.some((t) => t.name === 'set_pm_model') ? await pmModels() : [];
+      return { ...list, tools: list.tools.map((t) => {
+        let inputSchema = t.inputSchema;
+        if (t.name === 'set_pm_model') {
+          const props = inputSchema.properties;
+          inputSchema = { ...inputSchema, properties: { ...props, model: { type: 'string', description: props.model.description, enum: models } } };
+        }
+        return lite ? { ...t, inputSchema: liteSchema(inputSchema) } : { ...t, inputSchema };
+      }) };
     });
   };
 }
 
 const server = new McpServer({ name: 'anvil', version: '0.1.0' });
-if (process.env.ANVIL_SCHEMA_LITE === '1') liteToolList(server);
+configureToolList(server, process.env.ANVIL_SCHEMA_LITE === '1');
 
 // The runtimes whose MCP calls are gated here (they have no PreToolUse hook). agy is not in the list: see docs/usage-failover.md.
 const GATED_RUNTIMES = ['opencode', 'codex'];
@@ -187,8 +217,6 @@ async function gateCheck(name, args) {
 // when ANVIL_PM_PROJECTS is 1.
 const PROJECT_PM = process.env.ANVIL_PM_ROLE === 'project';
 const PROJECTS_ON = process.env.ANVIL_PM_PROJECTS === '1';
-// The game project this server works on, when a project PM's session starts it with ANVIL_GAME (see the game_* tools below).
-const GAME = String(process.env.ANVIL_GAME || '').trim();
 const PROJECT_TOOLS = new Set([
   'start_agent', 'stop_agent', 'send_to_agent', 'list_agents', 'read_agent', 'set_agent_effort', 'set_agent_chat',
   'show_image', 'send_file', 'needs_attention', 'pin_message', 'report_up', 'set_state_card',
@@ -198,8 +226,6 @@ const MAIN_ONLY = new Set(['ask_project_pm', 'project_state']);
 
 /** True when this server's profile offers the tool. Every doc_* tool is in the project set; the studio_* tools are the main PM's only. */
 function offered(name) {
-  // The game_* tools: the main PM's, and a project PM's only when ANVIL_GAME names its game (game_new is the main PM's).
-  if (name.startsWith('game_')) return name === 'game_new' ? !GAME && !PROJECT_PM : GAME !== '' || !PROJECT_PM;
   if (PROJECT_PM) return PROJECT_TOOLS.has(name) || name.startsWith('doc_');
   if (name.startsWith('studio_')) return true;
   if (name.startsWith('memory_')) return true; // the main PM only: the project PM set above has none of them
@@ -291,48 +317,51 @@ tool(
   },
 );
 
-tool(
-  'project_todos',
-  "List a project's to-dos (its Wrappit To do list). Open ones only, unless all is true.",
-  {
-    project: z.string().describe('Project name or path'),
-    all: z.boolean().optional().describe('true = include done and declined ones'),
-  },
-  async ({ project, all }) => {
-    const items = await api('GET', `/api/projects/todos?project=${enc(project)}${all ? '&all=1' : ''}`);
-    if (!items.length) return all ? 'No to-dos.' : 'No open to-dos.';
-    return items.map(todoLine).join('\n');
-  },
-);
+// The to-do lists are Wrappit's, so these tools need the wrappit command.
+if (HAS_WRAPPIT) {
+  tool(
+    'project_todos',
+    "List a project's to-dos (its Wrappit To do list). Open ones only, unless all is true.",
+    {
+      project: z.string().describe('Project name or path'),
+      all: z.boolean().optional().describe('true = include done and declined ones'),
+    },
+    async ({ project, all }) => {
+      const items = await api('GET', `/api/projects/todos?project=${enc(project)}${all ? '&all=1' : ''}`);
+      if (!items.length) return all ? 'No to-dos.' : 'No open to-dos.';
+      return items.map(todoLine).join('\n');
+    },
+  );
 
-tool(
-  'add_todo',
-  "Add a to-do to a project's Wrappit To do list.",
-  {
-    project: z.string().describe('Project name or path'),
-    text: z.string().describe('What to do, in one line'),
-  },
-  async ({ project, text }) => {
-    const items = await api('POST', '/api/projects/todos', { project, text });
-    return `Added to ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
-  },
-);
+  tool(
+    'add_todo',
+    "Add a to-do to a project's Wrappit To do list.",
+    {
+      project: z.string().describe('Project name or path'),
+      text: z.string().describe('What to do, in one line'),
+    },
+    async ({ project, text }) => {
+      const items = await api('POST', '/api/projects/todos', { project, text });
+      return `Added to ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
+    },
+  );
 
-tool(
-  'update_todo',
-  `Change a to-do: done, open (reopen), start, or decline (only ${ownerName()} declines one).`,
-  {
-    project: z.string().describe('Project name or path'),
-    id: z.string().describe('The to-do id, e.g. P3 or 3'),
-    state: z.enum(['done', 'open', 'start', 'decline']).describe('The new state'),
-    reason: z.string().optional().describe('Why (words for the record)'),
-  },
-  async ({ project, id, state, reason }) => {
-    const items = await api('POST', `/api/projects/todos/${enc(id)}`, { project, state, reason });
-    const past = { done: 'done', open: 'reopened', start: 'started', decline: 'declined' }[state];
-    return `P${String(id).replace(/^P/i, '')} ${past} in ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
-  },
-);
+  tool(
+    'update_todo',
+    `Change a to-do: done, open (reopen), start, or decline (only ${ownerName()} declines one).`,
+    {
+      project: z.string().describe('Project name or path'),
+      id: z.string().describe('The to-do id, e.g. P3 or 3'),
+      state: z.enum(['done', 'open', 'start', 'decline']).describe('The new state'),
+      reason: z.string().optional().describe('Why (words for the record)'),
+    },
+    async ({ project, id, state, reason }) => {
+      const items = await api('POST', `/api/projects/todos/${enc(id)}`, { project, state, reason });
+      const past = { done: 'done', open: 'reopened', start: 'started', decline: 'declined' }[state];
+      return `P${String(id).replace(/^P/i, '')} ${past} in ${project}. Open to-dos:\n${items.map(todoLine).join('\n') || '(none)'}`;
+    },
+  );
+}
 
 tool(
   'set_project_chat',
@@ -364,8 +393,9 @@ tool(
   'set_pm_model',
   'Change the model the Project Manager runs on. It switches after the reply in progress. A Fable model runs at low effort unless effort is given.',
   {
-    model: z.enum(PM_MODELS).describe(`The model: a Claude model, opencode/glm-5.3-flash-free, local/qwen4-35b-a3b (Qwen4 on the local GPU card; it wakes when chosen and sleeps after idle), a codex/ model (Codex), an agy/ model (Antigravity) or a claude2/<claude model> (the second Claude account, chosen by hand only when ${ownerName()} asks)`),
-    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, high for codex/ models, none for other claude models. opencode, local and agy models take none'),
+    // A model a CLI listed itself (server/carrier-models.js) is not in the built-in list: the backend checks it.
+    model: z.union([z.enum(ACCEPTED_PM_MODELS), z.string().regex(/^(codex|agy|muse)\/[a-z0-9][a-z0-9._-]{0,63}$/)]).describe(`The model: a Claude model such as claude-sonnet-5-6 or claude-opus-5-6, ${HAS_OPENCODE ? 'opencode/glm-5.3-flash-free, ' : ''}${HAS_LOCAL ? 'local/qwen4-35b-a3b (Qwen4 on the local GPU card; it wakes when chosen and sleeps after idle), ' : ''}a codex/ model (Codex) or an agy/ model (Antigravity)${HAS_CLAUDE2 ? `, or a ${CLAUDE2_WORDS}` : ''}`),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, medium for Claude Opus and Sonnet 5.6, high for codex/ models. Other Claude models use the CLI default. opencode, local and agy models take none'),
   },
   async ({ model, effort }) => {
     await api('PUT', '/api/pm/model', effort === undefined ? { model } : { model, effort });
@@ -385,7 +415,7 @@ tool(
 
 tool(
   'create_project',
-  'Create a new project (a Wrappit repo in the projects folder).',
+  'Create a new project: a folder with its own git repo in the projects folder.',
   {
     name: z.string().describe('Lowercase letters, digits and dashes, starting with a letter or digit'),
     description: z.string().optional().describe('One line about what the project is'),
@@ -415,9 +445,9 @@ tool(
     project: z.string().describe('Project name or path'),
     task: z.string().describe('The whole job: goal, what done looks like, constraints'),
     mode: z.enum(['headed', 'headless']).optional().describe(`headed = a terminal ${ownerName()} can watch (default); headless = one-shot job`),
-    model: z.string().optional().describe(`Model id: Claude (default from settings), an agy/* model such as agy/gemini-4-neon-high, a codex/* model such as codex/gpt-6.2-astra, or claude2/<claude model> such as claude2/claude-opus-5-5 (the second Claude account, chosen by hand only when ${ownerName()} asks). Left out while the PM runs on Codex or agy, the agent runs on the PM's own carrier. If Claude is out of usage, the model is swapped and the result says so`),
+    model: z.string().optional().describe(`Model id: Claude (default from settings), for example claude-sonnet-5-6 or claude-opus-5-6, an agy/* model such as agy/gemini-4-neon-high, or a codex/* model such as codex/gpt-6.2-astra${HAS_CLAUDE2 ? `, or a ${CLAUDE2_WORDS}` : ''}. Left out while the PM runs on Codex or agy, the agent runs on the PM's own carrier. If Claude is out of usage, the model is swapped and the result says so`),
     name: z.string().optional().describe('Agent name; default <project>-<n>'),
-    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, none for other claude models. opencode and agy/* models take none'),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Thinking effort. Default: low for Fable, medium for Claude Opus and Sonnet 5.6. Other Claude models use the CLI default. opencode and agy/* models take none'),
     chat: z.string().optional().describe(`The chat the agent belongs to: its events, pictures and files go there. A doc id or doc title, or "pm" for the PM tab. Default: the chat ${ownerName()} is talking in (the one this turn was sent from), else the project default, else the PM tab`),
   },
   async ({ project, task, mode, model, name, effort, chat }) => {
@@ -538,7 +568,7 @@ tool(
 
 tool(
   'pin_message',
-  `Pin your reply in this turn to the top of ${ownerName()}'s chat, so he can find it again from the Pinned pill (for example when he asks you to keep instructions, a decision or a link). summary: one short line naming what is pinned. text (optional): the full content when it is too long to say; it is shown and pinned in ${ownerName()}'s chat as its own message and never spoken, so use it when ${ownerName()} is driving.`,
+  `Pin your reply in this turn to the top of ${ownerName()}'s chat, so he can find it again from the Pinned pill (for example when he asks you to keep instructions, a decision or a link). summary: one short line naming what is pinned. text (optional): the full content when it is too long to say; it is shown and pinned in ${ownerName()}'s chat as its own message and never spoken.`,
   {
     summary: z.string().describe('One short line naming what is pinned'),
     text: z.string().optional().describe(`The full content to pin when it is too long to say. It is shown and pinned in ${ownerName()}'s chat and never spoken.`),
@@ -613,112 +643,114 @@ tool(
 );
 
 // ---- desktop control: the PM sees and drives the owner's X desktop through the backend's /api/desktop routes ----
+// Offered only where the backend says it can work (server/extras.js).
+if (HAS_DESKTOP) {
+  /** A pixel coordinate in the latest screenshot's image (whole number, 0 or more). */
+  const coord = (axis) => z.number().int().min(0).describe(`${axis} in the pixels of the latest screenshot`);
 
-/** A pixel coordinate in the latest screenshot's image (whole number, 0 or more). */
-const coord = (axis) => z.number().int().min(0).describe(`${axis} in the pixels of the latest screenshot`);
+  /** The reply for a desktop action: the backend's one-line log entry of what it did. */
+  const didText = (data) => (data && data.did) || 'Done.';
 
-/** The reply for a desktop action: the backend's one-line log entry of what it did. */
-const didText = (data) => (data && data.did) || 'Done.';
+  tool(
+    'desktop_screenshot',
+    `Take a screenshot of ${ownerName()}'s desktop and save it. Read the saved file to see it. Take a new one before each click or double-click.`,
+    {
+      monitor: z.string().optional().describe("Screen name (HDMI-0, DP-2, HDMI-1) or 'all'; default is the main screen"),
+      show: z.boolean().optional().describe(`true = also show the picture to ${ownerName()} in his transcript`),
+      caption: z.string().optional().describe('Caption for the shown picture, one line'),
+    },
+    async ({ monitor, show, caption }) => {
+      const data = await api('POST', '/api/desktop/screenshot', { monitor, show, caption });
+      return `Screenshot saved: ${data.path} (${data.imageWidth}x${data.imageHeight} of ${data.monitor}). `
+        + "Read it to see the screen. Click coordinates are in this image's pixels."
+        + (data.shown ? ` Shown to ${ownerName()}.` : '');
+    },
+  );
 
-tool(
-  'desktop_screenshot',
-  `Take a screenshot of ${ownerName()}'s desktop and save it. Read the saved file to see it. Take a new one before each click or double-click.`,
-  {
-    monitor: z.string().optional().describe("Screen name (HDMI-0, DP-2, HDMI-1) or 'all'; default is the main screen"),
-    show: z.boolean().optional().describe(`true = also show the picture to ${ownerName()} in his transcript`),
-    caption: z.string().optional().describe('Caption for the shown picture, one line'),
-  },
-  async ({ monitor, show, caption }) => {
-    const data = await api('POST', '/api/desktop/screenshot', { monitor, show, caption });
-    return `Screenshot saved: ${data.path} (${data.imageWidth}x${data.imageHeight} of ${data.monitor}). `
-      + "Read it to see the screen. Click coordinates are in this image's pixels."
-      + (data.shown ? ` Shown to ${ownerName()}.` : '');
-  },
-);
+  tool(
+    'desktop_click',
+    `Click on ${ownerName()}'s desktop. x and y are in the pixels of the latest screenshot. Needs a fresh screenshot first.`,
+    {
+      x: coord('x'),
+      y: coord('y'),
+      button: z.enum(['left', 'right', 'middle']).optional().describe('Mouse button; default left'),
+    },
+    async ({ x, y, button }) => didText(await api('POST', '/api/desktop/click', { x, y, button })),
+  );
 
-tool(
-  'desktop_click',
-  `Click on ${ownerName()}'s desktop. x and y are in the pixels of the latest screenshot. Needs a fresh screenshot first.`,
-  {
-    x: coord('x'),
-    y: coord('y'),
-    button: z.enum(['left', 'right', 'middle']).optional().describe('Mouse button; default left'),
-  },
-  async ({ x, y, button }) => didText(await api('POST', '/api/desktop/click', { x, y, button })),
-);
+  tool(
+    'desktop_double_click',
+    `Double-click on ${ownerName()}'s desktop at x and y (pixels of the latest screenshot). Needs a fresh screenshot first.`,
+    { x: coord('x'), y: coord('y') },
+    async ({ x, y }) => didText(await api('POST', '/api/desktop/double_click', { x, y })),
+  );
 
-tool(
-  'desktop_double_click',
-  `Double-click on ${ownerName()}'s desktop at x and y (pixels of the latest screenshot). Needs a fresh screenshot first.`,
-  { x: coord('x'), y: coord('y') },
-  async ({ x, y }) => didText(await api('POST', '/api/desktop/double_click', { x, y })),
-);
+  tool(
+    'desktop_move',
+    `Move the mouse on ${ownerName()}'s desktop to x and y (pixels of the latest screenshot). Does not click.`,
+    { x: coord('x'), y: coord('y') },
+    async ({ x, y }) => didText(await api('POST', '/api/desktop/move', { x, y })),
+  );
 
-tool(
-  'desktop_move',
-  `Move the mouse on ${ownerName()}'s desktop to x and y (pixels of the latest screenshot). Does not click.`,
-  { x: coord('x'), y: coord('y') },
-  async ({ x, y }) => didText(await api('POST', '/api/desktop/move', { x, y })),
-);
+  tool(
+    'desktop_scroll',
+    `Scroll on ${ownerName()}'s desktop. Optionally move to x and y first. Needs a fresh screenshot.`,
+    {
+      direction: z.enum(['up', 'down', 'left', 'right']).describe('Which way to scroll'),
+      amount: z.number().int().min(1).max(20).optional().describe('Wheel steps, 1 to 20; default 3'),
+      x: coord('x').optional(),
+      y: coord('y').optional(),
+    },
+    async ({ direction, amount, x, y }) => didText(await api('POST', '/api/desktop/scroll', { direction, amount, x, y })),
+  );
 
-tool(
-  'desktop_scroll',
-  `Scroll on ${ownerName()}'s desktop. Optionally move to x and y first. Needs a fresh screenshot.`,
-  {
-    direction: z.enum(['up', 'down', 'left', 'right']).describe('Which way to scroll'),
-    amount: z.number().int().min(1).max(20).optional().describe('Wheel steps, 1 to 20; default 3'),
-    x: coord('x').optional(),
-    y: coord('y').optional(),
-  },
-  async ({ direction, amount, x, y }) => didText(await api('POST', '/api/desktop/scroll', { direction, amount, x, y })),
-);
+  tool(
+    'desktop_type',
+    `Type text into the focused window on ${ownerName()}'s desktop. For a password field, set password to true and owner_said to ${ownerName()}'s own words from this task that ask for it. A password is never logged.`,
+    {
+      text: z.string().min(1).max(2000).describe('The text to type'),
+      password: z.boolean().optional().describe('true only when typing a password'),
+      owner_said: z.string().optional().describe(`${ownerName()}'s own words, quoted, that ask for the password (needed with password)`),
+      [LEGACY_SAID_KEY]: z.string().optional().describe('The same as owner_said (the older name, still accepted).'),
+    },
+    async (args) => {
+      const said = args.owner_said !== undefined ? args.owner_said : args[LEGACY_SAID_KEY];
+      return didText(await api('POST', '/api/desktop/type', { text: args.text, password: args.password, owner_said: said }));
+    },
+  );
 
-tool(
-  'desktop_type',
-  `Type text into the focused window on ${ownerName()}'s desktop. For a password field, set password to true and owner_said to ${ownerName()}'s own words from this task that ask for it. A password is never logged.`,
-  {
-    text: z.string().min(1).max(2000).describe('The text to type'),
-    password: z.boolean().optional().describe('true only when typing a password'),
-    owner_said: z.string().optional().describe(`${ownerName()}'s own words, quoted, that ask for the password (needed with password)`),
-    [LEGACY_SAID_KEY]: z.string().optional().describe('The same as owner_said (the older name, still accepted).'),
-  },
-  async (args) => {
-    const said = args.owner_said !== undefined ? args.owner_said : args[LEGACY_SAID_KEY];
-    return didText(await api('POST', '/api/desktop/type', { text: args.text, password: args.password, owner_said: said }));
-  },
-);
+  tool(
+    'desktop_key',
+    `Press keys on ${ownerName()}'s desktop, e.g. Return, ctrl+l or ctrl+shift+t. Several keys go in one string, separated by spaces.`,
+    { combo: z.string().min(1).describe('The key or keys to press') },
+    async ({ combo }) => didText(await api('POST', '/api/desktop/key', { combo })),
+  );
 
-tool(
-  'desktop_key',
-  `Press keys on ${ownerName()}'s desktop, e.g. Return, ctrl+l or ctrl+shift+t. Several keys go in one string, separated by spaces.`,
-  { combo: z.string().min(1).describe('The key or keys to press') },
-  async ({ combo }) => didText(await api('POST', '/api/desktop/key', { combo })),
-);
+  tool(
+    'desktop_open',
+    `Open a web link or an app on ${ownerName()}'s desktop. target is an http or https link, or an app name such as chrome, files or terminal.`,
+    {
+      target: z.string().min(1).describe('A web link, or an app name'),
+      app: z.string().optional().describe('For a link: the browser, chrome or firefox; default is the system browser'),
+    },
+    async ({ target, app }) => didText(await api('POST', '/api/desktop/open', { target, app })),
+  );
 
-tool(
-  'desktop_open',
-  `Open a web link or an app on ${ownerName()}'s desktop. target is an http or https link, or an app name such as chrome, files or terminal.`,
-  {
-    target: z.string().min(1).describe('A web link, or an app name'),
-    app: z.string().optional().describe('For a link: the browser, chrome or firefox; default is the system browser'),
-  },
-  async ({ target, app }) => didText(await api('POST', '/api/desktop/open', { target, app })),
-);
-
-tool(
-  'desktop_save_clipboard',
-  `Save what is on ${ownerName()}'s clipboard to one to four files, then clear the clipboard. Paths must be absolute and under /home or /root. An existing file is backed up first. The text is never shown in the reply.`,
-  {
-    paths: z.array(z.string().min(1)).min(1).max(4).describe('Absolute file paths to save the clipboard text to'),
-  },
-  async ({ paths }) => {
-    const data = await api('POST', '/api/desktop/save_clipboard', { paths });
-    const saved = data.saved || [];
-    const backups = data.backups || [];
-    return `Saved the clipboard (${data.chars} characters) to ${saved.join(', ')}.`
-      + (backups.length ? ` Earlier copies kept: ${backups.join(', ')}.` : '');
-  },
-);
+  tool(
+    'desktop_save_clipboard',
+    `Save what is on ${ownerName()}'s clipboard to one to four files, then clear the clipboard. Paths must be absolute and under /home or /root. An existing file is backed up first. The text is never shown in the reply.`,
+    {
+      paths: z.array(z.string().min(1)).min(1).max(4).describe('Absolute file paths to save the clipboard text to'),
+    },
+    async ({ paths }) => {
+      const data = await api('POST', '/api/desktop/save_clipboard', { paths });
+      const saved = data.saved || [];
+      const backups = data.backups || [];
+      return `Saved the clipboard (${data.chars} characters) to ${saved.join(', ')}.`
+        + (backups.length ? ` Earlier copies kept: ${backups.join(', ')}.` : '');
+    },
+  );
+}
 
 // ---- shared docs: the Word-style doc the owner and the PM edit together. The PM's edits show live in the owner's doc, labelled PM.
 // The owner's edits reach the PM as a digest. doc is the doc's id or title; left out, it means the only doc. ----
@@ -1188,70 +1220,6 @@ tool(
     await api('POST', `/api/iterations/${enc(v.id)}/show`, {});
     return `Showing the "${v.name}" iteration viewer to ${ownerName()}.`;
   }
-);
-
-/**
- * Game Studio (server/studio/game.mjs): the game projects' Blockout docs, by address. The main PM sees every game. With ANVIL_GAME
- * set (a project PM's session), the tools work on that game only: a game argument for another one is refused, game_new is not
- * offered, and game_tell sends up to the main PM. Each call is one small request.
- */
-const GAME_STATUS = z.enum(['todo', 'draft', 'done']);
-// The game argument stays in every schema, so a project PM naming another game is refused by gameFor, not dropped by the schema.
-const gameArg = { game: z.string().optional().describe(GAME ? 'Only this game' : `Game id or name (default: the game ${ownerName()} has selected)`) };
-/** The request fields that say which game: ANVIL_GAME when it is set (another game is refused), else the game given. */
-function gameFor(args) {
-  if (!GAME) return { game: args.game };
-  if (args.game && args.game !== GAME) throw new Error(`This PM works on ${GAME} only.`);
-  return { game: GAME };
-}
-
-tool(
-  'game_where',
-  'Find where a Game Studio thing goes: the best Blockout slot (add, or update an existing item), its section, and up to 3 neighbours with addresses. Tiny reply; use before game_set.',
-  { query: z.string().describe('What the thing is, in a few words'), ...gameArg },
-  async (args) => (await api('POST', '/api/studio/game/where', { ...gameFor(args), query: args.query })).text,
-);
-
-tool(
-  'game_get',
-  'Read one Game Studio address: blockout (sections), blockout/<section> (items, no text), blockout/<section>/<item> (text), checks/<stage> (stage checks) or checks/<stage>/<check>.',
-  { address: z.string().describe('blockout, blockout/<section> or blockout/<section>/<item>'), ...gameArg },
-  async (args) => (await api('POST', '/api/studio/game/get', { ...gameFor(args), address: args.address })).text,
-);
-
-tool(
-  'game_set',
-  'Add or update one Game Studio item (blockout/<section>/<item>), or set a stage check (checks/<stage>/<check>: status todo or done, text). One-line reply.',
-  {
-    address: z.string().describe('blockout/<section>/<item>, or checks/<stage>/<check>'),
-    title: z.string().optional().describe('The item title'),
-    text: z.string().optional().describe('The item text'),
-    status: GAME_STATUS.optional().describe('todo, draft or done'),
-    append: z.boolean().optional().describe('Add the text to the end instead of replacing it'),
-    ...gameArg,
-  },
-  async (args) => (await api('POST', '/api/studio/game/set', { ...gameFor(args), address: args.address, title: args.title, text: args.text, status: args.status, append: args.append })).text,
-);
-
-tool(
-  'game_new',
-  'Start a Game Studio project from the Blockout template. It becomes the selected game.',
-  { name: z.string().describe('The game name') },
-  async (args) => (await api('POST', '/api/studio/game/new', { name: args.name })).text,
-);
-
-tool(
-  'game_tell',
-  "Send a short message (500 characters at most) to a game project's PM. Inside a project (ANVIL_GAME), it goes up to the main PM instead.",
-  { text: z.string().describe('The message, short and plain'), ...gameArg },
-  async (args) => (await api('POST', '/api/studio/game/tell', { ...gameFor(args), text: args.text, from: GAME ? 'project' : 'main' })).text,
-);
-
-tool(
-  'game_inbox',
-  'Read the last messages of a game project, as "#3 main>proj 12:04 text" lines. Default 5, at most 10.',
-  { n: z.number().int().min(1).max(10).optional().describe('How many (default 5)'), ...gameArg },
-  async (args) => (await api('POST', '/api/studio/game/inbox', { ...gameFor(args), n: args.n })).text,
 );
 
 /**

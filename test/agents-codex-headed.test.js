@@ -114,13 +114,10 @@ before(async () => {
       ANVIL_GUEST_PORT: 'off',
     },
     usageSources: {
-      claudeCredentials: path.join(S.root, 'no-claude'),
       openrouterKeyFiles: [path.join(S.root, 'no-or')],
       runpodKeyFile: path.join(S.root, 'no-rp'),
       elevenlabsKeyFile: path.join(S.root, 'no-el'),
-      opencodeBin: path.join(S.root, 'no-oc'),
       opencodeConfigs: [],
-      metaKeyFile: path.join(S.root, 'no-meta'),
       nvidiaSmi: path.join(S.root, 'no-smi'),
       agyBin: path.join(S.root, 'no-agy'),
       codexBin: path.join(S.root, 'no-codex'),
@@ -131,7 +128,7 @@ before(async () => {
   S.events = [];
   S.updates = [];
   S.handle.ctx.bus.on('agent.event', (e) => S.events.push(e));
-  S.handle.ctx.bus.on('agent.update', (a) => S.updates.push({ id: a.id, status: a.status, attention: a.attention }));
+  S.handle.ctx.bus.on('agent.update', (a) => S.updates.push({ id: a.id, status: a.status, attention: a.attention, pmNotified: a.pmNotified }));
 });
 
 after(async () => {
@@ -245,6 +242,25 @@ test('headed codex: PermissionRequest -> attention with the command and an atten
   assert.deepEqual(seen(id).filter((s) => s !== 'starting'), ['working', 'attention', 'working', 'waiting']);
   assert.equal(eventsOf(id, 'finished').length, 1);
   await api('POST', `/api/agents/${id}/stop`);
+});
+
+test('headed codex: repeated permission requests reach the PM until automatic events are disabled', async (t) => {
+  const { agents, pm, settings } = S.handle.ctx;
+  const { id } = (await startHeaded('APPROVE it')).body;
+  t.after(() => api('POST', `/api/agents/${id}/stop`));
+  t.after(() => settings.update({ pm: { autoEvents: true } }));
+  const first = await untilStatus(id, 'attention');
+  const repeat = () => agents.handleHook('PermissionRequest', { anvilAgentId: id, tool_input: { command: 'npm run build' } });
+  repeat();
+  settings.update({ pm: { autoEvents: false } });
+  repeat();
+  const prompts = S.updates.filter((u) => u.id === id && u.status === 'attention');
+  assert.deepEqual(prompts.map((u) => u.pmNotified), [true, true, false]);
+  const events = pm.transcript().filter((e) => e.role === 'event' && e.text.includes(id));
+  assert.deepEqual(events.map((e) => e.text.split('\n')[1]), [first.attention, 'Codex wants to run: npm run build']);
+  const pending = await agentById(id);
+  assert.equal(pending.status, 'attention', 'nothing answered the prompt');
+  assert.equal(pending.pmNotified, undefined, 'delivery belongs to the update, not the saved agent');
 });
 
 test('headed codex: the attention text is hard-clipped', async () => {

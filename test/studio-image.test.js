@@ -483,7 +483,7 @@ test('image_look: the registry command hands back text and one picture, within 1
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString() || 'null');
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}'); // the tool list asks for the PM models with no body
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (body.name === 'image_look') res.end(JSON.stringify({ ok: true, result: 'Picture "T" 16x16.', images: [{ label: 'whole', mime: 'image/png', data: png.toString('base64') }] }));
       else if (body.name === 'image_get') res.end(JSON.stringify({ ok: true, result: 'Too big.', images: [{ mime: 'image/png', data: big.toString('base64') }, { mime: 'text/html', data: 'PGI+' }] }));

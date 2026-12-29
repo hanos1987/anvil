@@ -280,6 +280,75 @@ test('a message waits while the card wakes, and goes out once the wake is done',
   }
 });
 
+function pendingAlerts(t) {
+  const ids = ['a-000001', 'a-000002', 'a-000003', 'a-000004'];
+  const h = require('./fake/agent-alerts')(ids.map((id) => ({ id, name: id })));
+  t.after(() => h.pm.shutdown());
+  const alerts = [];
+  h.bus.on('agent.update', (a) => { if (a.pmNotified === false) alerts.push(a); });
+  return { ...h, ids, alerts };
+}
+
+test('agent alerts: failed local wake surfaces only current unanswered requests, retaining metadata', async (t) => {
+  const { agents, pm, settings, ask, finish, ids: [a, b, c, d], alerts } = pendingAlerts(t);
+  ask(a, 'build');
+  ask(a, 'build');
+  agents.handleHook('SessionStart', { anvilAgentId: a, session_id: 'new-session' });
+  ask(b, 'answered');
+  agents.handleHook('PostToolUse', { anvilAgentId: b });
+  ask(c, 'first');
+  ask(c, 'replacement');
+  ask(d, 'again');
+  agents.handleHook('Interrupt', { anvilAgentId: d });
+  assert.equal(pm.status().status, 'starting');
+  assert.deepEqual(alerts, []);
+  settings.autoEvents = false;
+  ask(d, 'again'); // Even identical text is a new request after resolution. It already alerted directly.
+  assert.deepEqual(alerts.map((x) => x.id), [d]);
+  await finish({ ok: false, text: 'No room for the local model.' });
+  assert.deepEqual(alerts.map((x) => x.id).sort(), [a, c, d]);
+  assert.equal(alerts.find((x) => x.id === a).sessionId, 'new-session');
+  assert.equal(alerts.find((x) => x.id === c).attention, 'Codex wants to run: replacement');
+  assert.equal(pm.status().queue, 1, 'the merged PM event is still queued for retry');
+  assert.equal(pm.transcript().filter((e) => e.role === 'event').length, 6, 'no new PM events on fallback');
+});
+
+test('agent alerts: successful local wake delivers the event without a manual alert', async (t) => {
+  const { pm, ask, finish, ids: [id], alerts } = pendingAlerts(t);
+  ask(id, 'build on wake');
+  await finish(OK_WAKE);
+  await until(() => pm.transcript().some((e) => e.role === 'pm' && e.text.includes('build on wake')), 'fake PM reply');
+  assert.deepEqual(alerts, []);
+});
+
+test('agent alerts: a stale wake cannot clear a newer wake or alert for its request', async (t) => {
+  const { pm, ask, finish, ids: [id, queued], alerts } = pendingAlerts(t);
+  ask(id, 'first');
+  ask(queued, 'still waiting');
+  pm.restart();
+  ask(id, 'second');
+  await finish({ ok: false });
+  assert.equal(pm.status().status, 'starting');
+  assert.deepEqual(alerts, []);
+  await finish(new Error('wake rejected'));
+  assert.deepEqual(alerts.map((a) => a.attention).sort(), ['Codex wants to run: second', 'Codex wants to run: still waiting']);
+});
+
+test('agent alerts: a replacement wake that succeeds or starts with a discarded queue stays quiet', async (t) => {
+  const { pm, ask, finish, ids: [id], alerts } = pendingAlerts(t);
+  ask(id, 'kept');
+  pm.restart();
+  await finish({ ok: false });
+  await finish(OK_WAKE);
+  await until(() => pm.transcript().some((e) => e.role === 'pm' && e.text.includes('kept')), 'reply after restart');
+  pm.restart();
+  ask(id, 'discarded');
+  pm.stop();
+  await finish({ ok: false });
+  await finish({ ok: false });
+  assert.deepEqual(alerts, []);
+});
+
 test('a blocked wake keeps the message queued, and the next message tries the wake again', async () => {
   const h = setup();
   try {

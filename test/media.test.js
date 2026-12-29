@@ -120,6 +120,7 @@ test('raw: 200 whole file with the headers, and the content type rules', (t) => 
   assert.equal(r.status, 200);
   assert.deepEqual(r.headers, {
     'Accept-Ranges': 'bytes',
+    ETag: `"${last.id}-${MB}"`,
     'Content-Type': 'video/webm',
     'X-Content-Type-Options': 'nosniff',
     'Content-Length': MB,
@@ -177,6 +178,21 @@ test('raw: a range gives 206 with the slice, Content-Range and Content-Length; t
   assert.equal(ignored.status, 200, 'several ranges get the whole file');
   assert.equal(ignored.headers['Content-Length'], MB);
   assert.equal(ignored.headers['Content-Range'], undefined);
+});
+
+test('raw: If-Range with this copy\'s ETag keeps the range; any other one sends the whole file', (t) => {
+  const s = setup();
+  t.after(() => s.cleanup());
+  const { id } = uploadAll(s.files, 'clip.mp4', crypto.randomBytes(1000), 'video/mp4');
+  const { ETag } = s.files.raw(id).headers;
+  const same = s.files.raw(id, 'bytes=400-', ETag);
+  assert.equal(same.status, 206);
+  assert.equal(same.headers['Content-Range'], 'bytes 400-999/1000');
+  assert.equal(same.headers.ETag, ETag);
+  const other = s.files.raw(id, 'bytes=400-', '"another"');
+  assert.equal(other.status, 200);
+  assert.equal(other.headers['Content-Length'], 1000);
+  assert.equal(s.files.raw(id, undefined, ETag).status, 200, 'no range asked, so the whole file');
 });
 
 test('raw: a range past the end gives 416 with bytes */size; a missing or unfinished file gives 404', (t) => {

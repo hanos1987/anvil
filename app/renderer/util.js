@@ -161,6 +161,30 @@ window.A = window.A || {};
     return t;
   };
 
+  // ---- copying --------------------------------------------------------------------------------
+  // Copies without navigator.clipboard, which a browser leaves out on a plain http address that is not localhost. An off-screen
+  // read-only box holds the text only while the copy runs. It is emptied and removed in the finally, so no copy of a key stays
+  // on the page. It takes the focus, so the caller gives that back. Returns whether the browser said the copy worked.
+  A.copyThroughTextarea = (text) => {
+    const ta = document.createElement('textarea');
+    ta.readOnly = true;
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0';
+    document.body.append(ta);
+    try {
+      ta.value = text;
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      ta.value = '';
+      ta.remove();
+    }
+  };
+
   // ---- modal ----------------------------------------------------------------------------------
   // A.modal({ title, body: Node, wide, onClose }) -> { close, root }. Esc and backdrop click close it.
   A.modal = ({ title, body, wide, onClose }) => {

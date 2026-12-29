@@ -1,9 +1,10 @@
 'use strict';
 // Anvil renderer: inline players for audio and video files in the transcript. A file the player takes (kindOf) shows a
 // player instead of its chip: audio gets one compact row, video a 16:9 box with a control bar and a big play button
-// while paused. The download button is the chip's tap (A.files.download). The media is read from the backend's raw
-// route with the token in the query, because a media element cannot send headers. A player that cannot play swaps for
-// a line and the download button. Nothing plays on its own. Loaded after files.js and before pm.js.
+// while paused. The download button is the chip's tap (A.files.attach). The media is read from the backend's raw
+// route with the token in the query, because a media element cannot send headers. A player whose connection broke loads
+// again by itself and goes on where it was. One that cannot play swaps for a line, a Try again and the download button.
+// Nothing plays on its own. Loaded after files.js and before pm.js.
 (function (A) {
   const AUDIO_EXT = ['.mp3', '.wav', '.ogg', '.m4a', '.flac'];
   const VIDEO_EXT = ['.mp4', '.webm', '.mov'];
@@ -59,24 +60,23 @@
   // A round button with an icon. Its hit area is 40 px (see chat.css).
   const button = (cls, label, ico) => A.el('button', { class: 'media-btn ' + cls, type: 'button', title: label, 'aria-label': label }, ico);
 
-  // The file's name and size above the player, like the chip's text.
-  const head = (file) => A.el('div', { class: 'media-head' },
-    A.el('span', { class: 'media-name', text: file.name || 'file' }),
-    A.el('span', { class: 'media-size', text: A.files.size(file.bytes) }));
-
-  // The download button: the chip's tap. It is busy while the file is fetched. onDownload defaults to A.files.download.
-  function downloadBtn(file, onDownload) {
-    const btn = button('media-dl', 'Download ' + (file.name || 'file'), A.icon('download', 18));
-    btn.addEventListener('click', async () => {
-      if (btn.classList.contains('busy')) return;
-      btn.classList.add('busy');
-      try { await (onDownload || A.files.download)(file.id); } finally { btn.classList.remove('busy'); }
-    });
-    return btn;
+  // The file's name and size above the player, like the chip's text, and the download button that goes with it. The size gives
+  // way to the percent while the file is fetched, and a Retry button shows when it stopped.
+  function headAndDownload(file) {
+    const label = A.el('span', { class: 'media-size' });
+    const retry = A.el('button', { class: 'dl-retry', type: 'button', text: 'Retry' });
+    const dl = button('media-dl', 'Download ' + (file.name || 'file'), A.icon('download', 18));
+    A.files.attach(dl, file, label, retry);
+    return { head: A.el('div', { class: 'media-head' }, A.el('span', { class: 'media-name', text: file.name || 'file' }), label, retry), dl };
   }
 
-  // The player for one audio or video file, as an element for the transcript. onDownload (optional) saves the file.
-  function player(file, onDownload) {
+  // How often a player loads again by itself, and the waits before it. A broken connection (2) gets all of them. "Not
+  // supported" (4) is also what a refused first request looks like, so it gets one. A file that does not decode (3) gets none.
+  const RELOAD_WAITS = [1000, 3000, 6000];
+  const RELOADS = { 2: RELOAD_WAITS.length, 4: 1 };
+
+  // The player for one audio or video file, as an element for the transcript.
+  function player(file) {
     const video = kindOf(file) === 'video';
     // Nothing is fetched until the player comes near the screen (A.onScreen), so a long chat does not pull every file on open.
     // Until then the element has no source; Play sets it at once. Without IntersectionObserver the source is set now.
@@ -95,7 +95,7 @@
     const time = A.el('span', { class: 'media-time' });
     const muteBtn = button('media-mute', 'Mute', A.icon('speaker', 18));
     const vol = A.el('input', { class: 'media-vol', type: 'range', min: '0', max: '1', step: '0.05', value: '1', 'aria-label': 'Volume' });
-    const dl = downloadBtn(file, onDownload);
+    const { head, dl } = headAndDownload(file);
     // Video only: the big play button in the middle while paused, and the full screen button on the bar.
     const bigBtn = video ? button('media-big', 'Play', icon('play')) : null;
     const fsBtn = video ? button('media-fs', 'Full screen', icon('expand')) : null;
@@ -104,24 +104,44 @@
       ? A.el('div', { class: 'media-box', tabindex: '0', 'aria-label': 'Video player' }, media, bigBtn,
         A.el('div', { class: 'media-bar' }, seek, playBtn, time, muteBtn, vol, fsBtn, dl))
       : A.el('div', { class: 'media-row', tabindex: '0', 'aria-label': 'Audio player' }, media, playBtn, seek, time, muteBtn, vol, dl);
-    const wrap = A.el('div', { class: 'media-player ' + (video ? 'media-video' : 'media-audio') }, head(file), body);
+    const wrap = A.el('div', { class: 'media-player ' + (video ? 'media-video' : 'media-audio') }, head, body);
 
-    // Swaps the player for a line and the download button, once. The media stops first.
+    // Swaps the player for a line, a Try again and the download button, once. The media stops first.
     let failed = false;
     function swap() {
       if (failed) return;
       failed = true;
       media.pause();
-      wrap.replaceWith(A.el('div', { class: 'media-fail' }, head(file),
+      const again = A.el('button', { class: 'dl-retry', type: 'button', text: 'Try again' });
+      const parts = headAndDownload(file);
+      const card = A.el('div', { class: 'media-fail' }, parts.head,
         A.el('div', { class: 'media-fail-row' },
-          A.el('span', { class: 'media-fail-text', text: "Can't play this in Anvil. Download it instead." }), downloadBtn(file, onDownload))));
+          A.el('span', { class: 'media-fail-text', text: "Can't play this in Anvil. Download it instead." }), again, parts.dl));
+      again.addEventListener('click', () => card.replaceWith(player(file)));
+      wrap.replaceWith(card);
     }
-    // A play() that fails swaps the player, except one a pause interrupted on purpose.
-    const broke = (err) => { if (!(err && err.name === 'AbortError')) swap(); };
+    // A play() that fails swaps the player, except one a pause interrupted on purpose. A source that failed has media.error
+    // set, and its error event decides.
+    const broke = (err) => { if (!(err && err.name === 'AbortError') && !media.error) swap(); };
+
+    // The error event: loads the file again after a short wait and goes on at the same second, or swaps the player.
+    let reloads = 0;
+    let wanted = false;      // the owner pressed Play and has not paused since
+    function onError() {
+      if (failed) return;
+      if (reloads >= ((media.error && RELOADS[media.error.code]) || 0)) { swap(); return; }
+      const at = media.currentTime;
+      setTimeout(() => {
+        media.addEventListener('loadedmetadata', () => { if (at) media.currentTime = at; }, { once: true });
+        media.load();
+        if (wanted) { const p = media.play(); if (p && p.catch) p.catch(() => {}); }
+      }, RELOAD_WAITS[reloads++]);
+    }
 
     // Play and pause, from the buttons, a click on the picture, or the space bar on the focused player.
     function toggle() {
-      if (!media.paused) { media.pause(); return; }
+      if (!media.paused) { wanted = false; media.pause(); return; }
+      wanted = true;
       source();
       const p = media.play();
       if (p && p.catch) p.catch(broke);
@@ -139,8 +159,10 @@
       }
     }
 
-    // The time: "m:ss / m:ss" (the length is 0 until the file says what it is).
-    const showTime = () => { time.textContent = clock(media.currentTime) + ' / ' + clock(media.duration); };
+    // The time: "m:ss / m:ss" (the length is 0 until the file says what it is), or Loading while playback waits for data.
+    let loading = false;
+    const showTime = () => { time.textContent = loading ? 'Loading' : clock(media.currentTime) + ' / ' + clock(media.duration); };
+    const setLoading = (on) => { loading = on; showTime(); };
 
     // The volume: the range follows the element, and the mute button shows a speaker with or without a cross.
     function volSync() {
@@ -174,8 +196,13 @@
     // The media events and the controls.
     media.addEventListener('play', sync);
     media.addEventListener('pause', sync);
+    // A pause from outside the page (a headset button, the lock screen) counts too.
+    media.addEventListener('pause', () => { if (media.paused) wanted = false; });
     media.addEventListener('ended', sync);
-    media.addEventListener('error', swap);
+    media.addEventListener('ended', () => { wanted = false; });
+    media.addEventListener('error', onError);
+    media.addEventListener('waiting', () => setLoading(true));
+    for (const ev of ['playing', 'canplay', 'pause', 'error']) media.addEventListener(ev, () => setLoading(false));
     media.addEventListener('loadedmetadata', () => {
       seek.max = Number.isFinite(media.duration) ? media.duration : 0;
       showTime();

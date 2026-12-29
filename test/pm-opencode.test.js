@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { tempDir } = require('./fake/temp-dir');
 const { EventEmitter } = require('node:events');
 const pmModule = require('../server/pm.js');
 const unreadModule = require('../server/unread.js');
@@ -23,7 +24,7 @@ let harness;
 
 /** A PM set to the opencode model, with the fake runner from config.opencodeBin. */
 function setup(pmOverrides = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-oc-test-'));
+  const home = tempDir('anvil-oc-test-');
   const bus = new EventEmitter();
   let settings = { pm: { model: 'opencode/glm-5.3-flash-free', autoEvents: true, driving: false, digestMinutes: 0, ...pmOverrides } };
   const ctx = {

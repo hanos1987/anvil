@@ -8,7 +8,7 @@
     "server": "node server/index.js",
     "app": "electron app/main.js",
     "test": "ANVIL_LOCAL_FILE=/nonexistent-anvil-local ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test node --test --test-concurrency=1 test/*.test.js",
-    "e2e": "ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test xvfb-run -a -s '-screen 0 1600x1000x24' node --test --test-concurrency=1 test/e2e/ui.test.js test/e2e/web.test.js test/e2e/docs.test.js test/e2e/links.test.js test/e2e/viewer.test.js test/e2e/guest.test.js test/e2e/stream.test.js test/e2e/secretbox.test.js test/e2e/secretcopy.test.js test/e2e/setup.test.js test/e2e/studio.test.js test/e2e/game-studio.test.js test/e2e/studio-image.test.js test/e2e/studio-3d.test.js test/e2e/studio-3d-land.test.js test/e2e/studio-image-pixels.test.js test/e2e/studio-image-code.test.js test/e2e/iterations.test.js",
+    "e2e": "ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test xvfb-run -a -s '-screen 0 1600x1000x24' node --test --test-concurrency=1 test/e2e/ui.test.js test/e2e/web.test.js test/e2e/docs.test.js test/e2e/chat-folds.test.js test/e2e/links.test.js test/e2e/viewer.test.js test/e2e/guest.test.js test/e2e/stream.test.js test/e2e/secretbox.test.js test/e2e/secretcopy.test.js test/e2e/setup.test.js test/e2e/studio.test.js test/e2e/studio-image.test.js test/e2e/studio-3d.test.js test/e2e/studio-3d-land.test.js test/e2e/studio-image-pixels.test.js test/e2e/studio-image-code.test.js test/e2e/iterations.test.js",
     "build:editor": "node scripts/build-editor.js",
     "build:three": "node scripts/build-three.js"
   },

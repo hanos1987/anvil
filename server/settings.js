@@ -27,15 +27,15 @@ const DEFAULTS = {
   // failover: switch the main PM to the next model in order when its backend hits a usage limit (off by default). primary is
   //   the model the owner chose while a failover is on (null when none), primaryEffort its effort, failedOverUntil when it should work again.
   pm: {
-    model: 'claude-sonnet-5-5', autoEvents: true, driving: false, drivingVoice: 'main-only', digestMinutes: 10, effort: null,
+    model: 'claude-sonnet-5-6', autoEvents: true, driving: false, drivingVoice: 'main-only', digestMinutes: 10, effort: null,
     routineEvents: 'digest',
-    projectPms: false, projectPmProjects: [], projectPmDocTrees: true, projectPmModel: 'claude-sonnet-5-5', projectPmIdleMinutes: 15,
+    projectPms: false, projectPmProjects: [], projectPmDocTrees: true, projectPmModel: 'claude-sonnet-5-6', projectPmIdleMinutes: 15,
     failover: DEFAULT_FAILOVER,
     local: { idleMinutes: 20 },
   },
   // carrierModels: the model an agent gets on each non-Claude carrier when the PM runs there and no model is asked for (server/carrier.js).
   agents: {
-    model: 'claude-sonnet-5-5', defaultMode: 'headed', projectsRoot: path.join(os.homedir(), 'anvil-projects'),
+    model: 'claude-sonnet-5-6', defaultMode: 'headed', projectsRoot: path.join(os.homedir(), 'anvil-projects'),
     carrierModels: { codex: 'codex/gpt-6.3-astra', agy: 'agy/gemini-4-neon-high' },
   },
   voice: {
@@ -45,15 +45,14 @@ const DEFAULTS = {
   // theme: 'system' (the default, follows the computer), 'light' or 'dark'.
   // usageProviders: the providers the top bar's usage strip shows, in this order. The page ignores ids it does not know.
   // linkOpen: what a link click does: 'ask' (show the popup), 'tab' (Anvil website tab) or 'browser' (default browser).
-  // claude2Usage: whether the usage strip shows the second Claude account (true or false).
-  ui: { theme: 'system', fontSize: 15, terminalFontSize: 14, archiveAfterDays: 30, linkOpen: 'ask', claude2Usage: false, usageProviders: ['claude', 'codex', 'gemini', 'openrouter'] },
+  ui: { theme: 'system', fontSize: 15, terminalFontSize: 14, archiveAfterDays: 30, linkOpen: 'ask', usageProviders: ['codex', 'gemini', 'openrouter'] },
   // places: names the user gives to IP ranges, e.g. { name: 'mobile data', range: '100.100.0.0/16' }. The PM's note and the place tag use them.
   places: [],
   // permissions: the switches (server/permissions.js): which folders the agents may use, and what they may run, start, read and reach.
   // owner.name: the name the PM and the labels use when the local file and ANVIL_OWNER_NAME do not set one (Settings or the PM sets it).
   permissions: { ...permissions.DEFAULTS },
   owner: { name: '' },
-  // setup.done: true once the first run is finished (server/setup.js). setup.localUrl: the local model server's address, or ''.
+  // setup.done: true once the first run is finished (server/setup.js).
   setup: { done: false },
 };
 
@@ -67,7 +66,7 @@ const RESERVED_PLACE_NAMES = ['home lan', 'tailscale', 'unknown'];
 // Models starting with "codex/" run on the Codex CLI (one `codex exec` per turn); the rest after the prefix is its model slug.
 // Models starting with "muse/" run on Meta's Muse CLI (one `muse exec` per turn); the rest after the prefix is its model id.
 // Models starting with "claude2/" run on the claude CLI with the second Claude account's folder; the rest is the claude model id.
-// The model starting with "local/" is the local Qwen4 model on card 04:00 (server/local-model.js), run through opencode.
+// The model starting with "local/" is the local Qwen4 model (server/local-model.js), run through opencode.
 const AGY_MODEL_IDS = [
   'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
   'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-4-carbon-low',
@@ -75,17 +74,34 @@ const AGY_MODEL_IDS = [
   'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
   'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator', 'gemini-pro-orchestrator-argon',
   'gemini-3.8-flash-high', 'gemini-3.8-flash-medium', 'gemini-3.8-flash-low',
-  'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
-  'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
   'gpt-oss-120b-medium',
 ].map((id) => `agy/${id}`);
 const CODEX_MODEL_IDS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol'].map((id) => `codex/${id}`);
 // The Muse model ids, as `muse exec --list-models` names them.
 const MUSE_MODEL_IDS = ['muse-spark-1.3', 'muse-spark-1.2', 'muse-ember-1.1', 'muse-ember-1.0', 'muse-wonder-1.0'].map((id) => `muse/${id}`);
-const CLAUDE_MODEL_IDS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2'];
+const CLAUDE_MODEL_IDS = ['claude-sonnet-5-6', 'claude-opus-5-6', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2'];
 const CLAUDE2_MODEL_IDS = CLAUDE_MODEL_IDS.map((id) => `claude2/${id}`);
 const LOCAL_MODEL_IDS = ['local/qwen4-35b-a3b'];
 const PM_MODELS = [...CLAUDE_MODEL_IDS, 'opencode/glm-5.3-flash-free', ...LOCAL_MODEL_IDS, ...CODEX_MODEL_IDS, ...MUSE_MODEL_IDS, ...AGY_MODEL_IDS, ...CLAUDE2_MODEL_IDS];
+
+// Old settings and existing clients can still name these models. Only PM_MODELS is advertised.
+const previousClaude = ['claude-sonnet-5-5', 'claude-opus-5-5'];
+const previousAgy = [
+  'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
+  'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
+].map((id) => `agy/${id}`);
+const ACCEPTED_PM_MODELS = [...PM_MODELS, ...previousAgy, ...previousClaude, ...previousClaude.map((id) => `claude2/${id}`)];
+
+/** The PM models to offer: the local model, the second Claude account and the opencode models only when this machine has them (server/extras.js). */
+const offeredPmModels = ({ local, claude2, opencode }) => PM_MODELS.filter((id) => (local || !id.startsWith('local/')) && (claude2 || !id.startsWith('claude2/')) && (opencode || !id.startsWith('opencode/')));
+
+/** Adds models a signed-in CLI listed itself (server/carrier-models.js) to both lists, in place, so every module that uses them sees them. */
+function addPmModels(ids) {
+  for (const id of ids) {
+    if (!PM_MODELS.includes(id)) PM_MODELS.push(id);
+    if (!ACCEPTED_PM_MODELS.includes(id)) ACCEPTED_PM_MODELS.push(id);
+  }
+}
 
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -191,7 +207,7 @@ function create(ctx) {
         if (!isPlain(carriers)) throw refuse('agents.carrierModels must be an object with codex and agy keys');
         for (const [key, model] of Object.entries(carriers)) {
           if (key !== 'codex' && key !== 'agy') throw refuse('agents.carrierModels only takes the codex and agy keys');
-          if (typeof model !== 'string' || !PM_MODELS.includes(model) || carrierOf(model) !== key) {
+          if (typeof model !== 'string' || !ACCEPTED_PM_MODELS.includes(model) || carrierOf(model) !== key) {
             throw refuse(`agents.carrierModels.${key} must be a ${key} model from the PM model list`);
           }
         }
@@ -217,9 +233,6 @@ function create(ctx) {
       if (theme !== undefined && theme !== 'light' && theme !== 'dark' && theme !== 'system') {
         throw Object.assign(new Error('ui.theme must be light, dark or system'), { status: 400 });
       }
-      // Second Claude account in the usage strip: true or false.
-      const claude2Usage = isPlain(patch.ui) ? patch.ui.claude2Usage : undefined;
-      if (claude2Usage !== undefined && typeof claude2Usage !== 'boolean') throw refuse('ui.claude2Usage must be true or false');
       // Usage strip: a list of provider ids (strings). Only the shape is checked, so ids the page does not know are kept.
       const usage = isPlain(patch.ui) ? patch.ui.usageProviders : undefined;
       if (usage !== undefined && (!Array.isArray(usage) || usage.some((id) => typeof id !== 'string'))) {
@@ -259,7 +272,7 @@ function create(ctx) {
           next = { ...next, pm: { ...next.pm, local: cleanLocal(patch.pm.local) } };
         }
         // Failover: checked, then merged into the saved one (the order list replaces the saved list).
-        if (patch.pm.failover !== undefined) next = { ...next, pm: { ...next.pm, failover: cleanFailover(patch.pm.failover, PM_MODELS) } };
+        if (patch.pm.failover !== undefined) next = { ...next, pm: { ...next.pm, failover: cleanFailover(patch.pm.failover, ACCEPTED_PM_MODELS) } };
       }
       // Permission switches (server/permissions.js): checked, then merged in. Owner name: trimmed, 1 to 60 characters, or '' to clear it.
       if (patch.permissions !== undefined) next = { ...next, permissions: permissions.validate(patch.permissions) };
@@ -279,4 +292,4 @@ function create(ctx) {
   };
 }
 
-module.exports = { create, DEFAULTS, PM_MODELS };
+module.exports = { create, DEFAULTS, PM_MODELS, ACCEPTED_PM_MODELS, offeredPmModels, addPmModels };

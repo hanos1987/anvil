@@ -18,6 +18,9 @@ const chatOwner = require('../../server/chat-owner');
 // server/presence.js for a studio view.
 const presenceModule = require('../../server/presence');
 const store = require('../../server/store');
+const { PM_MODELS, ACCEPTED_PM_MODELS } = require('../../server/settings');
+const { CARRIERS } = require('../../server/carrier-defs');
+const { carrierOf } = require('../../server/carrier');
 const WRAPPIT_STUB = path.join(__dirname, '..', 'fake', 'wrappit-stub.js');
 // The owner's name as the page gets it from GET /api/health (the code has no name of its own: a fresh install says 'the owner').
 const OWNER_NAME = 'Morgan';
@@ -34,9 +37,8 @@ const CLIP_ITEMS = [
   { name: 'loop.gif', kind: 'image', type: 'image/gif', buf: ANIM_GIF },
 ];
 
-const MODELS = { pm: 'claude-sonnet-5-5', agent: 'claude-opus-5-5' };
-// The effort the PM runs at, as server/effort.js effortFor works it out: Fable is low by default, other models none.
-const effortOf = (model, effort) => (/fable/i.test(model || '') ? effort || 'low' : effort || null);
+const MODELS = { pm: 'claude-sonnet-5-6', agent: 'claude-opus-5-6' };
+const { effortFor: effortOf } = require('../../server/effort');
 const hex = (n) => crypto.randomBytes(n).toString('hex');
 const now = () => new Date().toISOString();
 
@@ -73,7 +75,7 @@ function pictureSize(buf) {
 // file (200), or 416 when the range is past the end. Enough for the page's players; multi-range is not needed.
 function serveRaw(req, res, f, seen) {
   const size = f.bytes;
-  const head = { 'accept-ranges': 'bytes', 'content-type': f.type };
+  const head = { 'accept-ranges': 'bytes', etag: `"${f.id}-${size}"`, 'content-type': f.type };
   const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   let status = 200;
   let start = 0;
@@ -92,7 +94,11 @@ function serveRaw(req, res, f, seen) {
     head['content-range'] = `bytes ${start}-${end}/${size}`;
   }
   seen.mediaReads.push({ id: f.id, status, range: req.headers.range || '' });
+  // A test can break this file's reads (breakRaw): cut after so many bytes, or refused when that is 0.
+  const cut = f.breaks && f.breaks.length ? f.breaks.shift() : null;
+  if (cut === 0) { res.destroy(); return; }
   res.writeHead(status, { ...head, 'content-length': end - start + 1 });
+  if (cut) { res.write(f.buf.subarray(start, Math.min(start + cut, end + 1)), () => setTimeout(() => res.destroy(), 300)); return; }
   res.end(f.buf.subarray(start, end + 1));
 }
 
@@ -165,19 +171,14 @@ function usageFixture() {
   const at = (ms) => new Date(t + ms).toISOString();
   const H = 3600000;
   const MIN = 60000;
-  const noApi = (id, name, note, kind) => ({
-    id, name, plan: null, kind, state: 'no-api', windows: [], money: null, local: null, note, error: null,
-    fetchedAt: null, checkedAt: at(-MIN), intervalMs: 3600000,
-  });
   return {
     updatedAt: at(-MIN),
     providers: [
       {
-        id: 'claude', name: 'Claude', plan: 'Max 20x', kind: 'subscription', state: 'ok',
+        id: 'codex', name: 'Codex', plan: 'Plus', kind: 'subscription', state: 'ok',
         windows: [
-          { label: '5h', percent: 9, resetsAt: at(2 * H + 14 * MIN), severity: 'normal' },
-          { label: '7d', percent: 92, resetsAt: at(30 * H), severity: 'critical' },
-          { label: '7d Fable', percent: 10, resetsAt: at(30 * H), severity: 'normal' },
+          { label: '5h', percent: 9, resetsAt: at(2 * H + 14 * MIN), severity: null },
+          { label: '7d', percent: 92, resetsAt: at(30 * H), severity: null },
         ],
         money: null, local: null, agy: null, note: null, error: null, fetchedAt: at(-MIN), checkedAt: at(-MIN), intervalMs: 300000,
       },
@@ -206,9 +207,6 @@ function usageFixture() {
         money: { used: null, limit: null, balance: 362.47, perHour: 0, currency: 'USD' }, local: null, note: 'spend cap $80/h',
         error: 'HTTP 500', fetchedAt: at(-10 * MIN), checkedAt: at(-MIN), intervalMs: 300000,
       },
-      noApi('deepseek', 'DeepSeek', 'opencode free tier · no usage API', 'free'),
-      noApi('nemotron', 'Nemotron', 'opencode free tier · no usage API', 'free'),
-      noApi('meta', 'Meta', 'no usage API', 'free'),
       {
         id: 'local', name: 'Local', plan: null, kind: 'local', state: 'ok', windows: [], money: null, note: 'free', error: null,
         local: {
@@ -304,11 +302,11 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     agents: base.agents,
     transcript: base.transcript,
     todos: base.todos,
-    pm: { status: 'idle', queue: 0, model: MODELS.pm, sessionId: 'mock-session', effort: null },
+    pm: { status: 'idle', queue: 0, model: MODELS.pm, sessionId: 'mock-session', effort: effortOf(MODELS.pm, null) },
     settings: {
-      pm: { model: 'claude-sonnet-5-5', autoEvents: true, driving: false, drivingVoice: 'main-only', digestMinutes: 10, effort: null,
-        projectPms: false, projectPmProjects: [], projectPmDocTrees: true, projectPmModel: 'claude-sonnet-5-5', projectPmIdleMinutes: 15 },
-      agents: { model: 'claude-opus-5-5', defaultMode: 'headed', projectsRoot: '/opt' },
+      pm: { model: 'claude-sonnet-5-6', autoEvents: true, driving: false, drivingVoice: 'main-only', digestMinutes: 10, effort: null,
+        projectPms: false, projectPmProjects: [], projectPmDocTrees: true, projectPmModel: 'claude-sonnet-5-6', projectPmIdleMinutes: 15 },
+      agents: { model: 'claude-sonnet-5-6', defaultMode: 'headed', projectsRoot: '/opt' },
       voice: { speak: true, speaker: 0, speed: 1.05, autoSend: true, handsFree: false, vadThreshold: 0.5, minSilenceMs: 800, pttKey: 'F8', toggleShortcut: 'CommandOrControl+Alt+Space' },
       ui: { theme: 'light', fontSize: 15, terminalFontSize: 14, archiveAfterDays: 30 },
     },
@@ -338,6 +336,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   seen.choiceCancels = [];
   // Test switches: a delay on each upload, and one upload that fails with a given status and message.
   let uploadDelay = 0;
+  let earlierOn = false;        // the snapshot says when there are older rows, and serves them (see offerEarlier)
   let liveOwnerTag = null;      // the tag the server would give the owner's next typed message (see setLiveOwnerTag)
   let reportedView = null;    // the doc view the page reported last (POST /api/view), or null: pmShowImage tags its picture with it
   let uploadFail = null;
@@ -358,7 +357,9 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   const publicState = () => ({
     projects: state.projects.map(projectView), agents: state.agents.map(ownerView), pm: state.pm,
     transcript: chatWindow(), settings: state.settings, voice: state.voice, usage: state.usage,
+    extras: { local: true, claude2: true, opencode: true, wrappit: true, desktop: true },
     unread: unreadView(), pins: pinsView(), docs: docs.list(), tabs: state.tabs,
+    ...(earlierOn ? { transcriptMore: state.transcript.length > chatWindow().length } : {}),
   });
   // The chat the page is sent: the last 300 entries, reaching back to the oldest pinned one of the last 2000 (the server does
   // the same, so a pinned message can be jumped to).
@@ -443,6 +444,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     if (QUESTION.test(lastLine(entry.text))) reasons.push('question');
     if (Array.isArray(entry.images) && entry.images.length) reasons.push('image');
     if (Array.isArray(entry.files) && entry.files.length) reasons.push('file');
+    if (reasons.length === 1 && reasons[0] === 'quiet') return false;   // a plain quiet reply is never unread
     state.unread.items.push({ id: entry.id, ts: entry.ts, preview: firstLine(entry.text).slice(0, 120), sticky: reasons.length > 0, reasons, attention: null });
     return true;
   }
@@ -476,7 +478,9 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     }
     if (!entry) entry = pushEntry('pm', s, { attention: true });
     if (!state.unread.items.some((i) => i.id === entry.id)) unreadAdd(entry);
-    const item = state.unread.items.find((i) => i.id === entry.id);
+    let item = state.unread.items.find((i) => i.id === entry.id);
+    // A plain quiet reply is not in the list until it is flagged.
+    if (!item) state.unread.items.push(item = { id: entry.id, ts: entry.ts, preview: firstLine(entry.text).slice(0, 120), sticky: true, reasons: ['quiet'], attention: null });
     item.attention = s;
     if (!item.reasons.includes('attention')) item.reasons.push('attention');
     item.sticky = true;
@@ -873,16 +877,16 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     return false;
   }
 
-  // ---- first run (GET /api/setup and its login, key, terminal, local server, permission and done routes) -------------
-  // The fakes: a link-paste login goes show-link, then need-paste on the first poll, then done when a code is pasted (the code
-  // "wrong" is refused); a device-code login goes show-code, then done after two polls. Nothing here logs in to a real account.
+  // ---- first run (GET /api/setup and its connect, models, key, permission and done routes) ------------
+  // The list is the real one (server/carrier-defs.js), with every CLI installed. A sign-in shows the terminal of an agent of the
+  // mock and is done on the second poll. Nothing here logs in to a real account; test/e2e/setup.test.js runs the real server too.
   const PERM_META = [
     { id: 'projectFolders', label: 'Project folders', kind: 'folders', explain: 'The folders the agent may read and change. Empty means only the default projects folder.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
     { id: 'runCommands', label: 'Run commands', kind: 'choice', options: [{ value: 'on', label: 'On' }, { value: 'ask', label: 'Ask first' }, { value: 'off', label: 'Off' }], explain: 'The agent can run shell commands as the user Anvil runs as. Ask first stops risky ones (delete, install, system changes).', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
     { id: 'startAgents', label: 'Start coding agents', kind: 'choice', options: [{ value: 'on', label: 'On' }, { value: 'ask-edits', label: 'Ask before edits' }, { value: 'off', label: 'Off' }], explain: 'The PM can start coding agents in your projects.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
     { id: 'readOutside', label: 'Read outside project folders', kind: 'bool', explain: 'Read anywhere else in your home folder. Secret folders are always blocked.', enforced: { claude: true, codex: 'Codex cannot limit reads outside its sandbox folders in this mode.', agy: true, opencode: true, muse: true } },
     { id: 'internet', label: 'Internet access for agents', kind: 'bool', explain: 'Web search and fetch for the agents.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
-    { id: 'gitCommit', label: 'Commit with git', kind: 'choice', options: [{ value: 'on', label: 'On' }, { value: 'ask', label: 'Ask' }, { value: 'off', label: 'Off' }], explain: 'The agent may commit in your projects. It never pushes.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
+    { id: 'gitCommit', label: 'Commit with git', kind: 'choice', options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }], explain: 'On: agents may commit and push in your projects. Off: they may do neither.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
     { id: 'desktop', label: 'Desktop control', kind: 'bool', explain: 'See the screen and move the mouse and keyboard. Linux X11 only.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: 'Muse has no desktop control hook in this build.' } },
     { id: 'sharedBrowser', label: 'Shared browser', kind: 'bool', explain: 'A browser the agent drives and you watch.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
     { id: 'voice', label: 'Microphone and voice', kind: 'bool', explain: 'Talk to the PM and hear its replies.', enforced: { claude: true, codex: true, agy: true, opencode: true, muse: true } },
@@ -890,32 +894,22 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   ];
   const setupState = {
     done: setupDone,
-    carriers: [
-      { id: 'claude', name: 'Claude Code', installed: true, installCmd: 'install Claude Code, then press Check again', connected: false, detail: '', flow: 'link-paste', keyOption: false, note: 'Your Claude account.' },
-      { id: 'codex', name: 'Codex', installed: true, installCmd: 'install Codex, then press Check again', connected: false, detail: '', flow: 'device-code', keyOption: true, note: 'Log in on the website with a code, or use an API key.' },
-      { id: 'agy', name: 'Antigravity (agy)', installed: true, installCmd: 'install agy, then press Check again', connected: false, detail: '', flow: 'link-paste', keyOption: false, note: 'Your Antigravity account.' },
-      { id: 'opencode', name: 'opencode', installed: false, installCmd: 'install opencode, then press Check again', connected: false, detail: '', flow: 'menu', keyOption: false, note: 'Opens its own provider menu, so use a terminal.' },
-      { id: 'muse', name: 'Muse', installed: true, installCmd: 'install the Muse CLI, then press Check again', connected: false, detail: '', flow: 'device-code', keyOption: true, note: 'Approve a code in the browser, or use an API key.' },
-      { id: 'openrouter', name: 'OpenRouter', installed: true, installCmd: '', connected: false, detail: '', flow: 'key', keyOption: false, note: 'Paste an API key from your OpenRouter account.' },
-      { id: 'local', name: 'Local model server', installed: true, installCmd: '', connected: false, detail: '', flow: 'url', keyOption: false, note: 'A server on your own computer that speaks the OpenAI API.' },
-    ],
-    localServer: { url: null },
-    values: { projectFolders: [], runCommands: 'ask', startAgents: 'ask-edits', readOutside: false, internet: true, gitCommit: 'ask', desktop: false, sharedBrowser: false, voice: false, outside: false },
-    sessions: new Map(),
+    carriers: Object.entries(CARRIERS).map(([id, c]) => ({
+      id, name: c.name, pays: c.pays, note: c.note, firstRun: c.firstRun, flow: c.flow, keyOption: !!c.key || c.flow === 'key', installed: true, connected: false,
+      detail: c.flow === 'terminal' ? 'Not signed in' : '', installCmd: c.install || '', loginCmd: (c.login || []).join(' '), statusCmd: (c.status || []).join(' '),
+    })),
+    values: { projectFolders: [], runCommands: 'ask', startAgents: 'ask-edits', readOutside: false, internet: true, gitCommit: 'off', desktop: false, sharedBrowser: false, voice: false, outside: false },
+    polls: 0, // of the sign-in going on
   };
-  seen.setupLogins = [];
-  seen.setupPastes = [];
+  seen.setupConnects = [];
   seen.setupKeys = [];
   seen.setupPerms = [];
   seen.setupDone = [];
-  seen.setupTerminals = 0;
-  let setupSeq = 0;
   const setupView = () => ({
-    done: setupState.done, carriers: setupState.carriers.map((c) => ({ ...c })), localServer: { ...setupState.localServer },
+    done: setupState.done, carriers: setupState.carriers.map((c) => ({ ...c })),
     permissions: { values: { ...setupState.values, projectFolders: [...setupState.values.projectFolders] }, meta: PERM_META },
   });
-  const setupConnect = (c) => { c.connected = true; c.detail = 'Logged in (fake)'; };
-  const loginView = (s) => ({ session: s.id, state: s.state, url: s.url, code: s.code, message: s.message });
+  const setupConnect = (c) => { c.connected = true; c.detail = 'Signed in'; };
   // The first-run routes; returns true when it answered.
   async function setupRoute(m, p, body, send) {
     let x;
@@ -930,15 +924,8 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
       send(200, { values: { ...setupState.values } });
       return true;
     }
-    if (m === 'PUT' && p === '/api/setup/local-server') {
-      if (!/^https?:\/\//.test(String(body.url || ''))) throw Object.assign(new Error('Use an address that starts with http:// or https://.'), { code: 400 });
-      setupState.localServer.url = body.url;
-      setupConnect(setupState.carriers.find((c) => c.id === 'local'));
-      send(200, { ok: true, models: ['local-model-a', 'local-model-b'] });
-      return true;
-    }
     if (m === 'POST' && p === '/api/setup/done') {
-      if (!setupState.carriers.some((c) => c.connected)) throw Object.assign(new Error('Log in to at least one agent first.'), { code: 400 });
+      if (!setupState.carriers.some((c) => c.connected && c.flow === 'terminal')) throw Object.assign(new Error('Log in to at least one agent first.'), { code: 400 });
       seen.setupDone.push(body.pmModel || null);
       if (body.pmModel) state.settings.pm.model = body.pmModel;
       setupState.done = true;
@@ -955,53 +942,22 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
       send(200, { saved: true, fingerprint });
       return true;
     }
-    if ((x = /^\/api\/setup\/login\/([^/]+)\/start$/.exec(p)) && m === 'POST') {
+    if (m === 'GET' && p === '/api/setup/models') {
+      const groups = setupState.carriers.filter((c) => c.connected && c.flow === 'terminal').map((c) => ({
+        carrier: c.id, name: c.name, listed: false, note: "Anvil's own list, not checked against your account.", prefer: CARRIERS[c.id].models.prefer || null,
+        models: PM_MODELS.filter((id) => carrierOf(id) === c.id).map((id) => ({ id, label: '' })),
+      }));
+      send(200, { groups });
+      return true;
+    }
+    if ((x = /^\/api\/setup\/connect\/([^/]+)(\/close)?$/.exec(p))) {
       const c = setupState.carriers.find((k) => k.id === decodeURIComponent(x[1]));
-      if (!c) throw Object.assign(new Error('unknown agent'), { code: 404 });
-      if (c.flow === 'key' || c.flow === 'url') throw Object.assign(new Error('This agent has no login. Use its box instead.'), { code: 400 });
-      seen.setupLogins.push(c.id);
-      const s = { id: 'ls-' + (++setupSeq), carrier: c.id, polls: 0, state: 'waiting-link', url: '', code: '', message: '' };
-      if (c.flow === 'link-paste') { s.state = 'show-link'; s.url = 'https://login.example.test/start'; }
-      if (c.flow === 'device-code') { s.state = 'show-code'; s.code = 'WXYZ-4821'; s.url = 'https://login.example.test/device'; }
-      setupState.sessions.set(s.id, s);
-      send(200, loginView(s));
-      return true;
-    }
-    if ((x = /^\/api\/setup\/login\/([^/]+)\/([^/]+)\/paste$/.exec(p)) && m === 'POST') {
-      const s = setupState.sessions.get(decodeURIComponent(x[2]));
-      if (!s || s.state !== 'need-paste') throw Object.assign(new Error('No code is wanted right now.'), { code: 409 });
-      // The code is checked and dropped, never kept (the real server keeps it out of logs too).
-      if (!String(body.code || '').trim()) throw Object.assign(new Error('Paste the code first.'), { code: 400 });
-      if (String(body.code).trim() === 'wrong') { s.message = 'That code did not work. Try again.'; send(200, loginView(s)); return true; }
-      seen.setupPastes.push(s.carrier);
-      setupConnect(setupState.carriers.find((c) => c.id === s.carrier));
-      s.state = 'done';
-      setupState.sessions.delete(s.id);
-      send(200, loginView(s));
-      return true;
-    }
-    if ((x = /^\/api\/setup\/login\/([^/]+)\/([^/]+)\/cancel$/.exec(p)) && m === 'POST') {
-      setupState.sessions.delete(decodeURIComponent(x[2]));
-      send(200, { state: 'cancelled' });
-      return true;
-    }
-    if ((x = /^\/api\/setup\/login\/([^/]+)\/terminal$/.exec(p)) && m === 'POST') {
-      seen.setupTerminals++;
-      // The real route answers with the id of a terminal tab (an agent id): the page opens it with tabs.open.
-      send(200, { agentId: `login-mock-${seen.setupTerminals}` });
-      return true;
-    }
-    if ((x = /^\/api\/setup\/login\/([^/]+)\/([^/]+)$/.exec(p)) && m === 'GET') {
-      const s = setupState.sessions.get(decodeURIComponent(x[2]));
-      if (!s) throw Object.assign(new Error('That login has ended.'), { code: 404 });
-      s.polls++;
-      if (s.state === 'show-link') s.state = 'need-paste';
-      if (s.state === 'show-code' && s.polls >= 2) {
-        s.state = 'done';
-        setupState.sessions.delete(s.id);
-        setupConnect(setupState.carriers.find((c) => c.id === s.carrier));
-      }
-      send(200, loginView(s));
+      const agentId = state.agents.find((a) => a.mode === 'headed').id;
+      if (x[2]) { send(200, { closed: true }); return true; }
+      if (m === 'POST') { setupState.polls = 0; seen.setupConnects.push(c.id); send(200, { agentId }); return true; }
+      if (++setupState.polls < 2) { send(200, { stage: 'login', message: `Sign in to ${c.name} in the terminal below.`, agentId }); return true; }
+      setupConnect(c);
+      send(200, { stage: 'done', message: `Signed in to ${c.name}.`, agentId });
       return true;
     }
     return false;
@@ -1095,18 +1051,6 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-disposition': 'attachment; filename="index.html"' });
             return res.end(studio.exportHtml());
           }
-          // Game Studio (the same routes as server/index.js, server/studio/game.mjs).
-          if (m === 'GET' && p === '/api/studio/games') return send(200, studio.gameList());
-          if (m === 'POST' && p === '/api/studio/games') return send(200, studio.gameNew(body.name));
-          if (m === 'POST' && p === '/api/studio/games/current') return send(200, studio.gameSelect(body.id));
-          if (m === 'POST' && (im = /^\/api\/studio\/game\/(where|get|set|new|tell|inbox)$/.exec(p))) return send(200, studio.gameTool(im[1], body));
-          if (m === 'GET' && (im = /^\/api\/studio\/games\/([^/]+)$/.exec(p))) return send(200, studio.gameGet(decodeURIComponent(im[1])));
-          if (m === 'GET' && (im = /^\/api\/studio\/games\/([^/]+)\/msgs$/.exec(p))) return send(200, studio.gameMsgs(decodeURIComponent(im[1]), url.searchParams.get('n')));
-          if (m === 'GET' && (im = /^\/api\/studio\/games\/([^/]+)\/brief$/.exec(p))) return send(200, studio.gameBrief(decodeURIComponent(im[1])));
-          if (m === 'POST' && (im = /^\/api\/studio\/games\/([^/]+)\/(set|remove|msg|stage|rename)$/.exec(p))) {
-            const change = { set: studio.gameSet, remove: studio.gameRemove, msg: studio.gameMsg, stage: studio.gameStage, rename: studio.gameRename }[im[2]];
-            return send(200, change(decodeURIComponent(im[1]), body));
-          }
         } catch (e) {
           return send(e.status || 500, { error: e.message });
         }
@@ -1163,8 +1107,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
         return send(200, list.filter((x) => x.state === 'open'));
       }
       if (m === 'PUT' && p === '/api/pm/model') {
-        const ok = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5-2'];
-        if (!ok.includes(body.model)) throw Object.assign(new Error('unknown model: ' + body.model), { code: 400 });
+        if (!ACCEPTED_PM_MODELS.includes(body.model)) throw Object.assign(new Error('unknown model: ' + body.model), { code: 400 });
         seen.modelPuts.push(body.model);
         // Like the real server: an effort sent with the model is saved with it; a model change without one clears the saved effort.
         const switched = body.model !== state.settings.pm.model;
@@ -1232,6 +1175,8 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
         const q = url.searchParams.get('project');
         return send(200, (q ? state.agents.filter((a) => a.projectPath === findProject(q).path) : state.agents).map(ownerView));
       }
+      const one = m === 'GET' && /^\/api\/agents\/([^/]+)$/.exec(p);
+      if (one) return send(200, ownerView(findAgent(decodeURIComponent(one[1]))));
       if (m === 'POST' && p === '/api/agents') {
         const proj = findProject(body.project);
         const mode = body.mode || state.settings.agents.defaultMode;
@@ -1471,6 +1416,13 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
         if (at < 0) return send(404, { error: 'That message is not in the chat history' });
         return send(200, { entries: state.transcript.slice(Math.max(0, at - 40)) });
       }
+      // The rows before the oldest one on show ("Show earlier messages"), as the server answers.
+      if (m === 'GET' && (mm0 = /^\/api\/pm\/transcript\/before\/([^/]+)$/.exec(p))) {
+        const at = state.transcript.findIndex((e) => e.id === decodeURIComponent(mm0[1]));
+        if (at < 0) return send(404, { error: 'That message is not in the chat history' });
+        const from = Math.max(0, at - (Number(url.searchParams.get('limit')) || 200));
+        return send(200, { entries: state.transcript.slice(from, at), more: from > 0 });
+      }
       if (m === 'POST' && p === '/api/pm/pins') {
         const entry = entryById(String(body.id || ''));
         if (!entry) throw Object.assign(new Error('message not found'), { code: 404 });
@@ -1691,6 +1643,8 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     ownerEntry: (text, extra) => pushEntry('owner', text, extra),
     // A row with any role, as an older transcript stores it (the owner's old role word): the page must draw it like the owner's.
     rawEntry: (role, text, extra) => pushEntry(role, text, extra),
+    // Whether the snapshot says there are older rows than the ones it carries, as the real server does (off: the button never shows).
+    offerEarlier: (on) => { earlierOn = !!on; },
     // The build the server now says it runs (an update), and the owner's name ("" on a fresh install).
     setBuild: (b) => { buildNow = b; },
     setOwnerName: (n) => { ownerNow = n; },
@@ -1698,6 +1652,14 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     pmPartial: (text, docId) => broadcast({ type: 'pm.partial', turnId: 't-partial', text, docId: docId || null }),
     // The PM's status, e.g. { status: 'thinking' } or { status: 'idle' }. setPm pushes it to every open page.
     pmStatus: (patch) => setPm(patch),
+    // Test seed: an agent added to the agent list (the drawer counts stay as they are in the other tests), told to the pages.
+    addAgent: (a) => {
+      const at = new Date().toISOString();
+      const full = { mode: 'headed', model: MODELS.agent, task: '', createdAt: at, updatedAt: at, sessionId: null, tmuxSession: null, pid: null, lastMessage: '', attention: '', costUsd: null, exitCode: null, chat: null, chatSource: null, ...a };
+      state.agents.push(full);
+      broadcast({ type: 'agent.update', agent: ownerView(full) });
+      return full;
+    },
     toast: (level, text) => broadcast({ type: 'toast', level, text }),
     // Replaces the usage and pushes it to every open page, like the backend does when a check finishes.
     setUsage: (usage) => { state.usage = usage; broadcast({ type: 'usage', usage }); },
@@ -1777,6 +1739,8 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     failNextFileChunk: (status, message) => { fileChunkFail = { status, message }; },
     pruneFile: (id) => files.delete(id),
     pmShareFile: (opts) => pmShareFile(opts),
+    // The next raw reads of a file break: each number is how many bytes get through before the connection drops (0: none).
+    breakRaw: (id, cuts) => { files.get(id).breaks = [...cuts]; },
     fileBytes: (id) => { const f = files.get(id); return f && f.done ? Buffer.from(f.buf) : null; },
   };
   return api;

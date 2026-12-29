@@ -208,7 +208,9 @@ test('an agent event for a project PM chat wakes that PM; a doc event does not',
   assert.equal(stateOf(env), 'asleep', 'a doc event does not wake the project PM');
   assert.equal(launchesIn(dir).length, 0);
 
-  env.bus.emit('agent.event', { kind: 'attention', agent: agent(`ppm:${PROJECT}`), text: 'Which level?' });
+  let accepted = false;
+  env.bus.emit('agent.event', { kind: 'attention', agent: agent(`ppm:${PROJECT}`), text: 'Which level?' }, () => { accepted = true; });
+  assert.equal(accepted, true, 'an asleep project PM takes the event when it wakes');
   await until(() => launchesIn(dir).length === 1, 'the project PM woken by its chat event');
   await until(() => stateOf(env) === 'idle', 'idle after the event');
 });

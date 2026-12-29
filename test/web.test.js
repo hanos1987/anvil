@@ -14,7 +14,7 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const { WebSocket, WebSocketServer } = require('ws');
-const { start, loadConfig, streamVerdict } = require('../server/web.js');
+const { start, loadConfig, streamVerdict, outsideOn } = require('../server/web.js');
 
 const REPO = path.resolve(__dirname, '..');
 const OWNER = 'owner@example.test';
@@ -641,7 +641,7 @@ async function startRawBackend() {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ error: 'unauthorized' }));
     }
-    const common = { 'Accept-Ranges': 'bytes', 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' };
+    const common = { 'Accept-Ranges': 'bytes', ETag: '"copy-1"', 'Content-Type': 'audio/mpeg', 'X-Content-Type-Options': 'nosniff' };
     const m = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
     if (!m) {
       res.writeHead(200, { ...common, 'Content-Length': RAW_BODY.length });
@@ -675,8 +675,9 @@ test('raw route: a Range comes back 206 through the gateway, with the file heade
   const port = await startRawBackend();
   const sock = path.join(S.dir, 'raw.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${port}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
-  const ok = await request({ socketPath: sock }, 'GET', `${RAW_PATH}?token=${WEB_TOKEN}`, { headers: { ...TS_GOOD, Range: 'bytes=10-19' } });
+  const ok = await request({ socketPath: sock }, 'GET', `${RAW_PATH}?token=${WEB_TOKEN}`, { headers: { ...TS_GOOD, Range: 'bytes=10-19', 'If-Range': '"copy-1"' } });
   assert.equal(ok.status, 206);
+  assert.equal(ok.headers.etag, '"copy-1"', 'the browser gets the ETag, so it can go on later');
   assert.equal(ok.headers['content-range'], 'bytes 10-19/1000');
   assert.equal(ok.headers['content-length'], '10');
   assert.equal(ok.headers['accept-ranges'], 'bytes');
@@ -686,6 +687,7 @@ test('raw route: a Range comes back 206 through the gateway, with the file heade
 
   const seen = S.rawSeen.find((r) => r.method === 'GET' && r.headers.range === 'bytes=10-19');
   assert.ok(seen, 'the backend got the Range header');
+  assert.equal(seen.headers['if-range'], '"copy-1"', 'and the If-Range header');
   assert.equal(seen.url, RAW_PATH, 'the query, and so the web token, is not sent on');
   assert.equal(seen.headers.authorization, `Bearer ${MASTER}`);
 });
@@ -1600,4 +1602,92 @@ test('gate: a refused request gets its 403 even with If-None-Match, and a 304 ne
   assert.equal(funnel.status, 403);
   const allowed = await request(tsAt(), 'GET', '/app/renderer/util.js', { headers: { ...TS_GOOD, 'If-None-Match': etag } });
   assert.equal(allowed.status, 304, 'the owner on the tailscale listener still gets the 304');
+});
+
+// A small backend for the outside switch: answers GET /api/settings with the given status and body, and keeps the requests.
+function settingsBackend(status, body) {
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization });
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(body);
+  });
+  return new Promise((resolve) => {
+    srv.listen(0, '127.0.0.1', () => {
+      resolve({
+        url: `http://127.0.0.1:${srv.address().port}`,
+        seen,
+        close: () => new Promise((done) => {
+          srv.close(done);
+          srv.closeAllConnections();
+        }),
+      });
+    });
+  });
+}
+
+// An error the way fs gives one, for a settings file this user cannot read.
+function fsError(code) {
+  return Object.assign(new Error(`${code}: test`), { code });
+}
+
+test('outsideOn: the saved switch is read from the local file and the data folder, true and false', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-web-outside-'));
+  try {
+    const home = path.join(dir, 'home');
+    fs.mkdirSync(home);
+    const localFile = path.join(dir, 'local.json');
+    const env = { ANVIL_HOME: home, ANVIL_LOCAL_FILE: localFile };
+    const cfg = { backendUrl: 'http://127.0.0.1:1', masterToken: MASTER };
+    const noBackend = async () => assert.fail('the backend is not asked when the file can be read');
+    fs.writeFileSync(localFile, JSON.stringify({ settingsDefaults: { permissions: { outside: true } } }));
+    assert.equal(await outsideOn(env, cfg, { fetchSettings: noBackend }), true);
+    fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ permissions: { outside: false } }));
+    assert.equal(await outsideOn(env, cfg, { fetchSettings: noBackend }), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('outsideOn: an unreadable settings file asks the backend with the master token, and its answer is the switch', async () => {
+  const unreadable = () => { throw fsError('EACCES'); };
+  const on = await settingsBackend(200, JSON.stringify({ permissions: { outside: true } }));
+  try {
+    assert.equal(await outsideOn({}, { backendUrl: on.url, masterToken: MASTER }, { readSaved: unreadable }), true);
+    assert.deepEqual(on.seen.at(-1), { url: '/api/settings', authorization: `Bearer ${MASTER}` });
+  } finally {
+    await on.close();
+  }
+  const off = await settingsBackend(200, JSON.stringify({ permissions: { outside: false }, ui: {} }));
+  try {
+    assert.equal(await outsideOn({}, { backendUrl: off.url, masterToken: MASTER }, { readSaved: () => { throw fsError('EPERM'); } }), false);
+  } finally {
+    await off.close();
+  }
+});
+
+test('outsideOn: a 401, bad JSON, no switch or an unreachable backend throws, so the gateway does not start', async () => {
+  const unreadable = () => { throw fsError('EACCES'); };
+  const cases = [
+    { status: 401, body: '{"error":"no"}' },
+    { status: 200, body: 'not json' },
+    { status: 200, body: '{"permissions":{}}' },
+  ];
+  for (const c of cases) {
+    const backend = await settingsBackend(c.status, c.body);
+    try {
+      await assert.rejects(outsideOn({}, { backendUrl: backend.url, masterToken: MASTER }, { readSaved: unreadable }));
+    } finally {
+      await backend.close();
+    }
+  }
+  const closed = await freePort();
+  await assert.rejects(outsideOn({}, { backendUrl: `http://127.0.0.1:${closed}`, masterToken: MASTER }, { readSaved: unreadable }));
+});
+
+test('outsideOn: another read error throws without asking the backend', async () => {
+  let asked = 0;
+  const fetchSettings = async () => { asked += 1; return { status: 200, text: '{"permissions":{"outside":true}}' }; };
+  await assert.rejects(outsideOn({}, { backendUrl: 'http://127.0.0.1:1', masterToken: MASTER }, { readSaved: () => { throw fsError('EINVAL'); }, fetchSettings }), /EINVAL/);
+  assert.equal(asked, 0, 'the backend is never asked');
 });

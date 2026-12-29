@@ -220,6 +220,29 @@ test('Morgan clicks the box: the PM sees it selected', async () => {
   await shot(page, 'studio-3d-desktop.png');
 });
 
+test('a pick stays while the server\'s news of it is on the way: the PM is never told that nothing is pointed at', async () => {
+  await act('3d_select', { id: '' });
+  await until(async () => !(await page.evaluate(() => window.A.tabs.viewContext())).selected, 'nothing is picked');
+  // The state messages are held back, so the command's own answer comes first.
+  await page.evaluate(() => {
+    const emit = window.A.emit;
+    const held = [];
+    window.A.emit = (evt, data) => (evt === 'studio.state' ? held.push(data) : emit(evt, data));
+    window.__release = () => { window.A.emit = emit; for (const d of held) emit('studio.state', d); };
+  });
+  try {
+    const answered = page.waitForResponse((r) => r.url().endsWith('/api/studio/action') && /3d_select/.test(r.request().postData() || ''));
+    await clickAt(page, [0, 0.5, 0]);
+    await (await answered).finished();
+    await sleep(500);
+    assert.equal((await page.evaluate(() => window.A.tabs.viewContext())).selected, "o1 'red box'");
+  } finally {
+    await page.evaluate(() => window.__release());
+  }
+  assert.match(await page.locator('#three-sel-text').textContent(), /o1 'red box' · box/);
+  assert.equal((await page.evaluate(() => window.A.tabs.viewContext())).selected, "o1 'red box'");
+});
+
 test('W picks Move, a gizmo drag is one named step, and Ctrl+Z takes it back', async () => {
   await page.keyboard.press('w');
   await until(async () => (await stateOf()).tool3d === 'move', 'the move tool');

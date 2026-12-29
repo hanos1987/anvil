@@ -5,6 +5,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
+const local = require('./local');
 const { DEFAULT_REAL_SITES } = require('./stream-video');
 const { validProxyUrl } = require('./pm-proxy');
 
@@ -38,6 +39,15 @@ function desktopUser(env = process.env) {
   if (env.ANVIL_DESKTOP_USER) return env.ANVIL_DESKTOP_USER;
   const entry = passwdEntry(1000);
   return entry ? entry.name : null;
+}
+
+// Why computer use (server/desktop) cannot work here, or null when it can: it needs ANVIL_DESKTOP=on, the backend running as root
+// (the X tools start through runuser and systemd-run, which only root may use) and a desktop user.
+function desktopRefusal(env = process.env, asRoot = typeof process.getuid === 'function' && process.getuid() === 0) {
+  if (env.ANVIL_DESKTOP !== 'on') return 'computer use is off here: set ANVIL_DESKTOP=on to turn it on';
+  if (!asRoot) return 'computer use needs Anvil to run as root (ANVIL_USER=root), because it starts the X tools as the desktop user';
+  if (!desktopUser(env)) return 'computer use has no desktop user: set ANVIL_DESKTOP_USER to the user whose screen it drives';
+  return null;
 }
 
 // Group id the client token file is handed to: the group ANVIL_GROUP names, else the primary group of the desktop user. Null when
@@ -151,8 +161,8 @@ function load(env = process.env) {
     imagesMaxBytes: Math.round(imagesMb * 1024 * 1024),
     filesMaxBytes: Math.round(filesMb * 1024 * 1024),
     voiceEnabled: env.ANVIL_VOICE !== 'off',
-    // Computer use (server/desktop) is off unless ANVIL_DESKTOP=on.
-    desktopOn: env.ANVIL_DESKTOP === 'on',
+    // Whether computer use (server/desktop) can work here. Without it the switch, the tools and the prompt text are not offered.
+    desktopOn: desktopRefusal(env) === null,
     // Streamed web tabs (server/stream.js): Chrome's path, and whether a streamed page may reach addresses on this machine and
     // the home network (ANVIL_STREAM_ALLOW_LOCAL=1, for tests). A direct request from the home LAN may reach them anyway.
     streamChrome: env.ANVIL_STREAM_CHROME || '/usr/bin/google-chrome',
@@ -160,7 +170,9 @@ function load(env = process.env) {
     // The sites that open in the real engine (server/stream-video.js) when a tab is on auto. ANVIL_STREAM_REAL_SITES is a comma list.
     streamRealSites: env.ANVIL_STREAM_REAL_SITES ? env.ANVIL_STREAM_REAL_SITES.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean) : DEFAULT_REAL_SITES.slice(),
     wrappitProjectsFile: env.ANVIL_WRAPPIT_PROJECTS || path.join(os.homedir(), '.config', 'wrappit', 'projects.json'),
-    // The folders the Iteration Viewer may read pictures from (server/iterations.js), colon separated. Read-only; the default is /opt and the files folder.
+    // The folders the Iteration Viewer may read pictures from (server/iterations.js), colon separated. Read-only; the default is /opt
+    // and the files folder, plus the projects folders in the settings. ANVIL_ITERATION_ROOTS replaces all of them.
+    iterationRootsSet: !!env.ANVIL_ITERATION_ROOTS,
     iterationRoots: env.ANVIL_ITERATION_ROOTS
       ? env.ANVIL_ITERATION_ROOTS.split(':').map((s) => s.trim()).filter(Boolean)
       : ['/opt', path.join(home, 'files')],
@@ -194,4 +206,4 @@ function load(env = process.env) {
   };
 }
 
-module.exports = { load, TOKEN_FILE, CLIENT_TOKEN_FILE, DEFAULT_CLAUDE2_DIR, claude2SignedIn, passwdEntry, desktopUser };
+module.exports = { load, TOKEN_FILE, CLIENT_TOKEN_FILE, DEFAULT_CLAUDE2_DIR, claude2SignedIn, passwdEntry, desktopUser, desktopRefusal };

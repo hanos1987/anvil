@@ -29,7 +29,6 @@ import { runActionRich, catalog, loadEdits, landState, landSummary, pointed } fr
 import { createLands, editsFile, opsOf, pointerText as landPointerText } from "./land.mjs";
 import { artNow } from "./land-art.mjs";
 import * as web from "./web.mjs";
-import { createGameStore, inboxText, stageList } from "./game.mjs";
 import { checkModel, MODEL_EXT } from "./scene.mjs";
 import { ownHostsFrom } from "./urlguard.mjs";
 import { LOCAL_MAX_BYTES } from "./local-files.mjs";
@@ -129,16 +128,16 @@ export function previewHtml(html) {
  *   mode      () => the Studio mode the owner's device last reported, or null
  *   pm        () => the PM module, for chat_show_media (showImage, sendFile); optional
  *   env       the environment (ANVIL_STUDIO_OWN_HOSTS); ownHosts adds more of Anvil's own host names
+ *   localRoots()  the folders a file on this computer may be copied from: the Iteration Viewer's (iterations.rootsNow), here those of
+ *             iterationRoots when only that is given (the tests)
  *   lookTimeout  how long 3d_look waits for a page's pictures, in ms (the tests shorten it)
  */
-export function createStudio({ home, bus, clients = () => 0, mode = () => null, pm = () => null, env = {}, ownHosts = [], lookTimeout, iterationRoots = [] }) {
+export function createStudio({ home, bus, clients = () => 0, mode = () => null, pm = () => null, env = {}, ownHosts = [], lookTimeout, iterationRoots = [], localRoots = () => iterations.rootsNow({ iterationRoots }) }) {
   const dataDir = path.join(home, "studio");
   const assetDir = path.join(dataDir, "assets");
   fs.mkdirSync(assetDir, { recursive: true, mode: 0o700 });
   const keyFile = path.join(dataDir, "preview.key");
   const hosts = ownHostsFrom(env, ownHosts);
-  // The folders a file on this computer may be copied from: the Iteration Viewer's (config.iterationRoots), as real paths.
-  const localRoots = () => iterations.rootsNow({ iterationRoots });
 
   let key = "";
   try {
@@ -160,34 +159,6 @@ export function createStudio({ home, bus, clients = () => 0, mode = () => null, 
   // Image mode: the layer files and the questions asked of an open page (a studio.image_op message each).
   const images = createImages({ dir: path.join(dataDir, "images"), broadcast: (payload) => bus.emit("studio.image_op", payload), clients });
   const lands = createLands(path.join(dataDir, "lands"));
-  // Game Studio (game.mjs): the projects and their Blockout docs, in <home>/studio/games. A change goes out on the bus as studio.game.
-  const games = createGameStore({ dir: path.join(dataDir, "games"), onChange: (ev) => bus.emit("studio.game", ev) });
-
-  // The Game Studio tool routes (text in, text out): where, get, set and new take a game (id or name, optional), and tell and
-  // inbox are the PM-to-PM messages. "from" is "project" only when a project PM's MCP server (ANVIL_GAME) sends up.
-  function gameTool(name, b = {}) {
-    if (name === "new") {
-      const g = games.create(b.name);
-      return { text: `Started "${g.name}" as ${g.id} from the Blockout template. It is the current game.` };
-    }
-    const g = games.resolve(b.game);
-    if (name === "where") return { text: games.where(g.id, b.query) };
-    if (name === "get") return { text: games.read(g.id, b.address) };
-    if (name === "set") {
-      const r = games.set(g.id, b);
-      return { text: `${r.created ? "Added" : "Updated"} ${r.address} (rev ${r.rev}).` };
-    }
-    if (name === "tell") {
-      const from = b.from === "project" ? "project" : "main";
-      const r = games.message(g.id, { from, text: b.text });
-      return { text: from === "main" ? `Sent to ${g.name} (#${r.n}).` : `Sent up to the main PM (#${r.n}).` };
-    }
-    if (name === "inbox") {
-      const msgs = games.messages(g.id, Math.min(Math.max(Number(b.n) || 5, 1), 10));
-      return { text: msgs.length ? inboxText(msgs) : `No messages with ${g.name} yet.` };
-    }
-    throw Object.assign(new Error(`No game tool ${name}.`), { status: 404 });
-  }
   ws.landText = () => landSummary(ws, lands);
   const publicState = () => ({ ...ws.publicState(), lands: lands.names(), land: landState(ws, lands), pointer: pointed(ws, lands, ws.state.selected3d) });
 
@@ -528,21 +499,6 @@ export function createStudio({ home, bus, clients = () => 0, mode = () => null, 
     imageAnswer,
     imageCommit,
     exportHtml,
-    // Game Studio: the routes in server/index.js call these (each takes the game's id, or the body of the request).
-    games,
-    gameList: () => ({ games: games.list(), current: games.current() }),
-    gameNew: (name) => ({ game: { ...games.create(name), stages: stageList() } }),
-    gameSelect: (id) => ({ current: games.setCurrent(id) }),
-    // The full game, with the stages the UI shows (the stages are not stored: they are STAGES in game.mjs).
-    gameGet: (id) => ({ ...games.get(id), stages: stageList() }),
-    gameSet: (id, b) => games.set(id, b),
-    gameRemove: (id, b) => games.remove(id, b && b.address),
-    gameMsg: (id, b) => games.message(id, b),
-    gameMsgs: (id, n) => ({ msgs: games.messages(id, n) }),
-    gameStage: (id, b) => games.setStage(id, b && b.stage),
-    gameRename: (id, b) => games.rename(id, b && b.name),
-    gameBrief: (id) => ({ text: games.brief(id) }),
-    gameTool,
     previewPrefix: () => ({ prefix: prefix() }),
     rotateKey,
     isView,

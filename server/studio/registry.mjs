@@ -228,7 +228,7 @@ export const ACTIONS = [
   {
     name: "set_mode",
     group: "workspace",
-    description: `Flip the top mode switch on every Anvil page ${ownerName()} has open. One of: home (Anvil's usual tabs), ${MODES.join(", ")}. Web, image and 3d are built; game is Game Studio (the Blockout doc, use the game_* tools); doc comes in a later step; app and cad show a placeholder. Only switch when ${ownerName()} asks.`,
+    description: `Flip the top mode switch on every Anvil page ${ownerName()} has open. One of: home (Anvil's usual tabs), ${MODES.join(", ")}. Only switch when ${ownerName()} asks.`,
     input_schema: obj({ mode: str("Mode to switch to", { enum: ["home", ...MODES] }) }, ["mode"]),
     run: ({ setMode }, { mode }) => {
       const pages = setMode(mode);
@@ -562,7 +562,7 @@ export const ACTIONS = [
     group: "assets",
     description:
       "Copy a file from this computer into the media pane: a .glb or .gltf model, a picture (png, jpg, gif, webp), a sound (mp3, wav, ogg, m4a) or a video (mp4, webm, mov), up to 200 MB. " +
-      `Give its full path. Only files in Anvil's folders (the Iteration Viewer's: /opt and ${ownerName()}'s files folder) are read, and the original is left as it is. The result gives the asset id.`,
+      `Give its full path. Only files in Anvil's folders (the Iteration Viewer's: /opt, ${ownerName()}'s files folder and the projects folders) are read, and the original is left as it is. The result gives the asset id.`,
     input_schema: obj(
       {
         path: str("Full path of the file, like /opt/project/public/models/hero.glb"),

@@ -316,9 +316,9 @@ async function wrapperCall(home, runtimeEnv = {}) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
-  fs.writeFileSync(path.join(home, 'mcp.json'), JSON.stringify({ mcpServers: { anvil: { env: { ANVIL_URL: url, ANVIL_TOKEN: 'tok-wrapper' } } } }));
+  fs.writeFileSync(path.join(home, 'mcp.json'), JSON.stringify({ mcpServers: { anvil: { env: { ANVIL_URL: url, ANVIL_TOKEN: 'tok-wrapper', ANVIL_EXTRAS: 'local,claude2,opencode' } } } }));
   const child = spawn(process.execPath, [path.join(REPO, 'bin', 'anvil-mcp-codex.js')], {
-    env: { PATH: process.env.PATH, ANVIL_HOME: home, ...runtimeEnv }, stdio: ['pipe', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, ANVIL_LOCAL_FILE: '/nonexistent-anvil-local', ANVIL_HOME: home, ...runtimeEnv }, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let out = '';
   child.stdout.on('data', (c) => { out += c; });
@@ -349,7 +349,7 @@ test('anvil-mcp-codex.js: reads the token from mcp.json and gates every tool cal
     assert.ok(gate, 'the gate was asked');
     assert.equal(gate.auth, 'Bearer tok-wrapper', 'the token came from mcp.json');
     assert.equal(seen.some((s) => s.url.startsWith('/api/projects')), false, 'the refused tool never reached the backend');
-    // set_pm_model lists every PM model, codex and agy included.
+    // set_pm_model lists every PM model, codex and agy included (ANVIL_EXTRAS comes through too: the optional ones are in).
     const tool = replies[3].result.tools.find((t) => t.name === 'set_pm_model');
     assert.deepEqual(tool.inputSchema.properties.model.enum, PM_MODELS);
     assert.ok(tool.inputSchema.properties.model.enum.includes('codex/gpt-6.2-astra'));
@@ -564,21 +564,21 @@ test('failover: a manual model change by the owner ends the failover, and nothin
 
 test('failover: the usage strip at the limit moves the PM before it sends, and keeps it from going back while limited', async () => {
   setMode(null);
-  const h = setup({ model: 'claude-sonnet-5-5', failover: ON });
+  const h = setup({ failover: ON });
   const resets = new Date(h.t + 3 * 60 * MINUTE).toISOString();
-  let claude = { id: 'claude', state: 'ok', windows: [{ label: '5h', percent: 100, resetsAt: resets }, { label: '7d', percent: 40, resetsAt: resets }] };
-  h.ctx.usage = { snapshot: () => ({ providers: [claude] }) };
+  let codex = { id: 'codex', state: 'ok', windows: [{ label: '5h', percent: 100, resetsAt: resets }, { label: '7d', percent: 40, resetsAt: resets }] };
+  h.ctx.usage = { snapshot: () => ({ providers: [codex] }) };
   try {
     h.pm.start();
-    await until(isIdle(h.pm), 'claude idle');
+    await until(isIdle(h.pm), 'codex idle');
     h.pm.send('usage says full');
-    await until(() => hasPm(h, 'codex reply: usage says full'), 'codex answers instead');
-    assert.equal(fs.existsSync(path.join(h.home, 'pm', 'stdin.jsonl')), false, 'claude was never sent the message');
-    assert.ok(systemTexts(h).some((t) => /^Claude limit reached\. PM now on Codex/.test(t)));
+    await until(() => hasPm(h, 'agy reply: usage says full'), 'agy answers instead');
+    assert.equal(fs.existsSync(CODEX_LOG) && fs.readFileSync(CODEX_LOG, 'utf8').includes('usage says full'), false, 'codex was never sent the message');
+    assert.ok(systemTexts(h).some((t) => /^Codex limit reached\. PM now on Antigravity/.test(t)));
     await until(isIdle(h.pm), 'idle');
     h.t += 4 * 60 * MINUTE; // past the reset time, but the strip still says 100
-    assert.equal(h.pm.failoverTick(), false, 'the strip still says Claude is full');
-    claude = { id: 'claude', state: 'ok', windows: [{ label: '5h', percent: 3, resetsAt: resets }] };
+    assert.equal(h.pm.failoverTick(), false, 'the strip still says Codex is full');
+    codex = { id: 'codex', state: 'ok', windows: [{ label: '5h', percent: 3, resetsAt: resets }] };
     assert.equal(h.pm.failoverTick(), true, 'the strip says it is free: back');
     // A provider the strip does not know is unknown, not limited.
     h.ctx.usage = { snapshot: () => ({ providers: [] }) };

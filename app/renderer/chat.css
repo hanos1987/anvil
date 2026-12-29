@@ -28,8 +28,8 @@
 /* A guest's turn in the owner's PM chat (pm.js, guestLabel): the words are dimmed, and "guest: <Name>" sits beside the time. */
 .bubble.guest { opacity: .6; }
 .guest-label { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); }
-.tool-chip .guest-label { flex: none; }
-.tool-item.guest { opacity: .6; }
+.fold-line .guest-label { flex: none; }
+.row.guest > .fold-line, .row.guest > .tool-detail { opacity: .6; }
 .bubble-text { white-space: pre-wrap; }
 /* The time line is mono, faint, and the full width of its row. It never wraps: a long "Needs you" label is cut with an
    ellipsis instead. The " · " joins between its parts are written by the code that draws it. */
@@ -53,28 +53,57 @@
 .typing-cap { display: inline-block; margin-left: 8px; font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; vertical-align: middle; min-width: 0; }
 @keyframes bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .4; } 30% { transform: translateY(-5px); opacity: 1; } }
 
-/* Event cards are quiet panels with a hairline and a 12 px corner. A tap opens an event's body or a tool's details. */
-.event-card { width: min(88%, 800px); padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--dim); font-size: .8rem; }
-.event-card.has-body { cursor: pointer; }
+/* The routine rows between two real messages are one group (pm.js, makeFold): a slim mono line with a hairline border, above a body
+   that is hidden until the line opens it. The line is always one row: the names take the room that is left and are cut first,
+   then the counts, and a narrow column shows no names. The time and the marks are never cut. The separators are drawn here, so a
+   part that is empty takes its separator with it. */
+.fold { display: flex; flex-direction: column; gap: 6px; max-width: 100%; container-type: inline-size; }
+.fold-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fold-sum { display: inline-flex; align-items: center; min-width: 0; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 3px 8px; color: var(--faint); font-size: .66rem; line-height: 1.4; font-family: var(--mono); text-align: left; cursor: pointer; }
+.fold-sum > * { pointer-events: none; }
+.fold-sum:hover, .fold.open .fold-sum { color: var(--text); border-color: var(--line-2); }
+.fold-sum::after { content: ''; flex: none; width: 4px; height: 4px; margin: -3px 0 0 9px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); }
+.fold.open .fold-sum::after { transform: rotate(-135deg); margin-top: 3px; }
+.fold-text, .fold-names { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-text { flex: 0 1 auto; }
+.fold-names { flex: 1 1 0; max-width: max-content; }
+.fold-time { flex: none; white-space: nowrap; }
+.fold-names:not(:empty)::before, .fold-time:not(:empty)::before { content: ' · '; white-space: pre; }
+.fold-mark { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: 9px; font-weight: 600; white-space: nowrap; color: var(--amber); }
+.fold-mark.failed { color: var(--red); }
+.fold-ask::before { content: '?'; }
+/* The names, and the words of the marks, show where there is room for them (the line's title always has them). */
+@container (max-width: 479.98px) { .fold-names { display: none; } }
+@container (min-width: 480px) {
+  .fold-mark.failed .fold-count::after { content: ' failed'; }
+  .fold-mark.waiting .fold-count::after { content: ' waiting'; }
+}
+/* Inside a group each row is one line that opens to the rest of the row. Outside one (a quiet reply that was flagged or pinned)
+   the line is not shown. */
+.fold-line { display: none; }
+.fold-body { display: flex; flex-direction: column; gap: 2px; }
+.fold-body > .row { align-items: stretch; }
+.fold-body > .row > .fold-line { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 4px 8px; background: transparent; border: 0; border-radius: 6px; color: var(--dim); font-size: .8rem; text-align: left; cursor: pointer; }
+.fold-body > .row > .fold-line:hover { background: var(--hover); color: var(--text); }
+.fold-body > .row:not(.open) > :not(.fold-line) { display: none; }
+.fold-body > .row.open { padding-bottom: 8px; }
+.fold-body > .row.open > .fold-line { color: var(--text); }
+.fold-body > .row.open > :not(.fold-line) { margin-left: 8px; margin-right: 8px; }
+.fold-body > .row > .bubble-meta { width: auto; }
+.fold-line .ico { flex: none; color: var(--faint); }
+.row.failed > .fold-line .ico { color: var(--red); }
+.row.waiting > .fold-line .ico { color: var(--amber); }
+.fold-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fold-line-time { flex: none; margin-left: auto; font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); }
+
+/* The card of an event, under its line: a quiet panel with a hairline and a 12 px corner. */
+.event-card { padding: 9px 13px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--dim); font-size: .8rem; overflow-wrap: anywhere; }
 .event-head { display: flex; align-items: center; gap: 8px; }
 .event-head .ico { color: var(--faint); }
-.event-title { flex: 1; font-weight: 600; color: var(--text); }
+.event-title { flex: 1; min-width: 0; font-weight: 600; color: var(--text); }
 .event-time { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); }
-.event-body { margin-top: 4px; white-space: pre-wrap; max-height: 3.1em; overflow: hidden; color: var(--faint); }
-.event-card.open .event-body { max-height: none; color: var(--dim); }
-/* Tool chips: mono, small, with a hairline border and a 3 px corner. A run of them is a column: the summary button sits above
-   the body, which wraps its chips in a row and is hidden until the summary opens it. */
-.tool-group { flex-direction: column !important; align-items: flex-start; gap: 6px; }
-.tool-body { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px 8px; max-width: 100%; }
-.tool-sum { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; color: var(--faint); font-size: .6rem; font-family: var(--mono); cursor: pointer; }
-.tool-sum span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-sum::after { content: ''; flex: none; width: 4px; height: 4px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(45deg); margin-top: -3px; }
-.tool-group.expanded .tool-sum::after { transform: rotate(-135deg); margin-top: 3px; }
-.tool-sum:hover, .tool-group.expanded .tool-sum { color: var(--text); border-color: var(--line-2); }
-.tool-item { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; }
-.tool-chip { display: inline-flex; align-items: center; gap: 6px; background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; color: var(--faint); font-size: .6rem; font-family: var(--mono); max-width: 100%; }
-.tool-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-chip:hover, .tool-chip.open { color: var(--text); border-color: var(--line-2); }
+.event-body { margin-top: 4px; white-space: pre-wrap; color: var(--dim); }
+/* The input of a tool call, under its line. */
 .tool-detail { margin: 4px 0 2px; background: var(--well); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; font-family: var(--mono); font-size: .72rem; color: var(--dim); max-width: 100%; overflow-x: auto; }
 .system-line { font-family: var(--mono); font-size: .6rem; letter-spacing: .04em; color: var(--faint); padding: 2px 10px; }
 .row.guest > .system-line { opacity: .6; }
@@ -154,7 +183,7 @@ html[data-theme="dark"] .empty-logo { filter: invert(.9); }
 .row.right .bubble-files { align-items: flex-end; }
 .file-chip { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 9px 12px; border-radius: var(--radius); border: 0; background: var(--card); box-shadow: var(--shadow-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .file-chip:hover { background: var(--card-hi); }
-.file-chip.busy { opacity: .6; cursor: wait; }
+.file-chip.busy { cursor: progress; }
 .file-chip .ico { flex: none; width: 22px; height: 22px; }
 .file-chip .ico:last-child { width: 18px; height: 18px; opacity: .75; }
 .bubble.owner .file-chip { background: var(--card-hi); box-shadow: none; }
@@ -162,6 +191,10 @@ html[data-theme="dark"] .empty-logo { filter: invert(.9); }
 .file-chip-text { display: flex; flex-direction: column; min-width: 0; }
 .file-chip-name { font-weight: 600; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-chip-size { font-family: var(--mono); font-size: .6rem; opacity: .75; }
+/* A download on its way (or stopped): the size line shows the percent and is easier to read, and Retry shows once it stopped. */
+.file-chip-size.dl-on, .media-size.dl-on { font-size: .75rem; opacity: 1; font-variant-numeric: tabular-nums; }
+.dl-retry { flex: none; padding: 8px 14px; border: 0; border-radius: 999px; background: var(--text); color: var(--accent-ink); font: inherit; font-size: .8rem; font-weight: 600; cursor: pointer; }
+.dl-retry[hidden] { display: none; }
 
 /* ---- audio and video players (media.js): audio is one row under its name, video a 16:9 box with a bar on it. The
    buttons keep a 40 px hit area, and the widths shrink on a phone instead of overflowing. ---- */
@@ -370,7 +403,6 @@ html[data-theme="dark"] .empty-logo { filter: invert(.9); }
   .pin-btn { width: 30px; height: 30px; margin: -9px 0 -9px 2px; opacity: .5; }
   .pin-btn.on { opacity: 1; }
   .bubble.pm.has-pics { width: 100%; }
-  .event-card { width: 100%; }
   .composer { padding: 6px 12px 10px; }
   .composer-hint { display: none; }
   /* The split button takes the left part of the row; the attach buttons sit beside it. */
@@ -379,7 +411,7 @@ html[data-theme="dark"] .empty-logo { filter: invert(.9); }
   .split-send { width: 38%; padding: 0 8px; font-size: .9rem; }
   .attach-btn { width: 40px; height: 40px; }
   /* The right-hand group fits one line at 390 px: tighter gaps, a narrower divider and model chip, 40 px toggles. */
-  /* With driving mode there are ten items in this group, so the gaps and padding are trimmed to make room. */
+  /* With driving mode on there are ten items in this group, so the gaps and padding are trimmed to make room. */
   .control-right { gap: 0; }
   .ctl-div { margin: 0 1px; }
   .pm-pill { margin-right: 0; padding: 0 6px; }

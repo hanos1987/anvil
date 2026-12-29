@@ -75,6 +75,16 @@ test('effortFor: Fable takes max and xhigh when asked, and an invalid value neve
   assert.equal(effort.effortFor('claude-fable-5-2', 'turbo'), 'low');
 });
 
+test('effortFor: Opus and Sonnet 5.6 default to medium on either account and honor explicit effort', () => {
+  for (const prefix of ['', 'claude2/']) {
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      const model = prefix + id;
+      for (const value of [null, undefined, '', 'invalid']) assert.equal(effort.effortFor(model, value), 'medium');
+      for (const level of effort.EFFORTS) assert.equal(effort.effortFor(model, level), level);
+    }
+  }
+});
+
 test('effortFor: other claude models get no flag unless an effort is asked for', () => {
   assert.equal(effort.effortFor('claude-sonnet-5-5', undefined), null);
   assert.equal(effort.effortFor('claude-opus-5-5', null), null);

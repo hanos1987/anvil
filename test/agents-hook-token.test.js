@@ -66,13 +66,10 @@ async function boot() {
       ANVIL_GUEST_PORT: 'off',
     },
     usageSources: {
-      claudeCredentials: path.join(S.root, 'no-claude'),
       openrouterKeyFiles: [path.join(S.root, 'no-or')],
       runpodKeyFile: path.join(S.root, 'no-rp'),
       elevenlabsKeyFile: path.join(S.root, 'no-el'),
-      opencodeBin: path.join(S.root, 'no-oc'),
       opencodeConfigs: [],
-      metaKeyFile: path.join(S.root, 'no-meta'),
       nvidiaSmi: path.join(S.root, 'no-smi'),
       agyBin: path.join(S.root, 'no-agy'),
       codexBin: path.join(S.root, 'no-codex'),

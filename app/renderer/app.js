@@ -1,7 +1,7 @@
 'use strict';
 // Anvil renderer: startup and the control socket. Keeps A.state in step with the backend (snapshot on
 // connect, then live messages), shows the "server isn't running" screen when it cannot connect, and
-// raises toasts and desktop notifications when an agent needs attention. A focus message brings an agent's tab or a
+// alerts the owner directly when no PM takes an agent request. A focus message brings an agent's tab or a
 // shared doc's tab to the front (the PM's show_agent and doc_open). Also keeps --topbar-h on the
 // page in step with the top bar's height, so the drawer and the usage panel start below it.
 (function (A) {
@@ -114,6 +114,9 @@
     return full;
   };
 
+  // Keep the last alert across metadata updates while the agent waits. Leaving attention ends the run.
+  const lastManual = new WeakMap();
+
   function notifyAttention(agent) {
     A.toast('warn', `${agent.name} needs you${agent.attention ? ': ' + agent.attention : ''}`, 9000);
     if (!document.hasFocus()) {
@@ -151,6 +154,8 @@
           settings: m.settings || S.settings, voice: m.voice || S.voice, usage: m.usage || null, unread: m.unread || S.unread,
           pins: m.pins || S.pins, docs: m.docs || S.docs, secretBoxes: m.secretBoxes || [], secretCopies: m.secretCopies || {}, connected: true,
         });
+        A.setExtras(m.extras);
+        A.addPmModels(m.pmModels);
         // The server's copy of the open tabs (null: never saved). Each device reads it, see the tab saving in tabs.js.
         if ('tabs' in m) S.tabs = m.tabs;
         // A new connection says which build the server runs; a page that was loaded before an update shows the banner (build-watch.js).
@@ -167,8 +172,14 @@
         const prev = upsertAgent(m.agent);
         A.emit('agent.update', m.agent);
         A.emit('agents');
-        if (m.agent.status === 'attention' && (!prev || prev.status !== 'attention')) notifyAttention(m.agent);
-        else if (m.agent.status === 'error' && prev && prev.status !== 'error') A.toast('error', `${m.agent.name} failed${m.agent.lastMessage ? ': ' + A.firstLine(m.agent.lastMessage) : ''}`);
+        if (m.agent.status === 'attention') {
+          const last = lastManual.get(prev);
+          const prompt = m.agent.attentionId ?? m.agent.attention ?? '';
+          // Older servers omit pmNotified. Keep their original status transition behavior.
+          const manual = m.agent.pmNotified === false || (m.agent.pmNotified == null && prev?.status !== 'attention');
+          if (manual && prompt !== last) notifyAttention(m.agent);
+          lastManual.set(m.agent, manual ? prompt : last);
+        } else if (m.agent.status === 'error' && prev && prev.status !== 'error') A.toast('error', `${m.agent.name} failed${m.agent.lastMessage ? ': ' + A.firstLine(m.agent.lastMessage) : ''}`);
         break;
       }
       case 'agent.removed':
@@ -191,6 +202,8 @@
           A.emit('pm.entry', m.entry);
         }
         break;
+      // A signed-in CLI listed its models (server/carrier-models.js).
+      case 'pm.models': A.addPmModels(m.models); break;
       case 'pm.partial': A.emit('pm.partial', m); break;
       // A project PM's state (asleep, waking, idle, thinking): its tab, its drawer chip and its chat's header (ppm.js).
       case 'ppm.status': A.ppm.setStatus(m.status); break;
@@ -222,8 +235,6 @@
       case 'studio.mode': if (A.studio && typeof m.mode === 'string') A.studio.setMode(m.mode); break;
       case 'studio.ui': if (A.studio && typeof m.pane === 'string') A.studio.setPane(m.pane, !!m.open); break;
       case 'studio.key': A.emit('studio.key'); break;
-      // Game Studio (studio-game.js): a project changed (its rev, and whether the project list did). studio.mode 'game' needs nothing more.
-      case 'studio.game': A.emit('studio.game', m); break;
       // Image mode: the server asks an open page for pixel work (studio-image.js answers).
       case 'studio.image_op': A.emit('studio.image_op', m); break;
       // The PM brought an Iteration Viewer to the front: the viewer is remembered for this device, and the page shows the Views mode.

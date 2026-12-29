@@ -1,5 +1,5 @@
 /* First run (setup.js): a full-page flow over the whole window, in the same colours and controls as the rest of the page.
-   Phones (820 px and under) stack the cards and the switches in one column; the carrier reasons show as text there. */
+   Phones (820 px and under) stack the switches in one column; the carrier reasons show as text there. */
 .setup { position: fixed; inset: 0; z-index: 300; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
 .setup-top { flex: none; display: flex; align-items: center; gap: 14px; padding: 14px 28px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .setup-top .btn { margin-left: auto; }
@@ -18,29 +18,31 @@ html[data-theme="dark"] .setup-mark { filter: none; }
 /* A save that fails shows here, above the buttons, so it is in view without scrolling the step. */
 .setup-foot .form-error { flex: 1 1 100%; margin: 0; color: var(--red); font-size: .92rem; }
 
-/* ---- step 1: the agent cards ---- */
-.setup-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
-.setup-card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 16px 18px; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-card); }
-.setup-card.is-connected { border-color: var(--green); }
-.setup-card.is-missing { background: var(--panel); color: var(--dim); box-shadow: none; }
-.setup-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.setup-card-name { margin: 0; font-size: 1.05rem; font-weight: 700; }
+/* ---- step 1: the list of names ---- */
+.setup-list { display: flex; flex-direction: column; gap: 12px; }
+.setup-more { margin: 10px 0 0; font-size: 1.05rem; font-weight: 700; }
+.setup-ai { min-width: 0; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); box-shadow: var(--shadow-card); overflow: hidden; }
+.setup-ai:has(.setup-ai-pick:hover) { border-color: var(--accent-2); }
+.setup-ai.is-connected { border-color: var(--green); }
+.setup-ai-pick { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 18px 4px; background: transparent; border: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.setup-ai-pick:hover .setup-ai-name { text-decoration: underline; }
+.setup-ai-pick .setup-ai-name { margin-right: auto; }
+.setup-ai-go { font-size: 1.4rem; line-height: 1; color: var(--dim); }
+.setup-ai-pick:focus-visible { outline: 2px solid var(--accent-2); outline-offset: -2px; border-radius: var(--radius); }
+.setup-ai-name { margin: 0; font-size: 1.15rem; font-weight: 700; }
+.setup-ai-body { display: flex; flex-direction: column; gap: 8px; padding: 0 18px 12px; }
+.setup-ai-info { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.setup-ai-info .setup-note { flex: 1 1 260px; }
 .setup-chip { flex: none; font-size: .72rem; font-weight: 600; color: var(--dim); border: 1px solid var(--line-2); border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
 .setup-chip.ok { color: var(--green); border-color: var(--green); }
-.setup-chip.off { color: var(--faint); }
 .setup-note, .setup-hint { margin: 0; font-size: .85rem; color: var(--dim); }
-.setup-detail { margin: 0; font-size: .85rem; color: var(--text); overflow-wrap: anywhere; }
 .setup-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.setup-inline-cmd { padding: 1px 5px; font-family: var(--mono); font-size: .92em; overflow-wrap: anywhere; background: var(--well); border: 1px solid var(--line); border-radius: 6px; }
-.setup-cmd { flex: 1 1 180px; min-width: 0; padding: 6px 9px; font-family: var(--mono); font-size: .8rem; overflow-wrap: anywhere; background: var(--well); border: 1px solid var(--line); border-radius: 9px; }
-.setup-code { padding: 8px 14px; font-family: var(--mono); font-size: 1.6rem; font-weight: 700; letter-spacing: .12em; background: var(--well); border: 1px solid var(--line); border-radius: 12px; user-select: all; }
+.setup-cmd { display: block; padding: 6px 9px; white-space: pre-wrap; font-family: var(--mono); font-size: .8rem; overflow-wrap: anywhere; background: var(--well); border: 1px solid var(--line); border-radius: 9px; }
 .setup-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .setup-form .input { flex: 1 1 200px; width: auto; }
 .setup-form .setup-hint { flex-basis: 100%; }
 .setup-msg { margin: 0; font-size: .85rem; color: var(--dim); overflow-wrap: anywhere; }
 .setup-msg.is-error { color: var(--red); }
-.setup-term { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
-.setup-term .setup-hint { flex: 1 1 200px; }
 
 /* ---- step 2: the switches ---- */
 .setup-perms { display: flex; flex-direction: column; gap: 10px; }
@@ -62,10 +64,17 @@ html[data-theme="dark"] .setup-mark { filter: none; }
 .perm-folder-box .setup-form .input { flex: 1 1 auto; min-width: 0; }
 
 /* ---- step 3: the model ---- */
-.setup-models { display: flex; flex-direction: column; gap: 8px; max-width: 620px; }
+.setup-models { display: flex; flex-direction: column; gap: 20px; max-width: 620px; }
+.setup-model-group { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.setup-model-group .btn { align-self: flex-start; }
 .setup-model { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 12px; padding: 11px 14px; background: var(--card); border: 1px solid var(--line-2); border-radius: var(--radius); cursor: pointer; }
 .setup-model input { accent-color: var(--accent-2); }
-.setup-model small { color: var(--dim); }
+.setup-model small { color: var(--dim); overflow-wrap: anywhere; }
+
+/* ---- the bar above the login tab's terminal (between the tab strip and the view) ---- */
+.setup-bar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 8px 18px; background: var(--panel); border-bottom: 2px solid var(--accent-2); font-size: .95rem; }
+.setup-bar.is-error { border-bottom-color: var(--red); }
+.setup-bar-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
 
 /* ---- Settings: the First run buttons ---- */
 .setup-reopen { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -78,12 +87,10 @@ html[data-theme="dark"] .setup-mark { filter: none; }
   .setup-foot .btn { flex: 1 1 auto; }
   .setup-foot #setup-back { margin-right: 0; }
   .setup-step h1 { font-size: 1.35rem; }
-  .setup-cards { grid-template-columns: 1fr; }
   .setup-perm { grid-template-columns: minmax(0, 1fr); }
   .setup-perm .perm-control { width: 100%; }
   .setup-perm .segmented { width: 100%; }
   .setup-perm .seg { padding: 9px 6px; font-size: .85rem; }
   .perm-folder-box { min-width: 0; width: 100%; }
   .perm-why { display: inline; }
-  .setup-cmd { flex-basis: 100%; }
 }

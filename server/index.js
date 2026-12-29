@@ -12,7 +12,8 @@ const configModule = require('./config');
 const store = require('./store');
 const permissions = require('./permissions');
 const { Reply } = require('./doclinks');
-const { PM_MODELS } = require('./settings');
+const { ACCEPTED_PM_MODELS, offeredPmModels } = require('./settings');
+const { extras } = require('./extras');
 const { cleanEffort, effortFor } = require('./effort');
 const { tagFor } = require('./place');
 const { isHomeLan } = require('./stream');
@@ -364,7 +365,7 @@ async function start(overrides = {}) {
     pm: () => ctx.pm,
     env: config.env,
     // The folders a file on this computer may be copied from (asset_add_file): the Iteration Viewer's.
-    iterationRoots: config.iterationRoots,
+    localRoots: () => require('./iterations').rootsNow(config, ctx.settings),
     ownHosts: config.guestBaseUrl ? [new URL(config.guestBaseUrl).hostname] : [],
   });
   // Shared docs (the owner and the PM edit them together). Made before ctx.pm, which the digest reads when it sends.
@@ -421,6 +422,10 @@ async function start(overrides = {}) {
       unread: ctx.unread.list(),
       pins: ctx.pins.list(),
       settings: ctx.settings.get(),
+      // The optional parts this machine has; the page hides what belongs to a missing one.
+      extras: extras(config),
+      // The models the signed-in CLIs listed (server/carrier-models.js), which join the page's own model list.
+      pmModels: ctx.setup.addedModels(),
       tabs: ctx.tabs.get(),
       voice: ctx.voice.status(),
       usage: ctx.usage.snapshot(),
@@ -443,7 +448,7 @@ async function start(overrides = {}) {
   }
 
   /** Refuses (403) any caller but the owner and the main PM. */
-  function requireBenOrPm(req) {
+  function requireOwnerOrPm(req) {
     const role = roleOf(req, new URL(req.url, 'http://127.0.0.1'), false);
     if (role !== 'owner' && role !== 'pm') throw fail(403, `only ${ownerName()} or the main PM may use this route`);
   }
@@ -573,12 +578,14 @@ async function start(overrides = {}) {
     { method: 'GET', re: /^\/api\/projects\/todos$/, fn: (m, b, q) => ctx.projects.todos(q.get('project') || '', q.get('all') === '1') },
     { method: 'POST', re: /^\/api\/projects\/todos$/, fn: (m, b) => ctx.projects.addTodo(b.project, b.text) },
     { method: 'POST', re: /^\/api\/projects\/todos\/([^/]+)$/, fn: (m, b) => ctx.projects.updateTodo(b.project, param(m), b.state, b.reason) },
+    // The model ids the PM can run on, the ones the signed-in CLIs listed included (the set_pm_model tool shows them).
+    { method: 'GET', re: /^\/api\/pm\/models$/, fn: () => ({ models: offeredPmModels(extras(config)) }) },
     {
       method: 'PUT',
       re: /^\/api\/pm\/model$/,
       fn: (m, b) => {
         const model = String(b.model || '');
-        if (!PM_MODELS.includes(model)) throw fail(400, `model must be one of ${PM_MODELS.join(', ')}`);
+        if (!ACCEPTED_PM_MODELS.includes(model)) throw fail(400, `model must be one of ${offeredPmModels(extras(config)).join(', ')}`);
         // An effort sent with the model is checked first, so an invalid one saves nothing. Without one, a model change
         // clears the saved effort (settings.update does that), and the same model keeps its effort.
         const pm = { model };
@@ -775,7 +782,7 @@ async function start(overrides = {}) {
       method: 'POST',
       re: /^\/api\/ppm\/ask$/,
       fn: (m, b, q, tag, req) => {
-        requireBenOrPm(req);
+        requireOwnerOrPm(req);
         return ctx.ppm.ask(b.project, b.question);
       },
     },
@@ -784,7 +791,7 @@ async function start(overrides = {}) {
       method: 'GET',
       re: /^\/api\/ppm\/state$/,
       fn: (m, b, q, tag, req) => {
-        requireBenOrPm(req);
+        requireOwnerOrPm(req);
         return ctx.ppm.getState(q.get('project') || '');
       },
     },
@@ -793,7 +800,7 @@ async function start(overrides = {}) {
       method: 'GET',
       re: /^\/api\/ppm$/,
       fn: (m, b, q, tag, req) => {
-        requireBenOrPm(req);
+        requireOwnerOrPm(req);
         return ctx.ppm.list();
       },
     },
@@ -813,37 +820,37 @@ async function start(overrides = {}) {
     // The Studio modes (server/studio/routes.mjs). the owner and the main PM only: a project PM's token is refused (PPM_ROUTES), and the
     // PM's token is refused during a guest turn like on every route (lockRefusal). Both use the same commands; each change is
     // a named history step by "you" or "PM". The keyed preview (/api/studio/view/<key>/...) takes no token: see handleHttp.
-    { method: 'GET', re: /^\/api\/studio\/state$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.publicState()) },
-    { method: 'GET', re: /^\/api\/studio\/actions$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.catalog()) },
-    { method: 'POST', re: /^\/api\/studio\/action$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.action(b.name, b.input, studioBy(req))) },
+    { method: 'GET', re: /^\/api\/studio\/state$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.publicState()) },
+    { method: 'GET', re: /^\/api\/studio\/actions$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.catalog()) },
+    { method: 'POST', re: /^\/api\/studio\/action$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.action(b.name, b.input, studioBy(req))) },
     // The raw file, its name in ?name= (handleHttp reads the body as bytes for this path).
-    { method: 'POST', re: /^\/api\/studio\/upload$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.upload(q.get('name'), b.buf, studioBy(req))) },
+    { method: 'POST', re: /^\/api\/studio\/upload$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.upload(q.get('name'), b.buf, studioBy(req))) },
     // The page as index.html (a download, not JSON; see route.text in handleHttp).
     {
       method: 'GET',
       re: /^\/api\/studio\/export$/,
       text: true,
       fn: (m, b, q, tag, req) => {
-        requireBenOrPm(req);
+        requireOwnerOrPm(req);
         return { type: 'text/html; charset=utf-8', headers: { 'Content-Disposition': 'attachment; filename="index.html"' }, body: ctx.studio.exportHtml() };
       },
     },
     // Image mode: the layer PNGs as data (JSON, for the desktop app's bridge) or an upload as data for the canvas, the answer to a
     // studio.image_op question, and the page's own edit (409 when the picture changed meanwhile, with the current one).
-    { method: 'GET', re: /^\/api\/studio\/image\/data\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.imageData(m[1])) },
-    { method: 'GET', re: /^\/api\/studio\/image\/asset\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.imageAsset(decodeURIComponent(m[1]))) },
+    { method: 'GET', re: /^\/api\/studio\/image\/data\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.imageData(m[1])) },
+    { method: 'GET', re: /^\/api\/studio\/image\/asset\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.imageAsset(decodeURIComponent(m[1]))) },
     // 3D mode: an uploaded model as data, for the page to parse. Its 3d_look pictures come back through the answer route below.
-    { method: 'GET', re: /^\/api\/studio\/3d\/asset\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.modelData(decodeURIComponent(m[1]))) },
-    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.landData(decodeURIComponent(m[1]))) },
-    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)\/art$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.landArt(decodeURIComponent(m[1]))) },
-    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)\/model\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.landModel(decodeURIComponent(m[1]), decodeURIComponent(m[2]))) },
-    { method: 'POST', re: /^\/api\/studio\/image\/answer$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.imageAnswer(b)) },
+    { method: 'GET', re: /^\/api\/studio\/3d\/asset\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.modelData(decodeURIComponent(m[1]))) },
+    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.landData(decodeURIComponent(m[1]))) },
+    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)\/art$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.landArt(decodeURIComponent(m[1]))) },
+    { method: 'GET', re: /^\/api\/studio\/3d\/land\/([^/]+)\/model\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.landModel(decodeURIComponent(m[1]), decodeURIComponent(m[2]))) },
+    { method: 'POST', re: /^\/api\/studio\/image\/answer$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.studio.imageAnswer(b)) },
     {
       method: 'POST',
       re: /^\/api\/studio\/image\/commit$/,
       headers: NO_STORE,
       fn: (m, b, q, tag, req) => {
-        requireBenOrPm(req);
+        requireOwnerOrPm(req);
         const r = ctx.studio.imageCommit(b, studioBy(req));
         return r.status === 200 ? r.body : new Reply(r.status, r.body);
       },
@@ -851,27 +858,13 @@ async function start(overrides = {}) {
     // The preview's address (/api/studio/view/<key>) for the owner's page, and a new key. the owner only: the PM has no use for the key.
     { method: 'GET', re: /^\/api\/studio\/preview-key$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.studio.previewPrefix()) },
     { method: 'POST', re: /^\/api\/studio\/preview-key\/rotate$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.studio.rotateKey()) },
-    // Game Studio (server/studio/game.mjs): the projects, one project's items by address, its messages, stage and brief. the owner and the
-    // main PM only (a project PM's token is refused by PPM_ROUTES). The tool routes are text in, text out, for bin/anvil-mcp.
-    { method: 'GET', re: /^\/api\/studio\/games$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameList()) },
-    { method: 'POST', re: /^\/api\/studio\/games$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameNew(b.name)) },
-    { method: 'POST', re: /^\/api\/studio\/games\/current$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameSelect(b.id)) },
-    { method: 'GET', re: /^\/api\/studio\/games\/([^/]+)$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameGet(decodeURIComponent(m[1]))) },
-    { method: 'POST', re: /^\/api\/studio\/games\/([^/]+)\/set$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameSet(decodeURIComponent(m[1]), b)) },
-    { method: 'POST', re: /^\/api\/studio\/games\/([^/]+)\/remove$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameRemove(decodeURIComponent(m[1]), b)) },
-    { method: 'POST', re: /^\/api\/studio\/games\/([^/]+)\/msg$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameMsg(decodeURIComponent(m[1]), b)) },
-    { method: 'GET', re: /^\/api\/studio\/games\/([^/]+)\/msgs$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameMsgs(decodeURIComponent(m[1]), q.get('n'))) },
-    { method: 'POST', re: /^\/api\/studio\/games\/([^/]+)\/stage$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameStage(decodeURIComponent(m[1]), b)) },
-    { method: 'POST', re: /^\/api\/studio\/games\/([^/]+)\/rename$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameRename(decodeURIComponent(m[1]), b)) },
-    { method: 'GET', re: /^\/api\/studio\/games\/([^/]+)\/brief$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameBrief(decodeURIComponent(m[1]))) },
-    { method: 'POST', re: /^\/api\/studio\/game\/([^/]+)$/, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.studio.gameTool(m[1], b)) },
     // The Iteration Viewer (server/iterations.js): the owner and the main PM only (a project PM's token is refused by PPM_ROUTES). Its pictures
     // are GET /api/iterations/<id>/image (rawRoutes below).
-    { method: 'GET', re: /^\/api\/iterations$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.iterations.list()) },
-    { method: 'POST', re: /^\/api\/iterations$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.iterations.set(b)) },
-    { method: 'GET', re: /^\/api\/iterations\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.iterations.detail(param(m))) },
-    { method: 'POST', re: /^\/api\/iterations\/([^/]+)\/remove$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.iterations.remove(param(m))) },
-    { method: 'POST', re: /^\/api\/iterations\/([^/]+)\/show$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireBenOrPm(req), ctx.iterations.show(param(m))) },
+    { method: 'GET', re: /^\/api\/iterations$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.iterations.list()) },
+    { method: 'POST', re: /^\/api\/iterations$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.iterations.set(b)) },
+    { method: 'GET', re: /^\/api\/iterations\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.iterations.detail(param(m))) },
+    { method: 'POST', re: /^\/api\/iterations\/([^/]+)\/remove$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.iterations.remove(param(m))) },
+    { method: 'POST', re: /^\/api\/iterations\/([^/]+)\/show$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.iterations.show(param(m))) },
     ...ctx.desktop.routes,
     ...permissions.routes(ctx),
     // The owner's name for the PM and the labels (set_owner_name in bin/anvil-mcp). The name given by ANVIL_OWNER_NAME or the local file still wins.
@@ -962,7 +955,7 @@ async function start(overrides = {}) {
   // answers with the stream answer of server/files.js or server/docs.js. A web page can only send its token in the query
   // string, so these take ?token= too (see handleHttp).
   const rawRoutes = [
-    { re: RAW_FILE_RE, read: (m, q, range) => ctx.files.raw(decodeURIComponent(m[1]), range) },
+    { re: RAW_FILE_RE, read: (m, q, range, ifRange) => ctx.files.raw(decodeURIComponent(m[1]), range, ifRange) },
     { re: DOC_ASSET_RAW_RE, read: (m, q, range) => ctx.docs.raw(decodeURIComponent(m[1]), decodeURIComponent(m[2]), range) },
     { re: FOLDER_RAW_RE, read: (m, q, range) => ctx.doclinks.raw(decodeURIComponent(m[1]), decodeURIComponent(m[2]), q.get('name'), range) },
     // A layer PNG of Image mode (the owner or the main PM; a project PM is refused above). Never reachable through the keyed preview.
@@ -971,12 +964,12 @@ async function start(overrides = {}) {
     { re: ITERATION_IMAGE_RE, read: (m, q) => ctx.iterations.image(decodeURIComponent(m[1]), { ref: q.get('ref') === '1', file: q.get('file') }) },
   ];
 
-  // Streams a file's bytes (GET or HEAD). read(range) gives the answer { status, headers, path, start, end }, or throws with
+  // Streams a file's bytes (GET or HEAD). read(range, ifRange) gives the answer { status, headers, path, start, end }, or throws with
   // a status. A bad range or a missing file gets a JSON error, like the other routes.
   function sendRaw(req, res, read) {
     let r;
     try {
-      r = read(req.headers.range);
+      r = read(req.headers.range, req.headers['if-range']);
     } catch (e) {
       const status = e.status || 500;
       if (status === 500) log(`error on ${req.method} raw file: ${e.message}`);
@@ -1014,7 +1007,7 @@ async function start(overrides = {}) {
       if (ppmProjectOf(roleOf(req, url, true)) !== null) return sendJson(res, 403, { error: PPM_REFUSED });
       const locked = lockRefusal(roleOf(req, url, true), req.method, p);
       if (locked) return sendJson(res, 403, { error: locked });
-      return sendRaw(req, res, (range) => raw.read(raw.re.exec(p), url.searchParams, range));
+      return sendRaw(req, res, (range, ifRange) => raw.read(raw.re.exec(p), url.searchParams, range, ifRange));
     }
     // A headed Codex agent's hook token (agents.hookAgentFor) opens POST /hook and nothing else: not a query token, not any other
     // route or method, not a websocket. It has no role, so it never reaches the guest lock as owner or pm.
@@ -1174,6 +1167,7 @@ async function start(overrides = {}) {
   // A project PM's status (project PM pilot): { project, state, model, lastActive }. pm.status stays the main PM's.
   bus.on('ppm.status', (status) => broadcast({ type: 'ppm.status', status }));
   bus.on('settings', (settings) => broadcast({ type: 'settings', settings }));
+  bus.on('pm.models', (models) => broadcast({ type: 'pm.models', models }));
   bus.on('tabs', (tabs) => broadcast({ type: 'tabs', tabs }));
   bus.on('voice.transcript', ({ text, final }) => broadcast({ type: 'voice.transcript', text, final }));
   // An agent's terminal (agentId, popout) or a shared doc's tab (docId, page) to bring to the front.
@@ -1191,8 +1185,6 @@ async function start(overrides = {}) {
   // Image mode's pixel work and 3D mode's look: a question for whichever Anvil page is open (it answers with POST
   // /api/studio/image/answer).
   bus.on('studio.image_op', ({ id, op, args }) => broadcast({ type: 'studio.image_op', id, op, args }));
-  // Game Studio: { game, rev, list } (and msg for a new message), see server/studio/game.mjs.
-  bus.on('studio.game', (ev) => broadcast({ type: 'studio.game', ...ev }));
   // An Iteration Viewer to bring to the front (the PM's iteration_view_show): every open page switches to it.
   bus.on('iterations.show', ({ id }) => broadcast({ type: 'iterations.show', id }));
 
@@ -1255,7 +1247,6 @@ async function start(overrides = {}) {
     await ctx.stream.shutdown();
     ctx.secretbox.close();
     ctx.secretcopy.close();
-    ctx.setup.close();
     ctx.docs.close();
     ctx.studio.close();
     ctx.desktop.shutdown();
@@ -1290,6 +1281,8 @@ async function start(overrides = {}) {
 module.exports = { start };
 
 if (require.main === module) {
+  // Before the first program is looked up: a CLI the first run installs lands in ~/.local/bin.
+  require('./carrier-login').addUserBin();
   start().catch((err) => {
     console.error(`[anvil] failed to start: ${err.message}`);
     process.exit(1);

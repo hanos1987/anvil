@@ -129,6 +129,13 @@ const out = {
     digests: digestOnly.length,
     chars: sizes(hour),
   },
+  // Base API prices in USD per million tokens, keyed by the Claude model ID used on either account.
+  claudePricePerMTok: {
+    'claude-opus-5-5': { input: 4, output: 20 },
+    'claude-sonnet-5-5': { input: 2, output: 10 },
+    'claude-opus-5-6': { input: 4, output: 20 },
+    'claude-sonnet-5-6': { input: 2, output: 10 },
+  },
   readAgent: {
     before: oldReadText().length,
     after: after === null ? null : after.length,

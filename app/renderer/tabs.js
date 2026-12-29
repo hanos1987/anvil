@@ -1,7 +1,6 @@
 'use strict';
 // Anvil renderer: the tab strip and the views behind it. The Project Manager tab is always first and cannot be
-// closed. Every other tab has a kind (T.kinds): an agent, a website (webtab.js), a shared doc (docview.js) or a Linux app
-// (not built yet).
+// closed. Every other tab has a kind (T.kinds): an agent, a website (webtab.js) or a shared doc (docview.js).
 // Closing an agent's tab never stops the agent. The + at the end of the strip opens a small menu for new tabs.
 // The view on show is reported to the server (T.reportView, POST /api/view), so a picture the PM shows while the owner is on a doc
 // tab goes into that doc's chat.
@@ -47,23 +46,9 @@
       icon: null,
       view: (e) => A.ppm.view(e),
     },
-    // A Linux app running in a container: the place for it, not built yet.
-    //
-    // The contract it is meant to meet: A.dockerView({ id, image, title }) shows a Linux GUI app that runs in a Docker
-    // container on the home PC, streamed to this page (noVNC or xpra, through the gateway). It returns a view with the
-    // same shape as the others: { el, activate, deactivate, update, destroy }. Its tab would be saved like a web tab,
-    // as { kind: 'docker', id: 'docker-<n>', image, title }, and come back after a reload. There is no backend for it
-    // yet, so opening one only shows a toast.
-    docker: {
-      label: (e) => e.title || 'Linux app',
-      status: () => null,
-      icon: 'box',
-      view: null,
-      open: () => A.toast('info', 'Linux app tabs are coming soon.'),
-    },
   };
 
-  // One tab button: a status dot (or an icon for a website or a Linux app), the name, a blue unread dot when unread is set
+  // One tab button: a status dot (or an icon for a website or a doc), the name, a blue unread dot when unread is set
   // (see T.paintUnread) and, when it can close, a x. The Project Manager tab is the only one that cannot close.
   function tabEl(id, label, { status = 'idle', icon = null, closable = false, closeTitle = 'Close tab', unread = false } = {}) {
     const mark = icon ? A.icon(icon, 14) : A.el('i', { class: 'dot s-' + status });
@@ -396,8 +381,6 @@
     for (const [id, m] of [...T.map]) if (m.kind === 'doc') syncDocTab(id, m);
   });
 
-  // Linux app tabs are not built yet: the kind only shows a toast (see the docker kind above).
-  T.openDocker = () => T.kinds.docker.open();
 
   // The website view calls this when its address changes, so the tab name and the saved list follow it.
   T.setWeb = (id, url) => {
@@ -553,8 +536,8 @@
     t.view.update(agent);
   };
 
-  // ---- the + menu: Agent terminal, Website, Document, and Linux app (coming soon) ---------------
-  const menuItems = () => [...menu.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])')];
+  // ---- the + menu: Agent terminal, Website and Document ---------------------------
+  const menuItems = () => [...menu.querySelectorAll('[role="menuitem"]')];
   const menuOpen = () => !menu.classList.contains('hidden');
 
   function menuClose() {
@@ -573,9 +556,9 @@
     menuItems()[0].focus();
   }
 
-  // One item of the menu: an icon, its title and a line of what it does. A disabled item is greyed out and does nothing.
-  function menuItem(id, icon, title, sub, disabled) {
-    return A.el('button', { class: 'nt-item', id, type: 'button', role: 'menuitem', 'aria-disabled': disabled ? 'true' : false },
+  // One item of the menu: an icon, its title and a line of what it does.
+  function menuItem(id, icon, title, sub) {
+    return A.el('button', { class: 'nt-item', id, type: 'button', role: 'menuitem' },
       A.el('span', { class: 'nt-ico' }, A.icon(icon, 15)),
       A.el('span', { class: 'nt-txt' }, A.el('b', { text: title }), A.el('small', { text: sub })));
   }
@@ -607,8 +590,7 @@
     menu.append(
       menuItem('nt-agent', 'terminal', 'Agent terminal', 'a new Claude Code agent in a project'),
       menuItem('nt-web', 'globe', 'Website', 'open a page in a tab'),
-      menuItem('nt-doc', 'file', 'Document', 'shared with the PM'),
-      menuItem('nt-docker', 'box', 'Linux app', 'Docker container · coming soon', true));
+      menuItem('nt-doc', 'file', 'Document', 'shared with the PM'));
     plusBtn.addEventListener('click', () => (menuOpen() ? menuClose() : menuShow()));
     menu.querySelector('#nt-agent').addEventListener('click', () => { menuClose(); A.agentsUI.newAgentDialog(); });
     menu.querySelector('#nt-web').addEventListener('click', () => { menuClose(); webDialog(); });
