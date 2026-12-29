@@ -259,13 +259,13 @@ function agentsSetup({ claude2Dir, claudeBin = 'claude', env = {} }) {
     pm: { inTurn: () => false, currentChat: () => null },
   };
   const agents = agentsModule.create(ctx);
-  return { agents, sessions, home, cleanup: () => { agents.close(); fs.rmSync(home, { recursive: true, force: true }); } };
+  return { agents, sessions, home, cleanup: () => { agents.close(); fs.rmSync(home, { recursive: true, force: true, maxRetries: 6 }); } };
 }
 
 test('agents: a claude2 agent that is not signed in in refused with 400, before anything is made', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-guard-'));
   const s = agentsSetup({ claude2Dir: fakeAccount(root, 'acct2', false) });
-  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 }); });
   await assert.rejects(s.agents.start({ project: 'alpha', mode: 'headed', task: 'x', model: 'claude2/claude-opus-5-5' }),
     (e) => e.status === 400 && e.message === 'Claude 2 is not signed in yet');
   assert.equal(s.sessions.length, 0, 'no session was started');
@@ -275,7 +275,7 @@ test('agents: a headed claude2 agent runs with the CLI model id and CLAUDE_CONFI
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-headed-'));
   const dir = fakeAccount(root, 'acct2', true);
   const s = agentsSetup({ claude2Dir: dir, env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: '/inherited' } });
-  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 }); });
   const c2 = await s.agents.start({ project: 'alpha', mode: 'headed', task: 'x', model: 'claude2/claude-opus-5-5' });
   assert.equal(c2.model, 'claude2/claude-opus-5-5', 'the stored model keeps the prefix');
   const c2Session = s.sessions[0];
@@ -294,15 +294,16 @@ test('agents: a headless claude2 run gets the account folder, a claude run does 
   const logFile = path.join(root, 'launches.jsonl');
   const fake = makeFakeClaude(root);
   const s = agentsSetup({ claude2Dir: dir, claudeBin: fake, env: { PATH: process.env.PATH, C2_LOG: logFile } });
-  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true }); });
-  await s.agents.start({ project: 'alpha', mode: 'headless', task: 'hi', model: 'claude2/claude-sonnet-5-5' });
+  t.after(() => { s.cleanup(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 }); });
+  const firstRun = await s.agents.start({ project: 'alpha', mode: 'headless', task: 'hi', model: 'claude2/claude-sonnet-5-5' });
   await until(() => logLines(logFile).length >= 1, 'the first headless launch');
   const first = logLines(logFile)[0];
   assert.equal(first.argv[first.argv.indexOf('--model') + 1], 'claude-sonnet-5-5');
   assert.equal(first.dir, dir);
-  await s.agents.start({ project: 'alpha', mode: 'headless', task: 'there', model: 'claude-sonnet-5-5' });
+  const secondRun = await s.agents.start({ project: 'alpha', mode: 'headless', task: 'there', model: 'claude-sonnet-5-5' });
   await until(() => logLines(logFile).length >= 2, 'the second headless launch');
   assert.equal(logLines(logFile)[1].dir, '', 'the claude run has no CLAUDE_CONFIG_DIR, even with one inherited');
+  await until(() => ![firstRun.id, secondRun.id].some((id) => s.agents.get(id)?.status === 'running'), 'both headless runs exited');
 });
 
 // ---- the PM: switching accounts, failures, and the session's account ----

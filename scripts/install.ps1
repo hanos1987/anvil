@@ -32,34 +32,95 @@ $port = 11460
 if ($env:ANVIL_PORT) { $port = [int]$env:ANVIL_PORT }
 
 function Fail([string]$message) {
+    $prefix = if ($Uninstall) { 'Anvil was not fully uninstalled' } else { 'Anvil was not installed' }
     Write-Host ''
-    Write-Host "Anvil was not installed: $message" -ForegroundColor Red
+    Write-Host "${prefix}: $message" -ForegroundColor Red
     exit 1
 }
 
 # Anvil's own programs: node and Electron processes whose command line names one of these paths in this folder. Never this
-# script's own parents, which matters when it is run from a terminal inside Anvil.
+# script's own ancestors, which matters when it is run from a terminal inside Anvil.
 function Get-OwnProcess([string[]]$paths) {
+    $all = @(Get-CimInstance Win32_Process)
+    $byId = @{}
+    foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
     $parents = @{}
-    $id = $PID
-    while ($id -and -not $parents.ContainsKey([int]$id)) {
-        $parents[[int]$id] = $true
-        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
-        if (-not $process) { break }
-        $id = $process.ParentProcessId
+    $id = [int]$PID
+    while ($id -and -not $parents.ContainsKey($id)) {
+        $parents[$id] = $true
+        $cur = $byId[$id]
+        if (-not $cur) { break }
+        $parentId = [int]$cur.ParentProcessId
+        if (-not $parentId -or $parentId -eq $id) { break }
+        $parent = $byId[$parentId]
+        # Windows reuses process IDs once a parent exits; a younger process with that ID is not an ancestor.
+        if (-not $parent -or -not $cur.CreationDate -or -not $parent.CreationDate -or $parent.CreationDate -gt $cur.CreationDate) { break }
+        $id = $parentId
     }
-    Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'electron.exe'" | Where-Object {
-        $line = $_.CommandLine
-        $line -and -not $parents.ContainsKey([int]$_.ProcessId) -and
-            @($paths | Where-Object { $line.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+    $rank = {
+        param($line)
+        if ($line.IndexOf("$repo\bin\anvil-server.js", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $line.IndexOf("$repo\app\start-server.js", [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $line.IndexOf("$repo\app\main.js", [StringComparison]::OrdinalIgnoreCase) -ge 0) { return 0 }
+        return 1
     }
+    @(
+        $all | Where-Object {
+            ($_.Name -ieq 'node.exe' -or $_.Name -ieq 'electron.exe') -and
+            $_.CommandLine -and
+            -not $parents.ContainsKey([int]$_.ProcessId) -and
+            @(
+                $norm = $_.CommandLine.Replace('/', '\')
+                $paths | Where-Object { $norm.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+            ).Count -gt 0
+        } | Sort-Object { & $rank $_.CommandLine.Replace('/', '\') }, ProcessId
+    )
 }
 
 function Stop-OwnProcess([string[]]$paths) {
-    $found = @(Get-OwnProcess $paths)
-    foreach ($process in $found) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
-    foreach ($process in $found) { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
-    return $found.Count
+    $stopped = @{}
+    $errors = @()
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($true) {
+        $found = @(Get-OwnProcess $paths)
+        if ($found.Count -eq 0) { break }
+        $handles = @()
+        foreach ($process in $found) {
+            $id = [int]$process.ProcessId
+            $created = $process.CreationDate
+            $key = if ($created) { "$id`:$($created.Ticks)" } else { "$id" }
+            $live = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if (-not $live) { continue }
+            if ($created) {
+                try {
+                    if ([Math]::Abs(($live.StartTime.ToUniversalTime() - $created.ToUniversalTime()).TotalSeconds) -gt 5) { continue }
+                } catch { continue }
+            }
+            try {
+                Stop-Process -InputObject $live -Force -ErrorAction Stop
+                $stopped[$key] = $true
+                $handles += $live
+            } catch {
+                if (Get-Process -Id $id -ErrorAction SilentlyContinue) {
+                    $errors += "$($process.Name) ($id): $($_.Exception.Message)"
+                } else {
+                    $stopped[$key] = $true
+                }
+            }
+        }
+        foreach ($live in $handles) {
+            try { $null = $live.WaitForExit(5000) } catch { }
+        }
+        if ([DateTime]::UtcNow -ge $deadline) { break }
+        Start-Sleep -Milliseconds 200
+    }
+    $remaining = @(Get-OwnProcess $paths)
+    if ($remaining.Count -gt 0) {
+        $detail = ($remaining | ForEach-Object { "$($_.Name) ($($_.ProcessId))" }) -join ', '
+        if ($errors.Count -gt 0) { $detail = "$detail; $($errors[0])" }
+        Fail "could not stop Anvil's running programs: $detail"
+    }
+    return $stopped.Count
 }
 
 function Test-Server {
@@ -70,11 +131,32 @@ function Test-Server {
     }
 }
 
+$stateFile = Join-Path $data 'install.json'
+function Read-InstallState {
+    if (-not (Test-Path -LiteralPath $stateFile)) { return $null }
+    try { return [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json } catch { return $null }
+}
+
 if ($Uninstall) {
     foreach ($link in $menuLink, $startupLink) {
         if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
     }
+    $before = Read-InstallState
+    $otherFolder = $before -and $before.PSObject.Properties['repo'] -and $before.repo -and
+        ($before.repo.TrimEnd('\') -ine $repo.TrimEnd('\'))
     $stopped = Stop-OwnProcess @("$repo\")
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    while ((Test-Server) -and [DateTime]::UtcNow -lt $deadline) {
+        $stopped += Stop-OwnProcess @("$repo\")
+        Start-Sleep -Milliseconds 250
+    }
+    if (Test-Server) {
+        if ($otherFolder) {
+            Write-Host "Note: a server on port $port from another folder ($($before.repo)) is still running and was left alone."
+        } else {
+            Fail "Anvil's shortcuts were removed, but the server on port $port is still answering."
+        }
+    }
     Write-Host "Anvil's shortcuts are removed and $stopped of its programs were stopped, with any agents they were running."
     Write-Host "Your data is still in $data, and the program in $repo."
     exit 0
@@ -131,7 +213,11 @@ $npm = Join-Path (Split-Path -Parent $node) 'npm.cmd'
 if (-not (Test-Path -LiteralPath $npm)) { $npm = 'npm.cmd' }
 
 # The server first: it is started again at the end, with the new code.
-Stop-OwnProcess @("$repo\bin\anvil-server.js", "$repo\server\index.js") | Out-Null
+$stoppedServer = Stop-OwnProcess @("$repo\bin\anvil-server.js", "$repo\server\index.js")
+if ($stoppedServer -gt 0) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ((Test-Server) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 250 }
+}
 if (Test-Server) { Fail "something else already answers on port $port (an Anvil from another folder?). Stop it first." }
 
 # Replace the access list, including explicit grants left by older installs. Combining
@@ -168,13 +254,9 @@ foreach ($file in $tokens) {
 }
 
 # npm ci only when the packages changed: it replaces files that running agents and the open window hold.
-$stateFile = Join-Path $data 'install.json'
 $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $repo 'package-lock.json')))
 $lock = [BitConverter]::ToString($hash)
-$before = $null
-if (Test-Path -LiteralPath $stateFile) {
-    try { $before = [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json } catch { $before = $null }
-}
+$before = Read-InstallState
 $installed = $before -and $before.PSObject.Properties['lock'] -and $before.lock -eq $lock -and $before.repo -eq $repo -and
     (Test-Path -LiteralPath (Join-Path $repo 'node_modules\.package-lock.json'))
 if (-not $installed) {

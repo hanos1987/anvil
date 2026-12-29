@@ -284,6 +284,9 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       '} catch { $out.error = "$_" }',
       run('Uninstall', '>>'),
       '  $out.uninstall = $LASTEXITCODE',
+      "  $out.shortcutsLeft = @(([Environment]::GetFolderPath('Programs', 'DoNotVerify') + '\\Anvil.lnk'), ([Environment]::GetFolderPath('Startup', 'DoNotVerify') + '\\Anvil server.lnk') | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | ForEach-Object { Split-Path -Leaf $_ })",
+      `  try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri "http://127.0.0.1:${USER_PORT}/api/health"; $out.stillUp = $true } catch { $out.stillUp = $false }`,
+      "  $out.dataKept = Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Anvil\\client-token')",
       `$out | ConvertTo-Json | Set-Content -Encoding ascii -LiteralPath ${quoted(`${result}.part`)}`,
       `Move-Item -LiteralPath ${quoted(`${result}.part`)} -Destination ${quoted(result)}`,
     ].join('\r\n'));
@@ -310,8 +313,12 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       if (got.admin !== false) throw new Error('the new user turned out to be an administrator, so this shows nothing');
       if (got.install !== 0 || !got.version) throw new Error(`install.ps1 ended with ${got.install}; ${got.error || 'no health answer'}\n${lastLines(logged, 12)}`);
       if (bundled && !got.git) throw new Error('the test did not install a private Git');
-      if (got.uninstall !== 0) throw new Error(`uninstall ended with ${got.uninstall}`);
-      return `a new user without administrator rights installed it, and version ${got.version} answered (run as a scheduled task, without a desktop)`;
+      if (got.uninstall !== 0) throw new Error(`uninstall ended with ${got.uninstall}\n${lastLines(logged, 12)}`);
+      const left = Array.isArray(got.shortcutsLeft) ? got.shortcutsLeft : got.shortcutsLeft ? [got.shortcutsLeft] : [];
+      if (left.length) throw new Error(`standard-user uninstall left shortcuts: ${left.join(', ')}`);
+      if (got.stillUp) throw new Error('the standard user server still answered after uninstall');
+      if (!got.dataKept) throw new Error('standard-user uninstall removed the data folder, which it should keep');
+      return `a new user without administrator rights installed and uninstalled it, and version ${got.version} answered (run as a scheduled task, without a desktop)`;
     } finally {
       await query(`Stop-ScheduledTask -TaskName ${task} -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName ${task} -Confirm:$false -ErrorAction SilentlyContinue

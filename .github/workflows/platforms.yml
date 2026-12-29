@@ -196,14 +196,14 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y tmux xvfb xauth imagemagick
+          sudo apt-get install -y tmux xvfb xauth imagemagick librsvg2-bin
           npm ci --no-audit --no-fund
           ./node_modules/.bin/playwright install chromium --only-shell
           env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 CUDA_VISIBLE_DEVICES='' \
             ANVIL_LOCAL_FILE=/nonexistent-anvil-local ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test \
             xvfb-run -a -s '-screen 0 1600x1000x24 -extension GLX' node --test --test-force-exit --test-reporter=tap \
             "test/e2e/$SUITE.test.js" > "$RUNNER_TEMP/client.tap" 2>&1 || status=$?
-          grep -E '^(not ok [0-9]+ - |# (tests|pass|fail|cancelled|skipped) )' "$RUNNER_TEMP/client.tap"
+          grep -E '^(not ok [0-9]+ - |  (location|failureType|code): |# (tests|pass|fail|cancelled|skipped) )' "$RUNNER_TEMP/client.tap"
           exit "${status:-0}"
 
   # Install the files from the test zip under a fresh, non-administrator account in parallel with the desktop job.

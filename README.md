@@ -63,10 +63,11 @@ internet access for the first install. The zip and scripts are unsigned.
 with a standard account, opening the app, terminal sessions, agent and Project Manager conversations with test programs,
 and restarting the server. The CLI installer checks stop at the sign-in prompt.
 
-**What still needs a real PC.** We have no result for Windows 10 or a physical Windows 11 PC, startup after signing
-out and back in, workplace policies, or access from a second Windows account to a running session. Nobody signed in
-to an AI during these checks. Real conversations, account permissions and interactive prompts from each vendor still
-need testing. Use a test account and keep backups of important projects.
+**What still needs a real PC.** We have no result for Windows 10 or a physical Windows 11 PC, the `winget` install
+steps, SmartScreen or console-window prompts, startup after signing out and back in, workplace policies, or access from
+a second Windows account to a running session. Nobody signed in to an AI during these checks. Real conversations,
+account permissions and interactive prompts from each vendor still need testing. Use a test account and keep backups of
+important projects.
 
 ### Install from source
 

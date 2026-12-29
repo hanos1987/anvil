@@ -124,7 +124,7 @@ test('what does not run on Windows is refused with a plain reason', () => {
 
 test('install.ps1 checks for Node and git, needs no administrator, and only stops Anvil from its own folder', () => {
   const script = read('scripts', 'install.ps1');
-  for (const words of ['winget install OpenJS.NodeJS.LTS', 'winget install Git.Git', '22.12.0', 'npm ci', '[switch]$Uninstall', 'SetAccessRuleProtection($true, $false)', 'Protect-AnvilPath $data $true', 'Protect-AnvilPath $file $false', 'DoNotVerify']) {
+  for (const words of ['winget install OpenJS.NodeJS.LTS', 'winget install Git.Git', '22.12.0', 'npm ci', '[switch]$Uninstall', 'SetAccessRuleProtection($true, $false)', 'Protect-AnvilPath $data $true', 'Protect-AnvilPath $file $false', 'DoNotVerify', 'CreationDate -gt $cur.CreationDate', 'the server on port $port is still answering']) {
     assert.ok(script.includes(words), words);
   }
   assert.doesNotMatch(script, /RunAs|#Requires -RunAsAdministrator|HKLM:|New-Service|taskkill/i);
