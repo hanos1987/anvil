@@ -13,6 +13,44 @@ It runs on your own AI account: Claude, Codex, Antigravity (Google Gemini) or Mu
 - Studios for a web page, an image or a 3D scene, and one for comparing versions of a result.
 - Voice, once you add the speech files by hand ([INSTALL.md](INSTALL.md), section 5).
 
+## A look inside
+
+### Talking to the Project Manager
+
+![Anvil Project Manager chat starting two coding agents across two project folders](docs/screenshots/pm-chat.png)
+
+Name the project folder and what done looks like in one message, so the Project Manager can start each agent without back-and-forth. Use the model and effort menus under the message box to switch AIs mid-conversation without losing your place.
+
+### Watching an agent work
+
+![Anvil agent tab showing live steps, passing tests, and a follow-up box](docs/screenshots/agent-tab.png)
+
+Open the left menu to pick any agent and open its tab, read its output, and send a follow-up. Background agents have an **Open as terminal** button when you want to step in and type yourself, and closing a tab never stops the agent.
+
+### Writing a shared doc
+
+![Anvil shared document with a checklist and picture beside the Project Manager chat](docs/screenshots/shared-doc.png)
+
+Open a document tab to keep plans, checklists, and screenshots next to your code with the Project Manager docked beside the page. Tell it to check off items or add notes and its edits appear live, marked with a **PM** tag.
+
+### Editing pictures in Image Studio
+
+![Anvil Image Studio showing a two-layer picture with brush tools and Project Manager chat](docs/screenshots/image-studio.png)
+
+Pick **Studios -> Image** to edit layered pictures alongside the Project Manager. Use the brush, selection, and layer tools yourself, or ask the Project Manager to add a layer or adjust blend mode and opacity while you watch.
+
+### Building scenes in 3D Studio
+
+![Anvil 3D Studio showing a desk scene with a loaded 3D model and Project Manager chat](docs/screenshots/3d-studio.png)
+
+Pick **Studios -> 3D** to lay out simple shapes and `.glb` models in the same window. Click any object to point at it before asking for a change, and use **Undo** if a move isn't what you wanted.
+
+### Adding AIs and models
+
+![Anvil first-run screen listing Claude, Codex, Antigravity, and Muse with install and sign-in commands](docs/screenshots/pick-ai.png)
+
+Start with one AI on first run, and open **Settings -> First run -> Plug in an agent** whenever you want to add another. Each card shows the exact commands it runs before you click, and Anvil reads the model list from the tools you sign in to.
+
 ## What it costs you
 
 Anvil is free and MIT licensed. The AI isn't part of it. You sign in with your own account and that company bills you:
