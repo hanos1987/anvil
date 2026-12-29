@@ -2,7 +2,7 @@
 // Platform check: what of Anvil works on this system (Windows, macOS or Linux). It runs each check on its own, so one that
 // fails does not hide the next, and ends with a table of all of them. Used by .github/workflows/platforms.yml.
 //
-//   node test/platform/smoke.js [--skip install,page] [--out <folder>]
+//   node test/platform/smoke.js [--skip install,page] [--only win-user] [--out <folder>]
 //
 // --skip leaves checks out by name (see CHECKS at the end). --out is where the screenshot and the logs go. The exit code is 1
 // when a check failed or could not run.
@@ -32,6 +32,7 @@ if (process.argv[2] === '--pty-child') {
 }
 
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] || '' : null);
+const only = new Set((option('--only') || '').split(',').filter(Boolean));
 const skip = new Set((option('--skip') || '').split(',').filter(Boolean));
 const outDir = path.resolve(option('--out') || path.join(os.tmpdir(), 'anvil-platform-results'));
 
@@ -542,7 +543,7 @@ async function cleanUp() {
 }
 
 async function main() {
-  const unknown = [...skip].filter((name) => !CHECKS.some(([known]) => known === name));
+  const unknown = [...skip, ...only].filter((name) => !CHECKS.some(([known]) => known === name));
   if (unknown.length) throw new Error(`no such check: ${unknown.join(', ')}. The checks: ${CHECKS.map(([known]) => known).join(', ')}`);
   for (const folder of [...Object.values(dir), project]) fs.mkdirSync(folder, { recursive: true });
   port = await freePort();
@@ -553,7 +554,7 @@ async function main() {
   }
   const rows = [];
   for (const check of CHECKS) {
-    rows.push(await runCheck(check));
+    if (!only.size || only.has(check[0])) rows.push(await runCheck(check));
     writeSummary(rows, false); // a step that runs out of time still leaves what was found
   }
   writeSummary(rows, true);

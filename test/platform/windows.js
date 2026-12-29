@@ -259,6 +259,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       'try {',
       '  $me = [Security.Principal.WindowsIdentity]::GetCurrent()',
       '  $out.admin = ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
+      "  $out.missing = @('LocalApplicationData','Programs','Startup' | Where-Object { -not [Environment]::GetFolderPath($_) })",
       run('', '>'),
       '  $out.install = $LASTEXITCODE',
       `  $out.version = (Invoke-RestMethod http://127.0.0.1:${USER_PORT}/api/health -TimeoutSec 10).version`,
@@ -286,6 +287,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
         throw new Error(`the user's task gave no result (${state})\n${lastLines(logged, 12)}`);
       }
       const got = JSON.parse(fs.readFileSync(result, 'utf8'));
+      console.log('Missing profile folders before install:', (got.missing || []).join(', ') || 'none');
       if (got.admin !== false) throw new Error('the new user turned out to be an administrator, so this shows nothing');
       if (got.install !== 0 || !got.version) throw new Error(`install.ps1 ended with ${got.install}; ${got.error || 'no health answer'}\n${lastLines(logged, 12)}`);
       return `a new user without administrator rights installed it, and version ${got.version} answered (run as a scheduled task, without a desktop)`;
