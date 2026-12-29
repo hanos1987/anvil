@@ -14,13 +14,14 @@ const BACKEND_URL = (process.env.ANVIL_URL || 'http://127.0.0.1:11460').replace(
 const TMUX_SOCKET = process.env.ANVIL_TMUX_SOCKET || '/run/anvil/tmux.sock';
 const TOKEN_FILE = '/etc/anvil/client-token';
 
-// Window class on X11 (WM_CLASS). The desktop entry's StartupWMClass must match it so the dock and
-// taskbar group the window with the Anvil launcher. Chromium reads it from the --class switch.
+// Window class on X11 (WM_CLASS) and app id on Wayland. They must match the desktop entry (anvil.desktop, StartupWMClass=Anvil)
+// so the dock and taskbar group the window with the Anvil launcher. Electron takes both from the desktop name.
 // setName would also move the profile folder, so keep the one the app already uses.
 const profileDir = app.getPath('userData');
 app.setName('Anvil');
 app.setPath('userData', profileDir);
-app.commandLine.appendSwitch('class', 'Anvil');
+app.setDesktopName('Anvil.desktop');
+app.commandLine.appendSwitch('class', 'Anvil'); // Chromium's own hidden window takes this one
 
 // Tests and dev runs can move the profile folder so they never fight over the single-instance lock.
 if (process.env.ANVIL_USER_DATA) app.setPath('userData', process.env.ANVIL_USER_DATA);
