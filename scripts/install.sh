@@ -75,8 +75,9 @@ if ! [[ "$NODE_VERSION" =~ ^([0-9]+)\.([0-9]+) ]] || (( BASH_REMATCH[1] < 22 || 
   exit 1
 fi
 
-# 1. Dependencies (skipped when they are already installed).
-if [ ! -d node_modules/ws ] || [ ! -d node_modules/electron ]; then
+# 1. Dependencies (skipped when they are already installed and package-lock.json has not changed since). npm writes
+# node_modules/.package-lock.json on each install, so a newer package-lock.json means an update changed the packages.
+if [ ! -d node_modules/ws ] || [ ! -d node_modules/electron ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then
   npm ci
 fi
 # npm ci downloads Electron's program too (the postinstall in package.json). Fetch it here when node_modules is there without it,

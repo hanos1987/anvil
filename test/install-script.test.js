@@ -124,3 +124,21 @@ test('install.sh: the Electron program is fetched only when it is missing', () =
   fs.writeFileSync(path.join(dir, PROGRAM), '');
   assert.equal(run(dir), '');
 });
+
+const depsStep = script.slice(script.indexOf('# 1. Dependencies'), script.indexOf("# npm ci downloads Electron's program"));
+
+test('install.sh: npm ci runs with no node_modules and after package-lock.json changed, not when up to date', () => {
+  assert.ok(depsStep.includes('npm ci'), 'the lines are found in the script');
+  const dir = tempDir('anvil-deps-');
+  const run = () => execFileSync('/bin/bash', ['-c', `set -euo pipefail\nnpm() { echo "npm $*"; }\n${depsStep}`], { cwd: dir, encoding: 'utf8' });
+  const at = (file, seconds) => fs.utimesSync(path.join(dir, file), seconds, seconds);
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
+  assert.equal(run(), 'npm ci\n', 'no node_modules');
+  for (const name of ['ws', 'electron']) fs.mkdirSync(path.join(dir, 'node_modules', name), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules/.package-lock.json'), '{}');
+  at('package-lock.json', 1000);
+  at('node_modules/.package-lock.json', 2000);
+  assert.equal(run(), '', 'up to date');
+  at('package-lock.json', 3000);
+  assert.equal(run(), 'npm ci\n', 'the lockfile is newer');
+});
