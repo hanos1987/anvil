@@ -124,7 +124,7 @@ test('what does not run on Windows is refused with a plain reason', () => {
 
 test('install.ps1 checks for Node and git, needs no administrator, and only stops Anvil from its own folder', () => {
   const script = read('scripts', 'install.ps1');
-  for (const words of ['winget install OpenJS.NodeJS.LTS', 'winget install Git.Git', '-lt 22', 'npm ci', '[switch]$Uninstall', 'icacls.exe', '/inheritance:r', '"*${sid}:(OI)(CI)F"']) {
+  for (const words of ['winget install OpenJS.NodeJS.LTS', 'winget install Git.Git', '-lt 22', 'npm ci', '[switch]$Uninstall', 'SetAccessRuleProtection($true, $false)', 'Protect-AnvilPath $data $true', 'Protect-AnvilPath $file $false', 'DoNotVerify']) {
     assert.ok(script.includes(words), words);
   }
   assert.doesNotMatch(script, /RunAs|#Requires -RunAsAdministrator|HKLM:|New-Service|taskkill/i);
@@ -140,5 +140,30 @@ test('the README\'s Windows steps are the installer\'s', () => {
   const windows = readme.slice(readme.indexOf('## Windows'), readme.indexOf('## First run'));
   for (const words of ['winget install OpenJS.NodeJS.LTS', 'winget install Git.Git', 'scripts\\install.ps1', 'scripts\\install.ps1 -Uninstall', 'git pull', 'experimental']) {
     assert.ok(windows.includes(words), words);
+  }
+});
+
+test('public Windows results omit sign-in text on success and failure, even when words run together', async () => {
+  for (const id of ['codex', 'muse']) {
+    for (const stage of ['login', 'failed']) {
+      const saved = [];
+      const prompt = 'Enter code TEST-1234Then visit https://example.invalid/?private';
+      const { checks } = require('./platform/windows')({
+        readToken: () => '',
+        save: (...args) => saved.push(args),
+        sleep: async () => {},
+        request: async () => ({ carriers: [{ id, installed: true }], stage, message: prompt, agentId: 'test' }),
+        openTerminal: () => ({
+          closed: () => stage === 'failed' ? prompt : '',
+          text: () => '> ' + CARRIERS[id].login.join(' ') + '\n' + prompt,
+          close() {},
+        }),
+      });
+      const run = checks.find(([key]) => key === 'win-' + id)[2];
+      const result = await run().catch((e) => e.message);
+      assert.match(result, stage === 'login' ? /prompt appeared/ : /did not get/);
+      assert.doesNotMatch(result, /TEST|1234|private|example/);
+      assert.deepEqual(saved, []);
+    }
   }
 });

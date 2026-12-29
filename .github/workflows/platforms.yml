@@ -1,4 +1,11 @@
-# Separate checks for profile folders and inherited permissions. No sign-in tabs.
+# What of Anvil works on Linux, Windows and macOS. Each system runs test/platform/smoke.js, which puts a table of its checks on
+# the run's page. Windows and macOS are being tested, so checks may fail there: that list is what this is for.
+# On Windows it also installs Anvil as the README says, and installs the real AI CLIs with their vendors' installers (no account,
+# nothing is signed in).
+#
+# It runs only on a push to the test/platforms branch, on GitHub's standard runners (free for a public repository; larger ones
+# are billed, so none is used here). It has no secrets, can only read the repository, and uploads results and a test zip.
+# The results are public. Never upload a sign-in tab or its output.
 name: Platforms
 
 on:
@@ -13,41 +20,173 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  profile:
-    runs-on: windows-2025
-    timeout-minutes: 20
+  smoke:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux has no screen on a runner, so the desktop app gets a virtual one.
+          - os: ubuntu-24.04
+            screen: xvfb-run -a -s '-screen 0 1600x1000x24'
+            node: 22
+            minutes: 35
+            checks: 25
+
+          - os: macos-15
+            node: 22
+            minutes: 35
+            checks: 25
+          - os: windows-2025
+            node: 26
+            minutes: 95
+            checks: 80
+            options: --skip win-user
+          - os: windows-2022
+            node: 26
+            minutes: 95
+            checks: 80
+            options: --skip win-user
+          - os: windows-11-arm
+            node: 26
+            minutes: 95
+            checks: 80
+            options: --skip win-user
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
+      # Anvil needs tmux on Linux and macOS. On Windows it has its own stand-in for it.
+      - name: Install tmux (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+
+      - name: Checks
+        timeout-minutes: ${{ matrix.checks }}
+        run: ${{ matrix.screen }} node test/platform/smoke.js ${{ matrix.options }} --out "${{ runner.temp }}/platform-results"
+
+      # What keeps terminals running on Windows (server/sessions*.js), tested by itself so that its result is not lost among the rest.
+      - name: Terminal session tests (Windows)
+        if: ${{ runner.os == 'Windows' && !cancelled() }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          OUT: ${{ runner.temp }}/platform-results
+        run: |
+          mkdir -p "$OUT"
+          status=0
+          node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit --test-reporter=tap test/sessions.test.js test/sessions-argv.test.js > "$OUT/session-tests.log" 2>&1 || status=$?
+          cat "$OUT/session-tests.log"
+          exit $status
+
+      - name: Keep the screenshot and the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/platform-results
+          retention-days: 14
+
+  # Install the files from the test zip under a fresh, non-administrator account in parallel with the desktop job.
+  profile:
+    name: Standard user on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
-      - name: Compare a new profile folder with the installer permissions on empty files
-        shell: powershell
+
+      - name: Stage only tracked application files
+        shell: pwsh
         run: |
-          $data = Join-Path $env:LOCALAPPDATA "anvil-permission-check"
-          New-Item -ItemType Directory -Path $data | Out-Null
-          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-          function Show-Rules($file) {
-            $acl = Get-Acl -LiteralPath $file
-            Write-Host "Protected $($acl.AreAccessRulesProtected)"
-            foreach ($entry in $acl.Access) {
-              $id = $entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value
-              if ($id -eq $sid) { $id = 'self' }
-              Write-Host "Rule $id inherited=$($entry.IsInherited) rights=$($entry.FileSystemRights) flags=$($entry.InheritanceFlags)"
-            }
-          }
-          Show-Rules $data
-          & icacls.exe $data /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /q
-          Show-Rules $data
-          Set-Location -LiteralPath $data
-          node -e "require('fs').writeFileSync('example', '', { mode: 0o600 })"
-          Show-Rules 'example'
-          & icacls.exe $data /inheritance:r /q
-          Show-Rules $data
-          Show-Rules 'example'
-      - name: Start menu folders on a new account
+          git archive -o "$env:RUNNER_TEMP/source.zip" HEAD -- app bin server scripts deploy package.json package-lock.json LICENSE README.md INSTALL.md "Install Anvil.cmd" "Uninstall Anvil.cmd"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/source.zip" -DestinationPath "$env:RUNNER_TEMP/Anvil"
+
+      - name: Run both shortcuts in a new account
+        run: node test/platform/smoke.js --only win-user --package "${{ runner.temp }}/Anvil" --out "${{ runner.temp }}/platform-results"
+
+      - name: Keep the Windows test zip
+        if: matrix.os == 'windows-2025'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Anvil-Windows-test
+          path: ${{ runner.temp }}/Anvil
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Keep the standard user results
         if: ${{ !cancelled() }}
-        run: node test/platform/smoke.js --only win-user
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: profile-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/platform-results
+          retention-days: 14
+
+  # These tests include Linux-specific fixtures. Report each quarter separately from the Windows checks.
+  units:
+    name: Windows unit tests ${{ matrix.part }} of 4
+    runs-on: windows-2025
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - run: npm ci --no-audit --no-fund
+      - name: Unit tests
+        timeout-minutes: 24
+        shell: bash
+        env:
+          ANVIL_LOCAL_FILE: /nonexistent-anvil-local
+          ANVIL_CLAUDE2_DIR: /nonexistent-anvil-test
+          OUT: ${{ runner.temp }}/platform-results
+        run: |
+          mkdir -p "$OUT"
+          status=0
+          node --test --test-shard=${{ matrix.part }}/4 --test-concurrency=1 --test-timeout=60000 --test-force-exit --test-reporter=tap test/*.test.js > "$OUT/npm-test.log" 2>&1 || status=$?
+          { echo '### Unit tests on Windows'; grep -E '^# (tests|pass|fail|cancelled|skipped) ' "$OUT/npm-test.log" || echo 'no counts: see npm-test.log'; } | tee "$OUT/npm-test-counts.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$OUT/npm-test-counts.txt"
+          exit $status
+
+      - name: Keep the counts and test log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-units-${{ matrix.part }}
+          path: ${{ runner.temp }}/platform-results
+          retention-days: 14

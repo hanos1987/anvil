@@ -464,7 +464,7 @@ let windows = null; // the Windows checks and their clean-up (windows.js)
 if (WINDOWS) {
   windows = require('./windows')({
     ROOT, outDir, dir, sleep, lastLines, save, until, request, openTerminal, runProgram, notRun,
-    stopTestServer: stopEverything,
+    stopTestServer: stopEverything, packageDir: option('--package'),
   });
   CHECKS.push(...windows.checks);
 }
@@ -473,10 +473,10 @@ if (WINDOWS) {
 
 // Everything saved or printed goes through here: the results are public. The token is only good for this run's server, and it is
 // taken out all the same, as is any other long hex text (the server makes tokens of that shape for the PM and the agents).
-// The real sign-ins print links and one-time codes: the query of every link and anything shaped like a code go too.
+// Real sign-in text never goes into a result. Also remove query strings and code patterns, even next to other words.
 const clean = (text) => String(text).replaceAll(TOKEN, '[token]').replace(/\b[0-9a-f]{40,}\b/gi, '[hex removed]')
   .replace(/(https?:\/\/[^\s"'<>?#|]+)[?#][^\s"'<>|]*/g, '$1?[removed]')
-  .replace(/\b[A-Z0-9]{4,5}-[A-Z0-9]{4,6}\b/g, '[code]');
+  .replace(/[A-Z0-9]{4,5}-[A-Z0-9]{4,6}/g, '[code]');
 
 function save(name, text) {
   fs.mkdirSync(outDir, { recursive: true });
@@ -554,7 +554,8 @@ async function main() {
   }
   const rows = [];
   for (const check of CHECKS) {
-    if (!only.size || only.has(check[0])) rows.push(await runCheck(check));
+    if (only.size && !only.has(check[0])) continue;
+    rows.push(await runCheck(check));
     writeSummary(rows, false); // a step that runs out of time still leaves what was found
   }
   writeSummary(rows, true);

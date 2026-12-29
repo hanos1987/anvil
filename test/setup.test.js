@@ -359,6 +359,21 @@ test('GET /api/setup with every switch saved shows those values, not the default
   assert.equal(reply.permissions.meta.length, 10);
 });
 
+for (const id of ['codex', 'muse']) {
+  test(`${id}: a fast install is visible while sign-in is still waiting`, async () => {
+    let t = 1000;
+    newSetup({ statusTtlMs: 30000, now: () => t });
+    assert.equal((await carrier(id)).installed, false);
+    if (id === 'muse') fs.writeFileSync(world.state('muse-wait'), '');
+    await connect(id);
+    await stageOf(id, 'login');
+    t += 20000;
+    const during = await carrier(id);
+    assert.equal(during.installed, true);
+    assert.equal(during.connected, false);
+  });
+}
+
 test('connected is cached for 30 seconds', async () => {
   let t = 1000;
   newSetup({ statusTtlMs: 30000, now: () => t });

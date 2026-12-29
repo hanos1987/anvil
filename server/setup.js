@@ -215,7 +215,19 @@ function create(ctx, opts = {}) {
       headers: NO_STORE,
       fn: (m, b, q, tag, req) => (requireOwner(req), tabs.start(cliOf(param(m, 1)), { again: b.again === true, installOnly: b.installOnly === true })),
     },
-    { method: 'GET', re: /^\/api\/setup\/connect\/([^/]+)$/, headers: NO_STORE, fn: (m, b, q, tag, req) => (requireOwner(req), tabs.status(cliOf(param(m, 1)))) },
+    {
+      method: 'GET',
+      re: /^\/api\/setup\/connect\/([^/]+)$/,
+      headers: NO_STORE,
+      fn: async (m, b, q, tag, req) => {
+        requireOwner(req);
+        const id = cliOf(param(m, 1));
+        const status = await tabs.status(id);
+        // The tab only reaches these steps after finding the executable. A fast install can beat the 30 s cache.
+        if (['checking', 'login'].includes(status.stage) && statusCache.get(id)?.value.installed === false) statusCache.delete(id);
+        return status;
+      },
+    },
     {
       method: 'POST',
       re: /^\/api\/setup\/connect\/([^/]+)\/close$/,

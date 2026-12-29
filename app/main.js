@@ -25,7 +25,13 @@ app.setPath('userData', profileDir);
 app.commandLine.appendSwitch('class', 'Anvil');
 
 // Tests and dev runs can move the profile folder so they never fight over the single-instance lock.
-if (process.env.ANVIL_USER_DATA) app.setPath('userData', process.env.ANVIL_USER_DATA);
+if (process.platform === 'win32') {
+  // Keep the desktop profile with the rest of the installation, away from other Electron apps.
+  const profile = process.env.ANVIL_USER_DATA || path.join(PATHS.root, 'desktop');
+  fs.mkdirSync(profile, { recursive: true });
+  app.setPath('userData', profile);
+  app.setPath('sessionData', profile);
+} else if (process.env.ANVIL_USER_DATA) app.setPath('userData', process.env.ANVIL_USER_DATA);
 if (process.env.ANVIL_DISABLE_GPU === '1') app.disableHardwareAcceleration();
 
 // Token: env first, then the file the installer made for the desktop user. Empty means "not readable".

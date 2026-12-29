@@ -17,7 +17,7 @@ const VENDORS = [['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'Antigravity'
 // Words a sign-in command shows when it waits for the person.
 const SIGN_IN = /https?:\/\/\S|paste|code|browser|sign[ -]?in|log[ -]?in|press enter/i;
 
-module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, openTerminal, runProgram, notRun, stopTestServer }) => {
+module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, openTerminal, runProgram, notRun, stopTestServer, readToken, packageDir }) => {
   const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const data = () => path.join(process.env.LOCALAPPDATA, 'Anvil');
 
@@ -81,7 +81,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
 
   // ---- the installed server ---------------------------------------------------------------------
 
-  const token = () => fs.readFileSync(path.join(data(), 'client-token'), 'utf8').trim();
+  const token = readToken || (() => fs.readFileSync(path.join(data(), 'client-token'), 'utf8').trim());
   const api = (method, route, body) => request(PORT, token(), method, route, body);
   const health = () => request(PORT, '', 'GET', '/api/health');
   const carrier = async (id) => (await api('GET', '/api/setup')).carriers.find((c) => c.id === id);
@@ -90,6 +90,16 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
   }
 
   // ---- the checks -------------------------------------------------------------------------------
+
+  async function checkPermissions() {
+    for (const name of ['.', 'token', 'client-token']) {
+      const ok = await query(`$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $acl = Get-Acl -LiteralPath ${quoted(path.join(data(), name))}
+        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and $rules[0].IdentityReference.Value -eq $me`);
+      if (ok !== 'True') throw new Error(`${name} has unexpected permissions`);
+    }
+  }
 
   async function install() {
     await stopTestServer();
@@ -104,11 +114,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       const link = await shortcut(file);
       for (const target of [link.target, ...splitArgs(link.args)]) if (!fs.existsSync(target)) wrong.push(`${path.basename(file)} points at ${target}, which is not there`);
     }
-    for (const name of ['token', 'client-token']) {
-      const others = await query(`$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        (Get-Acl -LiteralPath ${quoted(path.join(data(), name))}).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Where-Object { $_ -ne $me }`).catch((e) => e.message);
-      if (others) wrong.push(`${name} is not this user's alone: ${others.split(/\r?\n/).join(', ')}`);
-    }
+    await checkPermissions();
     if (wrong.length) throw new Error(wrong.join('\n'));
     return `install.ps1 ran, version ${answer.version} answers on port ${PORT}, both shortcuts point at files that exist, and only this user can read the tokens`;
   }
@@ -120,7 +126,6 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
 
   async function closeApp() {
     if (!app) return;
-    if (errors.length) save('app.log', errors.join('\n'));
     const child = app.process();
     await Promise.race([app.close().catch(() => {}), sleep(10 * 1000)]);
     if (child.exitCode === null) child.kill('SIGKILL');
@@ -165,6 +170,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     } finally {
       await shoot('app.png').catch((e) => wrong.push(`no picture of the window: ${e.message}`));
     }
+    if (errors.length) save('app.log', errors.join('\n'));
     if (wrong.length) throw new Error(wrong.join('\n'));
     return `the shortcut opened a window titled "${title}" (${desktop}), and it shows "Pick your AI" (app.png)${errors.length ? `, with ${errors.length} page errors (app.log)` : ''}`;
   }
@@ -177,16 +183,15 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     const expected = had ? CARRIERS.claude.login.join(' ') : CARRIERS.claude.windows;
     try {
       await win.locator('article.setup-ai[data-carrier="claude"] button.setup-ai-pick').click({ timeout: 30 * 1000 });
-      try {
-        await until(`"${expected}" in the terminal tab`, async () => (await win.locator('.xterm-rows').allInnerTexts()).join('').replace(/\s/g, '').includes(expected.replace(/\s/g, '')), MINUTE);
-      } finally {
-        await shoot('claude-tab.png').catch(() => {});
-      }
+      // A fast install can put a code on screen before the screenshot completes. Never capture this tab.
+      await until(`"${expected}" in the terminal tab`, async () => (await win.locator('.xterm-rows').allInnerTexts()).join('').replace(/\s/g, '').includes(expected.replace(/\s/g, '')), MINUTE);
       clicked = (await api('GET', '/api/setup/connect/claude')).agentId;
+    } catch {
+      throw new Error('could not confirm the command in the Claude tab');
     } finally {
       await closeApp();
     }
-    return `a click on Claude opened a terminal tab running "${expected}"${had ? ' (Claude was already on this machine)' : ''} (claude-tab.png)`;
+    return `a click on Claude opened a terminal tab running "${expected}"${had ? ' (Claude was already on this machine)' : ''}`;
   }
 
   async function vendor(id, name) {
@@ -202,8 +207,8 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       const last = [...text.matchAll(started)].pop();
       return last ? text.slice(last.index + last[0].length) : '';
     };
-    let status = { stage: 'starting', message: '' };
-    const read = async () => { status = await api('GET', `/api/setup/connect/${id}`).catch((e) => ({ stage: status.stage, message: e.message })); };
+    let status = { stage: 'starting' };
+    const read = async () => { status = await api('GET', `/api/setup/connect/${id}`).catch(() => status); };
     try {
       const end = Date.now() + VENDOR_MS;
       while (Date.now() < end && !tab.closed()) {
@@ -213,13 +218,12 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       }
       await sleep(10 * 1000); // a sign-in command that only printed an error has ended by now
       await read();
-      const fail = (why) => new Error(`${why}\nthe tab was at "${status.stage}": ${status.message}\n${lastLines(tab.text(), 15)}${tab.closed() ? `\n${tab.closed()}` : ''}`);
-      if (['failed', 'closed'].includes(status.stage)) throw fail(`${name} did not get to its sign-in`);
-      if (!SIGN_IN.test(asked())) throw fail(`${login} showed no link or prompt`);
-      if (!(await carrier(id)).installed) throw fail(`the sign-in started, but Anvil does not find the ${name} program`);
-      return `${before ? 'it was already on this machine' : "its vendor's installer ran"}, Anvil finds the program, and ${login} asks:\n${lastLines(asked(), 4)}`;
+      // Only fixed descriptions leave this function. Even an error or close reason can contain a login link or code.
+      if (['failed', 'closed'].includes(status.stage)) throw new Error(`${name} did not get to its sign-in`);
+      if (status.stage !== 'login' || !SIGN_IN.test(asked())) throw new Error(`${name} showed no sign-in prompt`);
+      if (!(await carrier(id)).installed) throw new Error(`the sign-in started, but Anvil does not find the ${name} program`);
+      return `${before ? 'it was already on this machine' : "its vendor's installer ran"}, Anvil finds the program, and a sign-in prompt appeared`;
     } finally {
-      save(`${id}-tab.txt`, tab.text());
       tab.close();
       await api('POST', `/api/setup/connect/${id}/close`).catch(() => {});
     }
@@ -233,6 +237,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     await until(`/api/health on port ${PORT}`, health, 30 * 1000);
     const after = await found();
     const lost = before.filter((id) => !after.includes(id));
+    await checkPermissions();
     if (lost.length) throw new Error(`after the second run Anvil no longer finds ${lost.join(', ')}`);
     return `it ran again, the server answers, and Anvil still finds ${after.join(', ') || 'no CLI'}`;
   }
@@ -243,14 +248,13 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     const repo = path.join(base, 'anvil');
     const name = 'anvilstd';
     const task = 'anvil-standard-user';
-    fs.cpSync(ROOT, repo, { recursive: true, filter: (from) => !['node_modules', '.git'].includes(path.basename(from)) });
+    fs.cpSync(packageDir || ROOT, repo, { recursive: true, filter: (from) => !['node_modules', '.git'].includes(path.basename(from)) });
     const git = path.dirname((await query('(Get-Command git.exe).Source')));
     const script = path.join(base, 'run.ps1');
     const result = path.join(base, 'result.json');
     const log = path.join(base, 'install.log');
-    // cmd does the redirecting: redirected inside Windows PowerShell, a program's error output would stop the script. None of
-    // these paths has a space.
-    const run = (flags, to) => `  cmd.exe /d /c ${quoted(`powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${path.join(repo, 'scripts', 'install.ps1')}${flags} ${to} ${log} 2>&1`)}`;
+    // Use the same two launchers as a zip download. Only the copy gets npm packages or user data.
+    const run = (action, to) => `  cmd.exe /d /c ${quoted(`call "${path.join(repo, action + ' Anvil.cmd')}" ${to} ${log} 2>&1`)}`;
     fs.writeFileSync(script, [
       "$ProgressPreference = 'SilentlyContinue'",
       `$env:ANVIL_PORT = '${USER_PORT}'`,
@@ -260,11 +264,13 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       '  $me = [Security.Principal.WindowsIdentity]::GetCurrent()',
       '  $out.admin = ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)',
       "  $out.missing = @('LocalApplicationData','Programs','Startup' | Where-Object { -not [Environment]::GetFolderPath($_) })",
-      run('', '>'),
+      "$env:CI = '1'",
+      run('Install', '>'),
       '  $out.install = $LASTEXITCODE',
       `  $out.version = (Invoke-RestMethod http://127.0.0.1:${USER_PORT}/api/health -TimeoutSec 10).version`,
       '} catch { $out.error = "$_" }',
-      run(' -Uninstall', '>>'),
+      run('Uninstall', '>>'),
+      '  $out.uninstall = $LASTEXITCODE',
       `$out | ConvertTo-Json | Set-Content -Encoding ascii -LiteralPath ${quoted(`${result}.part`)}`,
       `Move-Item -LiteralPath ${quoted(`${result}.part`)} -Destination ${quoted(result)}`,
     ].join('\r\n'));
@@ -290,6 +296,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       console.log('Missing profile folders before install:', (got.missing || []).join(', ') || 'none');
       if (got.admin !== false) throw new Error('the new user turned out to be an administrator, so this shows nothing');
       if (got.install !== 0 || !got.version) throw new Error(`install.ps1 ended with ${got.install}; ${got.error || 'no health answer'}\n${lastLines(logged, 12)}`);
+      if (got.uninstall !== 0) throw new Error(`uninstall ended with ${got.uninstall}`);
       return `a new user without administrator rights installed it, and version ${got.version} answered (run as a scheduled task, without a desktop)`;
     } finally {
       await query(`Stop-ScheduledTask -TaskName ${task} -ErrorAction SilentlyContinue

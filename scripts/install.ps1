@@ -18,10 +18,16 @@ if ($PSVersionTable['PSEdition'] -ne 'Core') {
 
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $data = Join-Path $env:LOCALAPPDATA 'Anvil'
-$menuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Anvil.lnk'
-$startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Anvil server.lnk'
+# A new account may have no Startup folder until the first desktop sign-in.
+function Get-MenuFolder([string]$name) {
+    $option = if ($Uninstall) { 'DoNotVerify' } else { 'Create' }
+    $folder = [Environment]::GetFolderPath($name, $option)
+    if (-not $folder) { throw "Windows could not locate the $name folder for this account." }
+    return $folder
+}
+$menuLink = Join-Path (Get-MenuFolder 'Programs') 'Anvil.lnk'
+$startupLink = Join-Path (Get-MenuFolder 'Startup') 'Anvil server.lnk'
 $electron = Join-Path $repo 'node_modules\electron\dist\electron.exe'
-$system32 = Join-Path $env:SystemRoot 'System32'
 $port = 11460
 if ($env:ANVIL_PORT) { $port = [int]$env:ANVIL_PORT }
 
@@ -93,13 +99,34 @@ if (-not (Test-Path -LiteralPath $npm)) { $npm = 'npm.cmd' }
 Stop-OwnProcess @("$repo\bin\anvil-server.js", "$repo\server\index.js") | Out-Null
 if (Test-Server) { Fail "something else already answers on port $port (an Anvil from another folder?). Stop it first." }
 
-# The data folder and everything in it, for this user only, named by its ID so that any language of Windows works.
+# Replace the access list, including explicit grants left by older installs. Combining
+# icacls /inheritance:r and /grant:r kept the profile's SYSTEM and Administrators entries.
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+function Protect-AnvilPath([string]$file, [bool]$directory) {
+    $item = Get-Item -Force -LiteralPath $file
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "cannot set permissions on a link: $file" }
+    if ($directory) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $flags = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    } else {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $flags = [Security.AccessControl.InheritanceFlags]::None
+    }
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $flags, 'None', 'Allow'))
+    Set-Acl -LiteralPath $file -AclObject $acl
+    $actual = Get-Acl -LiteralPath $file
+    $rules = $actual.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+    if (-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or
+        $rules[0].AccessControlType -ne 'Allow' -or $rules[0].InheritanceFlags -ne $flags -or $rules[0].FileSystemRights -ne 'FullControl') {
+        Fail "Windows could not limit access to this account: $file"
+    }
+}
 New-Item -ItemType Directory -Force -Path $data | Out-Null
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-& (Join-Path $system32 'icacls.exe') $data /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /q | Out-Null
-if ($LASTEXITCODE -ne 0) { Fail "icacls could not set the permissions of $data" }
-if (@(Get-ChildItem -LiteralPath $data -Force).Count) {
-    & (Join-Path $system32 'icacls.exe') "$data\*" /reset /t /c /q | Out-Null
+Protect-AnvilPath $data $true
+$tokens = @((Join-Path $data 'token'), (Join-Path $data 'client-token'))
+foreach ($file in $tokens) {
+    if (Test-Path -LiteralPath $file) { Protect-AnvilPath $file $false }
 }
 
 # npm ci only when the packages changed: it replaces files that running agents and the open window hold.
@@ -131,6 +158,7 @@ if ($LASTEXITCODE -ne 0) { Fail 'Electron could not be unpacked. The lines above
 # The token files, made now so that they are there before anything reads them.
 & $node (Join-Path $repo 'bin\anvil-server.js') --init
 if ($LASTEXITCODE -ne 0) { Fail "the data folder $data could not be set up." }
+foreach ($file in $tokens) { Protect-AnvilPath $file $false }
 $state = @{ repo = $repo; node = $node; lock = $lock; port = $port } | ConvertTo-Json
 [IO.File]::WriteAllText($stateFile, $state, (New-Object Text.UTF8Encoding($false)))
 
@@ -145,7 +173,6 @@ function New-Shortcut([string]$file, [string]$script, [string]$about) {
     $link.Description = $about
     $link.Save()
 }
-New-Item -ItemType Directory -Force -Path (Split-Path -Parent $menuLink), (Split-Path -Parent $startupLink) | Out-Null
 New-Shortcut $menuLink 'app\main.js' 'Anvil'
 New-Shortcut $startupLink 'app\start-server.js' 'Starts the Anvil server at sign-in'
 

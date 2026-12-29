@@ -71,7 +71,7 @@ exit 2
 `,
   muse: `#!/bin/sh
 S="$HOME/state"
-if [ "$1" = login ]; then touch "$S/muse-in"; echo "Approved."; exit 0; fi
+if [ "$1" = login ]; then while [ -f "$S/muse-wait" ]; do sleep 0.1; done; touch "$S/muse-in"; echo "Approved."; exit 0; fi
 if [ "$1 $2" = "auth set" ]; then read k; touch "$S/muse-in"; exit 0; fi
 if [ "$1 $2" = "exec --list-models" ]; then
   [ -f "$S/muse-in" ] || { echo "cannot list" >&2; exit 1; }
