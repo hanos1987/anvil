@@ -99,8 +99,8 @@ test('install.sh: the service gets the desktop user the script picked, and no li
   }
 });
 
-// Electron 42 downloads its program from a script of its own, which the repo's postinstall runs. The launcher and install.sh
-// run and check the file that script writes.
+// Since Electron 42 the program is downloaded by a script of its own, which the repo's postinstall runs. The launcher and
+// install.sh run and check the file that script writes.
 const root = path.join(__dirname, '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const PROGRAM = 'node_modules/electron/dist/electron';
@@ -141,4 +141,11 @@ test('install.sh: npm ci runs with no node_modules and after package-lock.json c
   assert.equal(run(), '', 'up to date');
   at('package-lock.json', 3000);
   assert.equal(run(), 'npm ci\n', 'the lockfile is newer');
+  // An npm ci that could not finish (permission denied, say) can leave node_modules half removed.
+  at('package-lock.json', 1000);
+  fs.rmSync(path.join(dir, 'node_modules/.package-lock.json'));
+  assert.equal(run(), 'npm ci\n', 'npm\'s own record of the install is gone');
+  fs.writeFileSync(path.join(dir, 'node_modules/.package-lock.json'), '{}');
+  fs.rmdirSync(path.join(dir, 'node_modules/ws'));
+  assert.equal(run(), 'npm ci\n', 'a package is gone');
 });

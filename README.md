@@ -52,6 +52,24 @@ sudo ./scripts/install.sh
 
 The server runs as you, the user who typed `sudo`, not as root. Then open **Anvil** from the application menu.
 
+## Update
+
+If Anvil is already installed, run these in the folder you cloned it into:
+
+```
+cd anvil
+git pull
+sudo ./scripts/install.sh
+sudo systemctl restart anvil
+```
+
+Then close the Anvil window and open it again.
+
+If `npm ci` said "permission denied" during an update, these steps fix it. There is no need to delete anything.
+
+If you installed with `ANVIL_` settings, give the same ones again. The `node` that `sudo` finds must be 22.12 or later
+([INSTALL.md](INSTALL.md), section 1.3).
+
 ## First run
 
 1. **Pick your AI.** Click a name. A terminal tab opens in Anvil, installs that company's command line tool if you don't have

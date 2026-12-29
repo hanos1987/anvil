@@ -340,7 +340,10 @@ sudo ./scripts/install.sh
 sudo systemctl restart anvil
 ```
 
-If you installed with `ANVIL_` settings (section 1.3), give the same ones again.
+If you installed with `ANVIL_` settings (section 1.3), give the same ones again. The `node` that `sudo` finds must be
+22.12 or later (section 1.3).
+
+If you ran `npm ci` yourself and it said "permission denied", these steps fix it. There is no need to delete anything.
 
 Then close the Anvil window and open it again. The service file lets agents in tmux keep running through a restart
 (`KillMode=process` in `deploy/anvil.service`).
