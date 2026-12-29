@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { fileURLToPath } = require('url');
 const { contextMenuItems } = require('./context-menu');
 const { isWebUrl } = require('./renderer/link-rules.js');
 
@@ -150,12 +151,14 @@ function attachContextMenu(webContents) {
 
 // ---- permissions: the microphone, notifications and pointer lock, only for our own pages -----
 function setupPermissions() {
-  const ours = (url) => typeof url === 'string' && url.startsWith('file://');
-  const allow = (perm) => perm === 'media' || perm === 'notifications' || perm === 'pointerLock';
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
-    cb(allow(perm) && ours(details && details.requestingUrl ? details.requestingUrl : wc.getURL()));
-  });
-  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => allow(perm) && (ours(origin) || ours(wc && wc.getURL())));
+  // Only the top frame of the app's own two pages. A frame inside one (a website tab, the Studio preview) gets nothing, and
+  // neither does any other local file that ends up in the window.
+  const pages = ['index.html', 'iterations.html'].map((name) => path.join(__dirname, 'renderer', name));
+  const ours = (url) => { try { return pages.includes(fileURLToPath(url)); } catch { return false; } };
+  const allow = (perm, details) => (perm === 'media' || perm === 'notifications' || perm === 'pointerLock') &&
+    !!details && details.isMainFrame === true && ours(details.requestingUrl);
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(allow(perm, details)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin, details) => allow(perm, details));
 }
 
 // ---- website frames: many sites send headers that refuse to be shown inside another page. For sub-frames only (the
@@ -272,7 +275,7 @@ ipcMain.handle('anvil:secret-copy', async (e, id) => {
     if (!t.ok || typeof t.body.token !== 'string') return { status: t.status, error: t.error || 'bad answer from the backend' };
     const r = await copyPost('/api/secret-copy/reveal', { token: t.body.token, client: COPY_CLIENT });
     if (!r.ok || typeof r.body.value !== 'string') return { status: r.status, error: r.error || 'bad answer from the backend' };
-    clipboard.writeText(r.body.value);
+    await clipboard.writeText(r.body.value);
     const fingerprint = r.body.fingerprint;
     r.body.value = null; // the value is dropped here; nothing keeps it
     return { ok: true, fingerprint };
