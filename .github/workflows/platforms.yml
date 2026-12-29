@@ -1,0 +1,67 @@
+# What of Anvil works on Linux, Windows and macOS. Each system runs test/platform/smoke.js, which puts a table of its checks on
+# the run's page. Windows and macOS are not supported yet, so checks fail there: that list is what this is for.
+#
+# It runs only on a push to the test/platforms branch, on GitHub's standard runners (free for a public repository; larger ones
+# are billed, so none is used here). It has no secrets, can only read the repository, and publishes nothing but its own results.
+# Those are public: the AI CLIs are stand-ins, and the logs hold no token.
+name: Platforms
+
+on:
+  push:
+    branches: [test/platforms]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platforms
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux has no screen on a runner, so the desktop app gets a virtual one.
+          - os: ubuntu-24.04
+            screen: xvfb-run -a -s '-screen 0 1600x1000x24'
+          - os: windows-2025
+            screen: ''
+          - os: macos-26
+            screen: ''
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      # Anvil needs tmux today. Windows has none, and what fails there without it is part of the answer.
+      - name: Install tmux (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tmux
+
+      - name: Install tmux (macOS)
+        if: runner.os == 'macOS'
+        run: brew install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+
+      - name: Checks
+        timeout-minutes: 25
+        run: ${{ matrix.screen }} node test/platform/smoke.js --out "${{ runner.temp }}/platform-results"
+
+      - name: Keep the screenshot and the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-results-${{ matrix.os }}
+          path: ${{ runner.temp }}/platform-results
+          retention-days: 14
