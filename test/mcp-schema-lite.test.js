@@ -81,7 +81,22 @@ test('lite mode still refuses a call that breaks the full schema (the limits hol
   try {
     const r = await client.callTool({ name: 'studio_3d_shape', arguments: { action: 'list', points: [[1, 2, 3]] } });
     assert.equal(r.isError, true);
-    assert.match(r.content[0].text, /at most 2 element/);
+    assert.match(r.content[0].text, /to have <=2 items/);
+  } finally {
+    await client.close();
+  }
+});
+
+test('listed schemas take no unknown fields and carry no 2^53 limit, and a text limit counts an emoji as two', async () => {
+  const { tools, client } = await listTools(false);
+  try {
+    const brief = tools.find((t) => t.name === 'project_brief');
+    assert.equal(brief.inputSchema.additionalProperties, false);
+    assert.equal(countKey(tools, 'propertyNames'), 0);
+    assert.ok(!JSON.stringify(tools).includes(String(Number.MAX_SAFE_INTEGER)), 'no 2^53 limit');
+    const r = await client.callTool({ name: 'guest_reply', arguments: { text: '\u{1F600}'.repeat(1001) } });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /at most 2000 character/);
   } finally {
     await client.close();
   }

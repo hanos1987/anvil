@@ -3,7 +3,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall
 #
-# It checks for Node 22 or later and git, runs `npm ci`, makes %LOCALAPPDATA%\Anvil readable by this user only, adds Anvil to
+# It checks for Node 22.12 or later and git, runs `npm ci`, makes %LOCALAPPDATA%\Anvil readable by this user only, adds Anvil to
 # the Start menu, has the server start with no window at every sign-in (a shortcut in the Startup folder) and starts it now.
 # -Uninstall removes the two shortcuts and stops Anvil. It keeps %LOCALAPPDATA%\Anvil and this folder.
 [CmdletBinding()]
@@ -97,12 +97,12 @@ if (Test-Path -LiteralPath $archive) {
 }
 $found = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $found) {
-    Fail "Node 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
+    Fail "Node 22.12 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
 }
 $node = $found.Source
 $version = & $node --version
-if ([int]($version.TrimStart('v').Split('.')[0]) -lt 22) {
-    Fail "Node $version is too old: 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
+if ([version]$version.TrimStart('v') -lt [version]'22.12.0') {
+    Fail "Node $version is too old: 22.12 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
 }
 $gitDir = Join-Path $runtime 'git\cmd'
 $gitExe = Join-Path $gitDir 'git.exe'

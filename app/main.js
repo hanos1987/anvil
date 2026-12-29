@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { fileURLToPath, pathToFileURL } = require('url');
 const { contextMenuItems } = require('./context-menu');
 const { isWebUrl } = require('./renderer/link-rules.js');
 const { PATHS } = require('../server/paths');
@@ -16,13 +17,14 @@ const BACKEND_URL = (process.env.ANVIL_URL || 'http://127.0.0.1:11460').replace(
 const TMUX_SOCKET = process.env.ANVIL_TMUX_SOCKET || PATHS.socket;
 const TOKEN_FILE = PATHS.clientTokenFile;
 
-// Window class on X11 (WM_CLASS). The desktop entry's StartupWMClass must match it so the dock and
-// taskbar group the window with the Anvil launcher. Chromium reads it from the --class switch.
+// Window class on X11 (WM_CLASS) and app id on Wayland. They must match the desktop entry (anvil.desktop, StartupWMClass=Anvil)
+// so the dock and taskbar group the window with the Anvil launcher. Electron takes both from the desktop name.
 // setName would also move the profile folder, so keep the one the app already uses.
 const profileDir = app.getPath('userData');
 app.setName('Anvil');
 app.setPath('userData', profileDir);
-app.commandLine.appendSwitch('class', 'Anvil');
+app.setDesktopName('Anvil.desktop');
+app.commandLine.appendSwitch('class', 'Anvil'); // Chromium's own hidden window takes this one
 
 // Tests and dev runs can move the profile folder so they never fight over the single-instance lock.
 if (process.platform === 'win32') {
@@ -54,6 +56,15 @@ async function startServer() {
 
 let win = null;
 let shortcut = null;
+
+// ---- our own pages -------------------------------------------------------------------------
+// The app's two pages. A window may only go to these, and only their top frame gets the bridge's answers and any permission.
+// They are loaded by pathToFileURL, not loadFile, so a % in the install folder's name reads back as the same path.
+const pagePath = (name) => path.join(__dirname, 'renderer', name);
+const APP_PAGES = [pagePath('index.html'), pagePath('iterations.html')];
+function isAppPage(url) {
+  try { return APP_PAGES.includes(fileURLToPath(url)); } catch { return false; }
+}
 
 // ---- window bounds -------------------------------------------------------------------------
 const boundsFile = () => path.join(app.getPath('userData'), 'window.json');
@@ -127,9 +138,9 @@ function createWindow() {
     if (isWebUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });
+  win.webContents.on('will-navigate', (e, url) => { if (!isAppPage(url)) e.preventDefault(); });
   attachContextMenu(win.webContents);
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  win.loadURL(pathToFileURL(pagePath('index.html')).href);
 }
 
 // Right-click menu for the window and the website tabs. The tabs are frames inside this same webContents, so one
@@ -168,12 +179,12 @@ function attachContextMenu(webContents) {
 
 // ---- permissions: the microphone, notifications and pointer lock, only for our own pages -----
 function setupPermissions() {
-  const ours = (url) => typeof url === 'string' && url.startsWith('file://');
-  const allow = (perm) => perm === 'media' || perm === 'notifications' || perm === 'pointerLock';
-  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => {
-    cb(allow(perm) && ours(details && details.requestingUrl ? details.requestingUrl : wc.getURL()));
-  });
-  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => allow(perm) && (ours(origin) || ours(wc && wc.getURL())));
+  // Only the top frame of the app's own pages. A frame inside one (a website tab, the Studio preview) gets nothing, and
+  // neither does any other local file that ends up in the window.
+  const allow = (perm, details) => (perm === 'media' || perm === 'notifications' || perm === 'pointerLock') &&
+    !!details && details.isMainFrame === true && isAppPage(details.requestingUrl);
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(allow(perm, details)));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin, details) => allow(perm, details));
 }
 
 // ---- website frames: many sites send headers that refuse to be shown inside another page. For sub-frames only (the
@@ -217,9 +228,12 @@ function setupFrames() {
 }
 
 // ---- IPC -------------------------------------------------------------------------------------
-// Only the app's own page may use these. A website in a tab is a child frame, and it must not reach the backend
-// or the token through the bridge.
-const fromAppPage = (e) => !(e && e.senderFrame && e.senderFrame.parent);
+// Only the app's own pages may use these. A website in a tab is a child frame, and some other local file in the window is
+// not ours: neither may reach the backend or the token through the bridge.
+const fromAppPage = (e) => {
+  const frame = e && e.senderFrame;
+  return !!frame && !frame.parent && isAppPage(frame.url);
+};
 
 // HTTP to the backend. Returns { status, body } (body parsed JSON when possible) or { error }.
 ipcMain.handle('anvil:http', async (e, req) => {
@@ -290,7 +304,7 @@ ipcMain.handle('anvil:secret-copy', async (e, id) => {
     if (!t.ok || typeof t.body.token !== 'string') return { status: t.status, error: t.error || 'bad answer from the backend' };
     const r = await copyPost('/api/secret-copy/reveal', { token: t.body.token, client: COPY_CLIENT });
     if (!r.ok || typeof r.body.value !== 'string') return { status: r.status, error: r.error || 'bad answer from the backend' };
-    clipboard.writeText(r.body.value);
+    await clipboard.writeText(r.body.value);
     const fingerprint = r.body.fingerprint;
     r.body.value = null; // the value is dropped here; nothing keeps it
     return { ok: true, fingerprint };
@@ -346,10 +360,10 @@ ipcMain.handle('anvil:iteration-popout', (e, id) => {
     if (isWebUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
-  w.webContents.on('will-navigate', (ev, url) => { if (!url.startsWith('file://')) ev.preventDefault(); });
+  w.webContents.on('will-navigate', (ev, url) => { if (!isAppPage(url)) ev.preventDefault(); });
   attachContextMenu(w.webContents);
   iterationWindows.set(id, w);
-  w.loadFile(path.join(__dirname, 'renderer', 'iterations.html'), { query: { view: id } });
+  w.loadURL(`${pathToFileURL(pagePath('iterations.html')).href}?view=${id}`); // the id is checked above
   return true;
 });
 

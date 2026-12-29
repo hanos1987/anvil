@@ -5,10 +5,11 @@
   "description": "Anvil desktop: a voice Project Manager that runs real Claude Code agents across your projects",
   "main": "app/main.js",
   "scripts": {
+    "postinstall": "node scripts/mac-pty.js && node node_modules/electron/install.js",
     "server": "node server/index.js",
     "app": "electron app/main.js",
     "test": "ANVIL_LOCAL_FILE=/nonexistent-anvil-local ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test node --test --test-concurrency=1 test/*.test.js",
-    "e2e": "ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test xvfb-run -a -s '-screen 0 1600x1000x24' node --test --test-concurrency=1 test/e2e/ui.test.js test/e2e/web.test.js test/e2e/docs.test.js test/e2e/chat-folds.test.js test/e2e/links.test.js test/e2e/viewer.test.js test/e2e/guest.test.js test/e2e/stream.test.js test/e2e/secretbox.test.js test/e2e/secretcopy.test.js test/e2e/setup.test.js test/e2e/studio.test.js test/e2e/studio-image.test.js test/e2e/studio-3d.test.js test/e2e/studio-3d-land.test.js test/e2e/studio-image-pixels.test.js test/e2e/studio-image-code.test.js test/e2e/iterations.test.js",
+    "e2e": "ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test xvfb-run -a -s '-screen 0 1600x1000x24' node --test --test-concurrency=1 test/e2e/ui.test.js test/e2e/web.test.js test/e2e/docs.test.js test/e2e/chat-folds.test.js test/e2e/links.test.js test/e2e/viewer.test.js test/e2e/guest.test.js test/e2e/stream.test.js test/e2e/secretbox.test.js test/e2e/secretcopy.test.js test/e2e/setup.test.js test/e2e/permissions.test.js test/e2e/studio.test.js test/e2e/studio-image.test.js test/e2e/studio-3d.test.js test/e2e/studio-3d-land.test.js test/e2e/studio-image-pixels.test.js test/e2e/studio-image-code.test.js test/e2e/iterations.test.js",
     "build:editor": "node scripts/build-editor.js",
     "build:three": "node scripts/build-three.js"
   },
@@ -18,12 +19,12 @@
     "@xterm/addon-serialize": "0.14.0",
     "@xterm/headless": "6.0.0",
     "@xterm/xterm": "6.0.0",
-    "electron": "38.8.6",
+    "electron": "45.8.2",
     "linkedom": "0.18.15",
     "node-pty": "^1.0.0",
     "sherpa-onnx-node": "^1.12.0",
-    "ws": "^8.18.0",
-    "zod": "^3.25.0"
+    "ws": "^8.23.0",
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@tiptap/core": "3.32.2",
@@ -40,5 +41,10 @@
     "esbuild": "0.28.2",
     "playwright": "1.64.1",
     "three": "0.187.0"
+  },
+  "overrides": {
+    "linkedom": {
+      "htmlparser2": "11.0.0"
+    }
   }
 }

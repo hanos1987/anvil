@@ -24,7 +24,7 @@ Contents
 ### 1.1 What you need
 
 - **curl.** The next step and the agent installs use it. A new desktop Ubuntu does not have it: `sudo apt install curl`
-- **Node 22, on your PATH.** Check with `node --version`. It must say v22 or later. The install script uses the `node`
+- **Node 22, on your PATH.** Check with `node --version`. It must say v22.12 or later. The install script uses the `node`
   it finds on PATH, and the service runs that one. Ubuntu 24.04's own `nodejs` package is Node 18, which is too old. On
   Ubuntu, get Node 22 from NodeSource:
 
@@ -90,8 +90,9 @@ The script must run as root, so use `sudo`. Node 22 must be first on PATH. `sudo
 from nvm is not found under plain `sudo`. In that case run `sudo env PATH="$PATH" ./scripts/install.sh`.
 The script is safe to run again. Each step checks what is already there. It does this:
 
-1. Runs `npm ci` to install the packages in `package-lock.json`. It skips this when `node_modules/ws` and
-   `node_modules/electron` are already there.
+1. Runs `npm ci` to install the packages in `package-lock.json`. It skips this when they are already installed and
+   `package-lock.json` has not changed since. `npm ci` also downloads Electron, the program that draws the window. If the
+   packages are there without it, the script downloads it.
 2. Makes Electron's sandbox helper owned by root and setuid (`node_modules/electron/dist/chrome-sandbox`).
 3. Creates the data folder `/var/lib/anvil`, mode 0700. It belongs to the user the service runs as.
 4. Creates the token files `/etc/anvil/token` and `/etc/anvil/client-token` if they are missing. The first is the
@@ -311,7 +312,6 @@ Get the two library folders from the NVIDIA packages, then run the script as roo
 
 ```
 pip install nvidia-cudnn-cu12 nvidia-curand-cu12        # in any venv
-npm ci
 sudo env ANVIL_CUDNN_LIB=<folder with libcudnn*.so.9> ANVIL_CURAND_LIB=<folder with libcurand.so.10> ./scripts/setup-voice-gpu.sh
 ```
 
@@ -336,14 +336,17 @@ checks its sha256. The server reads those folders at fixed paths.
 ```
 cd anvil
 git pull
-npm ci                       # only if package-lock.json changed
+sudo ./scripts/install.sh
 sudo systemctl restart anvil
 ```
 
+If you installed with `ANVIL_` settings (section 1.3), give the same ones again. The `node` that `sudo` finds must be
+22.12 or later (section 1.3).
+
+If you ran `npm ci` yourself and it said "permission denied", these steps fix it. There is no need to delete anything.
+
 Then close the Anvil window and open it again. The service file lets agents in tmux keep running through a restart
 (`KillMode=process` in `deploy/anvil.service`).
-
-Running `sudo ./scripts/install.sh` again is also safe. It does not restart a service that is already running.
 
 ### Logs
 
@@ -382,7 +385,7 @@ Remove those yourself if you want them gone.
 `sudo ss -ltnp | grep 11460`. Stop it, or change the port (section 4).
 
 **`npm ci` fails while building `node-pty`.** Install the build tools (section 1.1: `build-essential` and `python3`).
-Then run `npm ci` again. The error near `gyp ERR!` names the tool it could not find.
+Then run the install script again (on a Mac, `npm ci`). The error near `gyp ERR!` names the tool it could not find.
 
 **The service does not start.** Read the log: `journalctl -u anvil -n 100 --no-pager`. The most common cause is a Node
 that is not version 22. The unit runs the path in its `ExecStart=` line: check it with
@@ -441,7 +444,7 @@ Only part of Anvil works on a Mac. The install script needs systemd, so it does 
 **What works.** You can run the server and the window from the repo:
 
 - Install Node 22, git and tmux. The names and the way to install them are up to you. We did not check them.
-- In the `anvil` folder, run `npm ci`.
+- In the `anvil` folder, run `npm ci`. Run it again after each update.
 - Make folders and a token the server and window can both use. The server and the window do not use `/etc/anvil` on a
   Mac, so set these:
 
