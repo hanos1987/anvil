@@ -159,16 +159,51 @@ jobs:
           npm ci --no-audit --no-fund
           ./node_modules/.bin/playwright install chromium --only-shell
           sudo env ANVIL_HOME=/var/anvil-tests/data ./scripts/setup-stream-user.sh
-          sudo mkdir -p /var/anvil-tests/tmp /var/anvil-tests/home
+          sudo mkdir -p /var/anvil-tests/tmp
       - name: Check streaming and playback
         run: |
           set -euo pipefail
-          sudo env -i PATH="$PATH" HOME=/var/anvil-tests/home TMPDIR=/var/anvil-tests/tmp LANG=C.UTF-8 \
+          sudo env -i PATH="$PATH" HOME=/root TMPDIR=/var/anvil-tests/tmp LANG=C.UTF-8 \
             PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" ANVIL_LOCAL_FILE=/nonexistent-anvil-local \
             ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test LIBGL_ALWAYS_SOFTWARE=1 CUDA_VISIBLE_DEVICES='' \
             node --test --test-concurrency=1 --test-force-exit --test-reporter=tap test/stream.test.js test/e2e/stream.test.js \
             > "$RUNNER_TEMP/stream.tap" 2>&1 || status=$?
           grep -E '^(not ok [0-9]+ - |# (tests|pass|fail|cancelled|skipped) )' "$RUNNER_TEMP/stream.tap"
+          exit "${status:-0}"
+
+  # Each file starts Electron and a separate web client.
+  linux-clients:
+    name: Linux clients (${{ matrix.suite }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [docs, web, secretbox, secretcopy]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Exercise the desktop and web clients together
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y tmux xvfb xauth imagemagick
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/playwright install chromium --only-shell
+          env -i PATH="$PATH" HOME="$HOME" LANG=C.UTF-8 LIBGL_ALWAYS_SOFTWARE=1 CUDA_VISIBLE_DEVICES='' \
+            ANVIL_LOCAL_FILE=/nonexistent-anvil-local ANVIL_CLAUDE2_DIR=/nonexistent-anvil-test \
+            xvfb-run -a -s '-screen 0 1600x1000x24 -extension GLX' node --test --test-force-exit --test-reporter=tap \
+            "test/e2e/$SUITE.test.js" > "$RUNNER_TEMP/client.tap" 2>&1 || status=$?
+          grep -E '^(not ok [0-9]+ - |# (tests|pass|fail|cancelled|skipped) )' "$RUNNER_TEMP/client.tap"
           exit "${status:-0}"
 
   # Install the files from the test zip under a fresh, non-administrator account in parallel with the desktop job.

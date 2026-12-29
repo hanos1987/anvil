@@ -460,22 +460,27 @@ function trustyProject(name, variant) {
   return dir;
 }
 
-test('trust: the watcher answers the trust question, then the session starts', async () => {
+test('trust: the watcher answers the trust question, then the session starts', async (t) => {
   const dir = trustyProject('trusty', 'standard');
   assert.equal((await api('POST', '/api/projects/add', { path: dir })).status, 200);
   const start = await api('POST', '/api/agents', { project: 'trusty', mode: 'headed', name: 'trusty-1' });
   assert.equal(start.status, 200, start.text);
   const id = start.body.id;
+  t.after(async () => {
+    await api('POST', `/api/agents/${id}/stop`);
+    await waitFor('trusty terminal gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
+  });
   const ready = await waitFor('session start after trust', async () => {
     const a = await agentById(id);
     return a && a.sessionId && a.status === 'waiting' ? a : null;
   }, 15000);
   assert.equal(ready.attention, '');
-  const read = await api('GET', `/api/agents/${id}/read`);
-  assert.match(read.body.screen, /fake-claude ready/);
+  // SessionStart arrives over HTTP before the terminal necessarily paints the next frame.
+  await waitFor('ready screen after trust', async () => {
+    const read = await api('GET', `/api/agents/${id}/read`);
+    return /fake-claude ready/.test(read.body.screen);
+  });
   assert.ok(await sessionExists(`anvil-${id}`));
-  await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('trusty tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('trust: a question that does not match is left for the owner, Enter is never pressed', async () => {
