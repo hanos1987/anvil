@@ -9,10 +9,12 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { contextMenuItems } = require('./context-menu');
 const { isWebUrl } = require('./renderer/link-rules.js');
+const { PATHS } = require('../server/paths');
+const { launchServer } = require('./server-launch');
 
 const BACKEND_URL = (process.env.ANVIL_URL || 'http://127.0.0.1:11460').replace(/\/+$/, '');
-const TMUX_SOCKET = process.env.ANVIL_TMUX_SOCKET || '/run/anvil/tmux.sock';
-const TOKEN_FILE = '/etc/anvil/client-token';
+const TMUX_SOCKET = process.env.ANVIL_TMUX_SOCKET || PATHS.socket;
+const TOKEN_FILE = PATHS.clientTokenFile;
 
 // Window class on X11 (WM_CLASS). The desktop entry's StartupWMClass must match it so the dock and
 // taskbar group the window with the Anvil launcher. Chromium reads it from the --class switch.
@@ -31,7 +33,18 @@ function readToken() {
   if (process.env.ANVIL_TOKEN) return process.env.ANVIL_TOKEN.trim();
   try { return fs.readFileSync(TOKEN_FILE, 'utf8').trim(); } catch { return ''; }
 }
-const TOKEN = readToken();
+let TOKEN = readToken();
+
+// Windows has no service that keeps the server running, so the app starts it when nothing answers, and waits a little for it.
+// An ANVIL_URL names a server somebody else looks after.
+async function startServer() {
+  if (process.platform !== 'win32' || process.env.ANVIL_URL) return;
+  const answers = () => fetch(`${BACKEND_URL}/api/health`, { signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false);
+  if (await answers()) return;
+  launchServer();
+  for (let i = 0; i < 40 && !(await answers()); i += 1) await new Promise((resolve) => setTimeout(resolve, 250));
+  TOKEN = readToken(); // the server writes it on its first start
+}
 
 let win = null;
 let shortcut = null;
@@ -282,7 +295,7 @@ ipcMain.handle('anvil:secret-copy', async (e, id) => {
 
 // Pop an agent's tmux session out into a real terminal window.
 ipcMain.handle('anvil:popout', (e, id, name) => {
-  if (!fromAppPage(e)) return false;
+  if (!fromAppPage(e) || process.platform === 'win32') return false; // there is no tmux to attach to on Windows
   if (typeof id !== 'string' || !/^[\w.-]+$/.test(id)) return false;
   const title = `Anvil: ${String(name || id).replace(/[^\w .-]/g, '')}`;
   try {
@@ -379,7 +392,8 @@ if (!app.requestSingleInstanceLock()) {
     win.show();
     win.focus();
   });
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    await startServer();
     setupPermissions();
     setupFrames();
     createWindow();

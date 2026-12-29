@@ -10,6 +10,7 @@ const permissions = require('./permissions');
 const { effortFor } = require('./effort');
 const { isLimitError } = require('./pm-failover');
 const { PM_MODELS } = require('./settings');
+const programs = require('./programs');
 
 const CODEX_PREFIX = 'codex/';
 const MAX_LINE = 300;
@@ -34,6 +35,7 @@ function checkModel(model) {
 // CODEX_HOME holds the Codex login; only the codex child ever sees it.
 function codexEnv(config) {
   return {
+    ...programs.baseEnv(),
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
     HOME: process.env.HOME || os.homedir(),
     ...(config.codexHome ? { CODEX_HOME: config.codexHome } : {}),
@@ -48,24 +50,29 @@ function codexHeadedEnv(config, agentId, hookToken) {
 }
 
 // One `-c` override per hook event: hooks.<Event>=[{hooks=[{type="command",command="<repo>/bin/anvil-hook <Event>"}]}].
-function hookOverrides(repoDir) {
+// Windows does not start a script by its first line, so there the command is node "<repo>/bin/anvil-hook" <Event>.
+function hookOverrides(repoDir, platform = process.platform) {
   const bin = path.join(repoDir, 'bin', 'anvil-hook');
-  return HEADED_HOOK_EVENTS.flatMap((ev) => ['-c', `hooks.${ev}=[{hooks=[{type="command",command="${bin} ${ev}"}]}]`]);
+  const start = platform === 'win32' ? `node "${programs.shellPath(bin, platform)}"` : bin;
+  return HEADED_HOOK_EVENTS.flatMap((ev) => ['-c', `hooks.${ev}=[{hooks=[{type="command",command=${JSON.stringify(`${start} ${ev}`)}}]}]`]);
 }
 
 // Codex asks "Trust this folder?" in a git folder it has not seen, and saves the answer in the shared CODEX_HOME config. An inline
 // `projects` override trusts the agent's own folder for this session only (nothing is saved). A path with a quote or backslash
 // gets no override (the question then shows in the agent's tab).
-function trustOverride(projectPath) {
-  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || /["\\\n]/.test(projectPath)) return [];
-  return ['-c', `projects={"${projectPath}"={trust_level="trusted"}}`];
+function trustOverride(projectPath, platform = process.platform) {
+  // A Windows path is full of backslashes, which JSON.stringify escapes the way TOML reads them.
+  const unusual = platform === 'win32' ? /["\n]/ : /["\\\n]/;
+  if (typeof projectPath !== 'string' || !path.isAbsolute(projectPath) || unusual.test(projectPath)) return [];
+  return ['-c', `projects={${JSON.stringify(projectPath)}={trust_level="trusted"}}`];
 }
 
 // Argv (program first) that starts a headed Codex agent in tmux, with the task (if any) as the positional prompt. The inner
 // `env -i` wipes everything tmux inherited (the server's own env may hold the real Anvil token) and passes back only the headed
 // set; the values come from the tmux session env, so nothing but the program and its flags sits on the command line.
+// On Windows the same is done by bin/anvil-clean-env.js.
 // --dangerously-bypass-hook-trust skips the "hooks need review" screen without saving trust into the shared CODEX_HOME.
-function codexHeadedArgv(bin, config, agent, task, perms = null) {
+function codexHeadedArgv(bin, config, agent, task, perms = null, platform = process.platform) {
   const names = Object.keys(codexHeadedEnv(config, agent.id, ''));
   // The shell switch from the permissions (server/permissions.js). Nothing extra when no switches are given (all on).
   const cx = perms ? permissions.workerCodexFlags(perms, { headless: false }) : { flags: [] };
@@ -77,10 +84,12 @@ function codexHeadedArgv(bin, config, agent, task, perms = null) {
     '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true',
     '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
     ...cx.flags,
-    ...trustOverride(agent.projectPath),
-    ...hookOverrides(config.repoDir),
+    ...trustOverride(agent.projectPath, platform),
+    ...hookOverrides(config.repoDir, platform),
     ...(task ? (task.startsWith('-') ? ['--', task] : [task]) : []),
   ];
+  // Windows has no sh or env: a small Node script does the same (bin/anvil-clean-env.js).
+  if (platform === 'win32') return [process.execPath, path.join(config.repoDir, 'bin', 'anvil-clean-env.js'), names.join(','), bin, ...flags];
   return ['/bin/sh', '-c', `exec env -i ${keep} "$0" "$@"`, bin, ...flags];
 }
 

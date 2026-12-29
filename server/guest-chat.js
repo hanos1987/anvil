@@ -87,6 +87,8 @@ const SQUASHED_WORDS = [
   ['~/', 'a file path'],
   ['/etc/anvil', 'a file path'],
   ['/var/lib/anvil', 'a file path'],
+  ['appdata\\', 'a file path'],
+  ['\\users\\', 'a file path'],
   ['/opt/anvil', 'a file path'],
   ['.ssh', 'a file path'],
   ['id_ed25519', 'a key file'],

@@ -15,7 +15,9 @@ const STAGES = ['installing', 'login', 'checking', 'done', 'failed'];
 
 // Why an attempt failed, in words for the terminal and the bar. The report file holds the key, never a text.
 const REASONS = {
-  'no-installer': (def, tool) => `The install needs ${tool}, which is not on this computer. On Ubuntu or Debian: sudo apt install ${tool}`,
+  'no-installer': (def, tool) => (process.platform === 'win32'
+    ? 'The install needs Windows PowerShell, which was not found on this computer.'
+    : `The install needs ${tool}, which is not on this computer. On Ubuntu or Debian: sudo apt install ${tool}`),
   'install-failed': (def) => `${def.name} was not installed. The terminal says why.`,
   'not-found': (def) => `The install ended, but the program ${def.bin} was not found.`,
   'login-failed': () => 'The sign-in did not finish. The terminal says why.',

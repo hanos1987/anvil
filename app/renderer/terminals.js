@@ -93,7 +93,7 @@
     stopBtn.addEventListener('click', () => stopAgent(cur));
     const closeBtn = A.el('button', { class: 'btn', title: 'Close this tab. The agent keeps running.' }, A.icon('x', 18), 'Close tab');
     closeBtn.addEventListener('click', () => tabApi.close(cur.id));
-    const h = header(agent, [popBtn, stopBtn, closeBtn, removeButton(() => cur)]);
+    const h = header(agent, [...(window.anvil.platform === 'win32' ? [] : [popBtn]), stopBtn, closeBtn, removeButton(() => cur)]);
     const el = A.el('div', { class: 'view agent-view term-view', dataset: { agent: agent.id } }, h.el, body, bar);
 
     // ---- choices: Claude's menu ----------------------------------------------------------------

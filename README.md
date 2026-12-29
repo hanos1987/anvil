@@ -32,13 +32,15 @@ Agents use up your plan's limits or API credit. Several working at once use it f
 |---|---|
 | Ubuntu 24.04 | Tested: a clean install, up to the sign-in screen |
 | Other Linux (Debian, Fedora, Arch) | Not tested |
-| Windows | Does not run natively |
+| Windows | Experimental, being tested. See [Windows](#windows) |
 | Windows with WSL2 | Not tested |
 | Mac | Not tested. There is no installer |
 
 A graphics card is not needed.
 
 ## Install
+
+These steps are for Linux. Windows has [its own](#windows).
 
 You need Node 22, git, tmux, curl and a C compiler. [INSTALL.md](INSTALL.md) section 1.1 has the commands for Ubuntu.
 
@@ -51,6 +53,50 @@ sudo ./scripts/install.sh
 ```
 
 The server runs as you, the user who typed `sudo`, not as root. Then open **Anvil** from the application menu.
+
+## Windows
+
+Windows support is experimental and still being tested. Anvil runs on Windows itself, without WSL. These steps are for a PC
+that has nothing installed yet. Type them in PowerShell.
+
+1. Install Node and Git:
+
+   ```
+   winget install OpenJS.NodeJS.LTS
+   winget install Git.Git
+   ```
+
+2. Close PowerShell and open it again, so that it finds both.
+3. Copy the HTTPS address from the green **Code** button on this page, then:
+
+   ```
+   git clone <clone URL> anvil
+   cd anvil
+   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+   ```
+
+4. Open **Anvil** from the Start menu.
+
+The install script does not ask for an administrator, though Windows may ask you to allow the Node and Git installs. Anvil
+runs from the folder you cloned, so keep that folder. Its data is in `%LOCALAPPDATA%\Anvil`. The script also sets the server
+to start when you sign in to Windows.
+
+**Update.** In the `anvil` folder, run these. The second one also restarts the server, so use it after any change to Anvil.
+
+```
+git pull
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+**Remove.** `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall` removes the shortcuts and stops the
+server. Your data stays.
+
+**Not on Windows:**
+
+- Desktop control and the shared browser.
+- A local model.
+- Voice. It is off, and we have not tested it.
+- Popping a terminal tab out into its own window.
 
 ## First run
 

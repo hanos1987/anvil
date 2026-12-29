@@ -2,11 +2,9 @@
 // Runs a carrier's CLI for the first run: finds it on PATH, runs its status and other short commands, and reads "signed in" from
 // the CLI's own answer. Used by the server (server/setup.js) and by the login tab's script (bin/anvil-connect). Credential files
 // are never read here: only the CLI's own output and exit codes.
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const { spawn } = require('child_process');
 const { CARRIERS } = require('./carrier-defs');
+const programs = require('./programs');
 
 const MAX_OUTPUT = 4000; // characters of CLI output kept (the newest ones), unless the caller asks for more
 
@@ -26,30 +24,16 @@ function signedInFrom(run) {
 }
 
 /**
- * Adds the folder the vendors' installers use (~/.local/bin) to the end of env.PATH when it is not there. Done before anything is
- * looked up, so a CLI installed while Anvil runs is found without a restart.
+ * Adds the folders the vendors' installers use (~/.local/bin, more on Windows: server/programs.js) to the end of env.PATH when
+ * they are not there. Done before anything is looked up, so a CLI installed while Anvil runs is found without a restart.
  */
 function addUserBin(env = process.env) {
-  const dir = path.join(os.homedir(), '.local', 'bin');
-  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
-  if (!dirs.includes(dir)) env.PATH = [...dirs, dir].join(path.delimiter);
+  programs.addUserBin(env);
 }
 
 /** The first program named bin on PATH (the file must be executable), or null. Reads PATH at the time of the call. */
-function findOnPath(bin, pathEnv = process.env.PATH || '') {
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const file = path.join(dir, bin);
-    try {
-      if (fs.statSync(file).isFile()) {
-        fs.accessSync(file, fs.constants.X_OK);
-        return file;
-      }
-    } catch {
-      // not in this folder
-    }
-  }
-  return null;
+function findOnPath(bin, pathEnv = programs.envValue(process.env, 'PATH') || '') {
+  return programs.findProgram(bin, { env: { ...process.env, PATH: pathEnv } });
 }
 
 /**
@@ -65,10 +49,12 @@ function runCommand(argv, opts = {}) {
     let out = '';
     let child;
     try {
-      child = spawn(argv[0], argv.slice(1), {
+      const how = programs.command(argv, { env: opts.env || process.env, direct: opts.input !== undefined });
+      child = spawn(how.file, how.args, {
         env: opts.env || process.env,
         stdio: [opts.input !== undefined ? 'pipe' : 'ignore', capture ? 'pipe' : 'ignore', withErr ? 'pipe' : 'ignore'],
         windowsHide: true,
+        ...how.options,
       });
     } catch {
       resolve({ code: 127, output: '' });

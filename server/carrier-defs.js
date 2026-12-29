@@ -12,6 +12,7 @@
 // The CLI ones also have:
 //   bin          the program
 //   install      the vendor's install command, as a bash command line
+//   windows      the vendor's Windows install command, as a PowerShell command line
 //   login        the sign-in command
 //   status       the CLI's own status command: exit code 0 and no "not signed in" words mean signed in
 //   key          the command that takes an API key on its stdin (only the carriers with a key option)
@@ -27,6 +28,7 @@ const CARRIERS = {
     flow: 'terminal',
     bin: 'claude',
     install: 'curl -fsSL https://claude.ai/install.sh | bash',
+    windows: 'irm https://claude.ai/install.ps1 | iex',
     login: ['claude', 'auth', 'login'],
     status: ['claude', 'auth', 'status'],
     models: { prefer: 'claude-sonnet-5-6' },
@@ -40,6 +42,7 @@ const CARRIERS = {
     flow: 'terminal',
     bin: 'codex',
     install: 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh',
+    windows: '$env:CODEX_NON_INTERACTIVE=1; irm https://chatgpt.com/codex/install.ps1 | iex',
     login: ['codex', 'login', '--device-auth'],
     status: ['codex', 'login', 'status'],
     key: ['codex', 'login', '--with-api-key'],
@@ -54,6 +57,7 @@ const CARRIERS = {
     flow: 'terminal',
     bin: 'agy',
     install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    windows: 'irm https://antigravity.google/cli/install.ps1 | iex',
     login: ['agy', 'login', '--no-browser'],
     status: ['agy', 'login', '--status'],
     models: { argv: ['agy', 'models'], format: 'lines', listNote: 'Listed by Antigravity for your sign-in.', prefer: 'agy/gemini-4-neon-high' },
@@ -72,6 +76,7 @@ const CARRIERS = {
     flow: 'terminal',
     bin: 'muse',
     install: 'curl -fsSL https://dev.meta.ai/install.sh | bash',
+    windows: 'irm https://dev.meta.ai/install.ps1 | iex',
     login: ['muse', 'login'],
     status: ['muse', 'exec', '--list-models'], // exit 1 signed out; `muse usage` does not answer for an API key
     key: ['muse', 'auth', 'set', '--api-key-stdin'],
@@ -89,4 +94,7 @@ const CARRIERS = {
 
 const isCli = (id) => Object.hasOwn(CARRIERS, id) && CARRIERS[id].flow === 'terminal';
 
-module.exports = { CARRIERS, isCli };
+/** The command that installs the CLI on this system. */
+const installCommand = (def, platform = process.platform) => (platform === 'win32' ? def.windows : def.install) || '';
+
+module.exports = { CARRIERS, isCli, installCommand };

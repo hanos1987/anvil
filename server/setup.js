@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const { carrierOf } = require('./carrier');
 const { ACCEPTED_PM_MODELS } = require('./settings');
 const { fingerprintOf } = require('./secretbox');
-const { CARRIERS, isCli } = require('./carrier-defs');
+const { CARRIERS, isCli, installCommand } = require('./carrier-defs');
 const { runCommand, findOnPath, isSignedIn } = require('./carrier-login');
 const connectTabs = require('./carrier-connect');
 const carrierModels = require('./carrier-models');
@@ -122,7 +122,7 @@ function create(ctx, opts = {}) {
       connected: st.connected,
       detail: st.detail,
       // The commands a click runs, shown before the click.
-      installCmd: def.install || '',
+      installCmd: installCommand(def),
       loginCmd: isCli(id) ? def.login.join(' ') : '',
       statusCmd: isCli(id) ? def.status.join(' ') : '',
     };
@@ -175,7 +175,7 @@ function create(ctx, opts = {}) {
       writeKeyFile(keyFile, key);
     } else if (Object.hasOwn(CARRIERS, carrier) && CARRIERS[carrier].key) {
       const def = CARRIERS[carrier];
-      if (!findOnPath(def.bin)) throw refuse(400, `${def.name} is not installed. Install it with: ${def.install}`);
+      if (!findOnPath(def.bin)) throw refuse(400, `${def.name} is not installed. Install it with: ${installCommand(def)}`);
       const run = await runCommand(def.key, { input: key, timeoutMs: 30000 });
       if (run.code !== 0) throw refuse(400, `${def.name} did not take the key (exit ${run.code})`);
       await modelLists.refresh(carrier);

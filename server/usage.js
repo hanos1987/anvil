@@ -7,6 +7,8 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
+const programs = require('./programs');
+const { PATHS } = require('./paths');
 
 const FETCH_MS = 10000;
 const LOCAL_MS = 2000;
@@ -407,14 +409,11 @@ function create(ctx, sources = {}) {
 
   // Whether a binary is on the PATH, or the configured path exists.
   function hasBin(bin) {
-    if (!bin) return false;
-    if (bin.includes('/')) return exists(bin);
-    const dirs = String(env.PATH || process.env.PATH || '').split(path.delimiter);
-    return dirs.some((dir) => dir && exists(path.join(dir, bin)));
+    return programs.findProgram(bin, { env: { ...env, PATH: programs.envValue(env, 'PATH') || process.env.PATH } }) !== null;
   }
 
   // Persisted agy usage file and agy binary path.
-  const agyUsageFile = src.agyUsageFile || path.join((ctx.config && ctx.config.home) || '/var/lib/anvil', 'agy-usage.json');
+  const agyUsageFile = src.agyUsageFile || path.join((ctx.config && ctx.config.home) || PATHS.data, 'agy-usage.json');
   const agyBin = src.agyBin !== null && src.agyBin !== undefined
     ? src.agyBin
     : ((ctx.config && ctx.config.agyBin) || (exists(path.join(os.homedir(), '.local', 'bin', 'agy')) ? path.join(os.homedir(), '.local', 'bin', 'agy') : 'agy'));

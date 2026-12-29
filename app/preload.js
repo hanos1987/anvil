@@ -10,13 +10,15 @@ contextBridge.exposeInMainWorld('anvil', {
   url: info.url,
   token: info.token,
   tokenFile: info.tokenFile,
+  platform: process.platform,
   http: (method, path, body) => ipcRenderer.invoke('anvil:http', { method, path, body }),
   // Raw bytes (an ArrayBuffer) with their Content-Type, for a video upload. Main sends them as they are.
   raw: (method, path, data, type) => ipcRenderer.invoke('anvil:http-raw', { method, path, data, type }),
   // Copies a key the PM handed over (secret_copy) to the clipboard in main; the value never comes back here.
   // Resolves { ok: true, fingerprint } or { status, error }.
   secretCopy: (id) => ipcRenderer.invoke('anvil:secret-copy', id),
-  popout: (id, name) => ipcRenderer.invoke('anvil:popout', id, name),
+  // Not on Windows: there is no tmux session a terminal window could attach to.
+  popout: process.platform === 'win32' ? undefined : (id, name) => ipcRenderer.invoke('anvil:popout', id, name),
   // Opens (or focuses) the Iteration Viewer's own window for one viewer id. Resolves true when it was sent.
   iterationPopout: (id) => ipcRenderer.invoke('anvil:iteration-popout', id),
   // Opens a folder in the system's file manager. Resolves '' on success, or the error text.

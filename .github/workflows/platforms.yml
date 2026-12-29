@@ -1,9 +1,11 @@
 # What of Anvil works on Linux, Windows and macOS. Each system runs test/platform/smoke.js, which puts a table of its checks on
-# the run's page. Windows and macOS are not supported yet, so checks fail there: that list is what this is for.
+# the run's page. Windows and macOS are being tested, so checks may fail there: that list is what this is for.
+# On Windows it also installs Anvil as the README says, and installs the real AI CLIs with their vendors' installers (no account,
+# nothing is signed in).
 #
 # It runs only on a push to the test/platforms branch, on GitHub's standard runners (free for a public repository; larger ones
 # are billed, so none is used here). It has no secrets, can only read the repository, and publishes nothing but its own results.
-# Those are public: the AI CLIs are stand-ins, and the logs hold no token.
+# Those are public: the logs hold no token, no link query and no one-time code.
 name: Platforms
 
 on:
@@ -21,7 +23,7 @@ jobs:
   smoke:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,10 +31,20 @@ jobs:
           # Linux has no screen on a runner, so the desktop app gets a virtual one.
           - os: ubuntu-24.04
             screen: xvfb-run -a -s '-screen 0 1600x1000x24'
+            node: 22
+            minutes: 35
+            checks: 25
+          # Node 26 is what `winget install OpenJS.NodeJS.LTS` in the README gives. The real installs take a while.
           - os: windows-2025
             screen: ''
+            node: 26
+            minutes: 110
+            checks: 80
           - os: macos-26
             screen: ''
+            node: 22
+            minutes: 35
+            checks: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,10 +52,10 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           package-manager-cache: false
 
-      # Anvil needs tmux today. Windows has none, and what fails there without it is part of the answer.
+      # Anvil needs tmux on Linux and macOS. On Windows it has its own stand-in for it.
       - name: Install tmux (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y tmux
@@ -55,8 +67,41 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: 1
 
       - name: Checks
-        timeout-minutes: 25
+        timeout-minutes: ${{ matrix.checks }}
         run: ${{ matrix.screen }} node test/platform/smoke.js --out "${{ runner.temp }}/platform-results"
+
+      # What keeps terminals running on Windows (server/sessions*.js), tested by itself so that its result is not lost among the rest.
+      - name: Terminal session tests (Windows)
+        if: ${{ runner.os == 'Windows' && !cancelled() }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          OUT: ${{ runner.temp }}/platform-results
+        run: |
+          mkdir -p "$OUT"
+          status=0
+          node --test --test-concurrency=1 --test-timeout=120000 --test-force-exit --test-reporter=tap test/sessions.test.js test/sessions-argv.test.js > "$OUT/session-tests.log" 2>&1 || status=$?
+          cat "$OUT/session-tests.log"
+          exit $status
+
+      # The unit tests were written for Linux, so on Windows they only report: the log and the counts go with the results.
+      # (`npm test` itself sets its two variables in a way Windows' shell does not read.)
+      - name: Unit tests (Windows, report only)
+        if: ${{ runner.os == 'Windows' && !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 20
+        shell: bash
+        env:
+          ANVIL_LOCAL_FILE: /nonexistent-anvil-local
+          ANVIL_CLAUDE2_DIR: /nonexistent-anvil-test
+          OUT: ${{ runner.temp }}/platform-results
+        run: |
+          mkdir -p "$OUT"
+          status=0
+          node --test --test-concurrency=1 --test-timeout=60000 --test-force-exit --test-reporter=tap test/*.test.js > "$OUT/npm-test.log" 2>&1 || status=$?
+          { echo '### Unit tests on Windows'; grep -E '^# (tests|pass|fail|cancelled|skipped) ' "$OUT/npm-test.log" || echo 'no counts: see npm-test.log'; } | tee "$OUT/npm-test-counts.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$OUT/npm-test-counts.txt"
+          exit $status
 
       - name: Keep the screenshot and the logs
         if: ${{ !cancelled() }}

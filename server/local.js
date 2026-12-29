@@ -1,15 +1,16 @@
 'use strict';
 // The local settings file: the owner's own values, kept on this machine and not in the code. The file is JSON, at
-// ANVIL_LOCAL_FILE or /etc/anvil/local.json. A fresh install has no file, so every value here falls back to a neutral default.
+// ANVIL_LOCAL_FILE or /etc/anvil/local.json (on Windows %LOCALAPPDATA%\Anvil\local.json). A fresh install has no file, so every value here falls back to a neutral default.
 // Keys: env (ANVIL_ settings, used only where the real environment does not set them), ownerName (the name the PM and the
 // labels use), promptsDir (the folder of the owner's prompt notes, see prompt-template.js), settingsDefaults (the defaults
 // of the settings, under the code defaults in settings.js), ownerPronouns (the owner's subject, object and possessive words,
 // he/him/his or she/her/her, for the prompt placeholders; they/them/their when not set). Keys starting with "_" are comments and are ignored.
 const fs = require('fs');
 const path = require('path');
+const { PATHS } = require('./paths');
 
-const DEFAULT_FILE = '/etc/anvil/local.json';
-const DEFAULT_PROMPTS_DIR = '/etc/anvil/prompts';
+const DEFAULT_FILE = PATHS.localFile;
+const DEFAULT_PROMPTS_DIR = PATHS.promptsDir;
 const KEYS = ['env', 'ownerName', 'promptsDir', 'settingsDefaults', 'ownerPronouns'];
 const NAME_MAX = 60;
 const PRONOUN_KEYS = ['subject', 'object', 'possessive'];

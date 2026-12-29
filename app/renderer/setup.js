@@ -352,7 +352,8 @@
 
   function folderControl(m, values) {
     const list = A.el('ul', { class: 'perm-folders', 'aria-labelledby': 'perm-' + m.id });
-    const input = A.el('input', { class: 'input', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: '/full/path/to/folder', 'aria-label': 'Folder path' });
+    const windows = window.anvil.platform === 'win32';
+    const input = A.el('input', { class: 'input', type: 'text', autocomplete: 'off', spellcheck: 'false', placeholder: windows ? 'C:\\full\\path\\to\\folder' : '/full/path/to/folder', 'aria-label': 'Folder path' });
     const err = A.el('p', { class: 'setup-msg is-error hidden', role: 'alert' });
     const paint = () => {
       const items = Array.isArray(values[m.id]) ? values[m.id] : (values[m.id] = []);
@@ -365,7 +366,7 @@
       e.preventDefault();
       const p = input.value.trim();
       if (!p) return;
-      if (!p.startsWith('/')) { err.textContent = 'Use the full path, starting with /.'; err.classList.remove('hidden'); return; }
+      if (!(windows ? /^([a-z]:[\\/]|\\\\)/i.test(p) : p.startsWith('/'))) { err.textContent = `Use the full path, starting with ${windows ? 'a drive such as C:\\' : '/'}.`; err.classList.remove('hidden'); return; }
       err.classList.add('hidden');
       if (!values[m.id].includes(p)) values[m.id].push(p);
       input.value = '';

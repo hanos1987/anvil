@@ -14,7 +14,6 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
-const { spawn } = require('child_process');
 const { sizeText } = require('./files');
 const events = require('./events');
 const chatOwner = require('./chat-owner');
@@ -28,6 +27,8 @@ const promptTemplate = require('./prompt-template');
 const permissions = require('./permissions');
 const failover = require('./pm-failover');
 const museRun = require('./agent-muse');
+const programs = require('./programs');
+const { PATHS } = require('./paths');
 const { parseAgyQuotaReset } = require('./usage');
 const { ownerName } = require('./local');
 const { normalizeEntries } = require('./roles');
@@ -89,29 +90,9 @@ const isMuseModel = (m) => String(m || '').startsWith(museRun.MUSE_PREFIX);
 // The local model (local/...): one opencode run per turn, like the opencode models, once its server is woken (startLocal).
 const LOCAL_PREFIX = 'local/';
 const isLocalModel = (m) => String(m || '').startsWith(LOCAL_PREFIX);
-// A program can be run: a path with a slash must be an executable file, a bare name must be on PATH.
+// A program can be run: a path with a slash must be an executable file, a bare name must be on PATH (server/programs.js).
 function runnable(bin) {
-  if (bin.includes('/')) {
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue;
-    try {
-      const file = path.join(dir, bin);
-      if (fs.statSync(file).isFile()) {
-        fs.accessSync(file, fs.constants.X_OK);
-        return true;
-      }
-    } catch {
-      // not in this folder
-    }
-  }
-  return false;
+  return programs.findProgram(bin) !== null;
 }
 // The context and output limits opencode is told for the local model: the same numbers its server starts with.
 const LOCAL_CONTEXT = 65536;
@@ -372,15 +353,19 @@ const GUEST_PREFACE = '[Note: the previous turn(s) were from an untrusted guest.
 // Read rules the PM may not use, whatever else it may do. The folders the PM reads by path (images, files, docs, desktop shots,
 // pm) stay open: only the token, the settings and the guest data under the data folder are closed. The data folder is the
 // configured one, and also the default one, so the rules hold on either layout.
-const DEFAULT_HOME = '/var/lib/anvil';
+const DEFAULT_HOME = PATHS.data;
 const SECRET_HOME_FILES = ['mcp.json', 'guest/**', 'settings*.json', 'agents/**'];
 // Under the Claude Code folder of the user Anvil runs as: the login, the settings, the chat history and the session
 // transcripts. The CLI reads these itself, so the rules only stop the PM's own file reads.
 const SECRET_CLAUDE_FILES = ['.credentials.json', 'settings*', 'history.jsonl', 'projects/**'];
 // Fixed system secrets: the server token folder, the user's SSH keys, and the process table (environment variables).
-// The user's folders are taken from the home directory Anvil runs with (the same paths for root).
-const [SSH_DIR, CONFIG_DIR, CLAUDE_JSON] = ['.ssh/**', '.config/**', '.claude.json'].map((p) => `/${path.join(os.homedir(), p)}`);
-const SYSTEM_SECRET_PATHS = ['//etc/anvil/**', SSH_DIR, '//proc/**', CONFIG_DIR, CLAUDE_JSON];
+// The user's folders are taken from the home directory Anvil runs with (the same paths for root). On Windows the server's
+// token files and settings sit in the Anvil folder itself, next to the data folder.
+const [SSH_DIR, CONFIG_DIR, CLAUDE_JSON] = ['.ssh/**', '.config/**', '.claude.json'].map((p) => programs.rulePath(path.join(os.homedir(), p)));
+const ANVIL_SECRETS = programs.WINDOWS
+  ? [PATHS.tokenFile, PATHS.clientTokenFile, PATHS.localFile, path.join(PATHS.promptsDir, '**'), path.join(PATHS.run, '**')].map((p) => programs.rulePath(p))
+  : [programs.rulePath(path.join(PATHS.config, '**'))];
+const SYSTEM_SECRET_PATHS = [...ANVIL_SECRETS, SSH_DIR, ...(programs.WINDOWS ? [] : ['//proc/**']), CONFIG_DIR, CLAUDE_JSON];
 
 /**
  * A short line for a guest's name or a doc title in the header of a guest turn: control characters, square brackets,
@@ -433,7 +418,7 @@ function shQuote(word) {
  * crash) exits 2, which is the one exit code that blocks a tool call in claude. The gate's own deny answer is JSON on stdout.
  */
 function gateCommand(node, script) {
-  return `${shQuote(node)} ${shQuote(script)} || exit 2`;
+  return `${shQuote(programs.shellPath(node))} ${shQuote(programs.shellPath(script))} || exit 2`;
 }
 
 /**
@@ -448,10 +433,10 @@ function denyReadRules(home, claude2Dir = DEFAULT_CLAUDE2_DIR) {
   // The second Claude account's folder gets the same rules as the main one, plus its own account file.
   const c2 = path.resolve(claude2Dir);
   const claude2Rules = [...SECRET_CLAUDE_FILES.map((p) => `${c2}/${p}`), `${c2}/.claude.json`];
-  const absolute = [...homeRules, ...claudeRules, ...claude2Rules].map((p) => `/${p}`);
+  const absolute = [...homeRules, ...claudeRules, ...claude2Rules].map((p) => programs.rulePath(p));
   // The user's own config folder and Claude's account file, under the home directory the PM runs with.
   const userHome = os.homedir();
-  const userRules = [`${userHome}/.config/**`, `${userHome}/.claude.json`].map((p) => `/${p}`);
+  const userRules = [`${userHome}/.config/**`, `${userHome}/.claude.json`].map((p) => programs.rulePath(p));
   return [...new Set([...absolute, ...userRules, ...SYSTEM_SECRET_PATHS])].map((p) => `Read(${p})`);
 }
 
@@ -465,7 +450,7 @@ function projectDenyReadRules(home, project, others = []) {
   const homes = [...new Set([path.resolve(home), DEFAULT_HOME])];
   const otherDirs = others.filter((o) => typeof o === 'string' && o !== '' && o !== project && !/[/\\]/.test(o));
   const rules = homes.flatMap((h) => [`${h}/pm/**`, `${h}/**/mcp.json`, ...otherDirs.map((o) => `${h}/ppm/${o}/**`)]);
-  return [...new Set(rules.map((p) => `Read(/${p})`))];
+  return [...new Set(rules.map((p) => `Read(${programs.rulePath(p)})`))];
 }
 
 /**
@@ -1197,7 +1182,7 @@ function create(ctx, opts = {}) {
     if (proxy.active) log(`pm: claude via headroom proxy ${proxyUrl}`);
     else if (proxy.reason) log(`pm: headroom proxy ${proxyUrl} is down, using the direct API`);
 
-    const child = spawn(config.claudeBin, buildArgs(), {
+    const child = programs.spawn(config.claudeBin, buildArgs(), {
       cwd: pmDir,
       // The PM's own token: the hook and the Anvil tools use it, and the HTTP guard refuses it on the routes it may not use.
       // CLAUDE_CONFIG_DIR is set for a Claude 2 model only (claudeEnvFor).
@@ -1560,7 +1545,7 @@ function create(ctx, opts = {}) {
     const spawnOpts = codex || muse
       ? { cwd: codexWorkDir(), env: muse ? { ...museRun.museEnv(), ANVIL_HOME: config.home } : codexEnv(), stdio: ['ignore', 'pipe', 'pipe'] }
       : { cwd: pmDir, env: { ...process.env, ...memoryEnv(), ...localEnv }, stdio: ['ignore', 'pipe', 'pipe'] };
-    const child = spawn(bin, args, spawnOpts);
+    const child = programs.spawn(bin, args, spawnOpts);
     proc = child;
     clearOcTurnTimer();
     ocTurnTimer = setTimeout(ocTurnTimeout, ctx.ocTurnMs || OC_TURN_MS);
@@ -1855,6 +1840,7 @@ function create(ctx, opts = {}) {
   /** The env a Codex turn gets: only what the CLI needs, never the server's own env (it may hold secrets). */
   function codexEnv() {
     return {
+      ...programs.baseEnv(),
       PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
       HOME: process.env.HOME || os.homedir(),
       ...(config.codexHome ? { CODEX_HOME: config.codexHome } : {}),
@@ -2017,17 +2003,7 @@ function create(ctx, opts = {}) {
 
   /** Whether a command exists: a path that can run, or a name found on the PATH. */
   function hasBin(bin) {
-    const can = (file) => {
-      try {
-        fs.accessSync(file, fs.constants.X_OK);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (!bin) return false;
-    if (bin.includes('/')) return can(bin);
-    return String(process.env.PATH || '').split(path.delimiter).some((dir) => dir && can(path.join(dir, bin)));
+    return programs.findProgram(bin) !== null;
   }
 
   /**

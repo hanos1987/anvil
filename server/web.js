@@ -11,9 +11,10 @@ const zlib = require('zlib');
 const { promisify } = require('util');
 const { execFile } = require('child_process');
 const { WebSocket, WebSocketServer } = require('ws');
+const { PATHS } = require('./paths');
 
-const DEFAULT_CONFIG = '/etc/anvil/web.json';
-const DEFAULT_MASTER_FILE = '/etc/anvil/client-token';
+const DEFAULT_CONFIG = PATHS.webFile;
+const DEFAULT_MASTER_FILE = PATHS.clientTokenFile;
 const DEFAULT_BACKEND = 'http://127.0.0.1:11460';
 // The site addresses (ANVIL_PROXY_ORIGIN, ANVIL_TAILSCALE_ORIGIN, or the config file's origin) have no default: a listener
 // with no address refuses its requests (see proxyGate and tailscaleGate).

@@ -324,7 +324,7 @@ async function start(overrides = {}) {
   // Open tabs, saved on the server so every device sees the same list. Made here, so it exists before any route runs.
   ctx.tabs = require('./tabs').create(ctx);
   ctx.projects = require('./projects').create(ctx);
-  ctx.tmux = require('./tmux').create(ctx);
+  ctx.tmux = require('./sessions').create(ctx); // tmux, or holder processes where there is none
   ctx.agents = require('./agents').create(ctx);
   ctx.terminals = require('./terminals').create(ctx);
   ctx.voice = config.voiceEnabled ? loadPart('voice', ctx, voiceOff) : voiceOff();

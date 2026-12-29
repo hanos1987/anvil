@@ -51,10 +51,14 @@
   async function diagnose() {
     if (window.anvil.web) return diagnoseWeb();
     const title = A.$('#down-title'), text = A.$('#down-text'), cmd = A.$('#down-cmd');
+    // Windows has no service: the install script (re)starts the server, and it writes its own log.
+    const windows = window.anvil.platform === 'win32';
+    const reinstall = 'powershell -ExecutionPolicy Bypass -File scripts\\install.ps1 (from the Anvil folder)';
+    const logCmd = windows ? 'Get-Content -Tail 30 $env:LOCALAPPDATA\\Anvil\\logs\\server.log' : 'sudo journalctl -u anvil -n 30';
     if (!A.token) {
       title.textContent = 'Anvil cannot read its access token';
       text.textContent = `The app needs the token file ${window.anvil.tokenFile || '/etc/anvil/client-token'}. Run the installer again, then reopen Anvil:`;
-      cmd.textContent = 'sudo ./scripts/install.sh (from the Anvil folder)';
+      cmd.textContent = windows ? reinstall : 'sudo ./scripts/install.sh (from the Anvil folder)';
       return;
     }
     try {
@@ -62,23 +66,23 @@
     } catch {
       title.textContent = "Anvil server isn't running";
       text.textContent = 'Start it with:';
-      cmd.textContent = 'sudo systemctl start anvil';
+      cmd.textContent = windows ? reinstall : 'sudo systemctl start anvil';
       return;
     }
     try {
       await A.get('/api/settings');
       title.textContent = 'Connecting to the Anvil server...';
       text.textContent = 'The server is up; waiting for the live connection.';
-      cmd.textContent = 'sudo journalctl -u anvil -n 30';
+      cmd.textContent = logCmd;
     } catch (err) {
       if (err.status === 401) {
         title.textContent = 'The Anvil server rejected the access token';
         text.textContent = `The token in ${window.anvil.tokenFile || '/etc/anvil/client-token'} does not match the server's. Restart the server so the files match, then reopen Anvil:`;
-        cmd.textContent = 'sudo systemctl restart anvil';
+        cmd.textContent = windows ? reinstall : 'sudo systemctl restart anvil';
       } else {
         title.textContent = 'The Anvil server is not answering properly';
         text.textContent = 'It is running but returned an error: ' + err.message;
-        cmd.textContent = 'sudo journalctl -u anvil -n 30';
+        cmd.textContent = logCmd;
       }
     }
   }

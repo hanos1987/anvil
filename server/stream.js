@@ -12,6 +12,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { PATHS } = require('./paths');
 const dns = require('dns');
 const http = require('http');
 const https = require('https');
@@ -597,7 +598,7 @@ function create(ctx, opts = {}) {
   const chromeBin = opts.chromeBin || config.streamChrome || '/usr/bin/google-chrome';
   const defaultLocal = opts.allowLocal !== undefined ? !!opts.allowLocal : !!config.streamAllowLocal;
   // The browser's own folders in the Anvil data folder: its home, and its profile (never the owner's).
-  const home = config.home || '/var/lib/anvil';
+  const home = config.home || PATHS.data;
   const streamHome = path.join(home, 'stream-home');
   const profileDir = path.join(home, 'stream-profile');
   // The real engine's own profile, never shared with the fast browser.

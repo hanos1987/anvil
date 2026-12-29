@@ -45,7 +45,8 @@ const MARK_MAX_PIXELS = 16000000;
 // The tools that draw an SVG (on stdin) to a PNG (on stdout), in the order they are tried.
 const MARK_RENDERERS = [
   { cmd: 'rsvg-convert', args: ['-f', 'png'] },
-  { cmd: 'convert', args: ['svg:-', 'png:-'] },
+  // Windows has a convert.exe of its own, which changes a disk's file system.
+  ...(process.platform === 'win32' ? [] : [{ cmd: 'convert', args: ['svg:-', 'png:-'] }]),
 ];
 const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 // What a video block costs on the export page beyond its base64 data: the tag, and a little room for the caption's escapes.

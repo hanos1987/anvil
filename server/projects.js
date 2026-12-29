@@ -26,8 +26,9 @@ function fail(status, message) {
 }
 
 // Claude Code's folder name for a project: every "/" and "." becomes "-". /opt/block-games -> -opt-block-games
-function claudeSlug(dir) {
-  return String(dir).replace(/[/.]/g, '-');
+// On Windows every character that is not a letter or a digit does: C:\Users\a -> C--Users-a
+function claudeSlug(dir, platform = process.platform) {
+  return String(dir).replace(platform === 'win32' ? /[^a-zA-Z0-9]/g : /[/.]/g, '-');
 }
 
 // "1.2 GB", "340 KB", "0 B".

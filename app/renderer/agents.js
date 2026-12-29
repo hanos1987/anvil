@@ -506,7 +506,8 @@
         req = A.post('/api/projects', { name: n, description: desc.value.trim() || undefined });
       } else {
         const p = path.value.trim();
-        if (!p.startsWith('/')) { err.textContent = 'Enter the full path, starting with /.'; return err.classList.remove('hidden'); }
+        const windows = window.anvil.platform === 'win32';
+        if (!(windows ? /^([a-z]:[\\/]|\\\\)/i.test(p) : p.startsWith('/'))) { err.textContent = `Enter the full path, starting with ${windows ? 'a drive such as C:\\' : '/'}.`; return err.classList.remove('hidden'); }
         req = A.post('/api/projects/add', { path: p });
       }
       go.disabled = true;

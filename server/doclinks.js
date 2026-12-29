@@ -9,6 +9,7 @@ const { normalizeRole } = require('./roles');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { PATHS } = require('./paths');
 const crypto = require('crypto');
 const store = require('./store');
 const config = require('./config');
@@ -37,7 +38,9 @@ const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const VIDEO_EXT = new Set(['.mp4', '.webm']);
 const MEDIA_EXT = new Set([...IMAGE_EXT, ...VIDEO_EXT]);
 // Folders nobody may link, nor anything under them. The filesystem root is refused on its own, below.
-const SYSTEM_DIRS = ['/etc', '/proc', '/sys', '/dev', '/boot', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/var', '/run'];
+const SYSTEM_DIRS = process.platform === 'win32'
+  ? [process.env.SystemRoot || 'C:\\Windows', process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramData, PATHS.root].filter(Boolean)
+  : ['/etc', '/proc', '/sys', '/dev', '/boot', '/usr', '/bin', '/sbin', '/lib', '/lib64', '/var', '/run'];
 const URL_RE = /https?:\/\/[^\s<>"'`]+/g;
 const TRAILING_RE = /[.,;:!?)\]}]+$/;
 
@@ -54,6 +57,8 @@ class Reply {
 
 /** True when child is dir itself or something inside it (both are real paths). */
 function within(child, dir) {
+  // Windows does not tell C:\Windows from c:\windows.
+  if (process.platform === 'win32') [child, dir] = [child.toLowerCase(), dir.toLowerCase()];
   return child === dir || child.startsWith(dir + path.sep);
 }
 

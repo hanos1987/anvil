@@ -10,13 +10,14 @@ require('../server/local').applyEnv();
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const { PATHS } = require('../server/paths');
 
 // Worker agents run without Anvil MCP: exit before reading mcp.json so they never get the PM's tools or token.
 if (process.env.ANVIL_NO_MCP === '1' || process.env.ANVIL_AGENT_ID) {
   process.exit(1);
 }
 
-const home = process.env.ANVIL_HOME || '/var/lib/anvil';
+const home = process.env.ANVIL_HOME || PATHS.data;
 const file = path.join(home, 'mcp.json');
 
 let env;

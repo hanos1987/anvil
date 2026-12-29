@@ -8,6 +8,8 @@
 // when a check failed or could not run.
 // Everything happens in a new temp folder: the home folder, Anvil's data, the project and the tmux socket. The AI CLIs are
 // stand-ins (stand-in.js). Only `npm ci` writes to this checkout.
+// On Windows the checks of windows.js follow. Those are not contained: they install Anvil for the user who runs them, as the
+// README says, and install the real AI CLIs, so they are for a throwaway machine such as a CI runner.
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -126,10 +128,12 @@ function freePort() {
 }
 
 // One JSON request to the server. An answer that is not 2xx throws with the server's own words.
-async function api(method, route, body) {
-  const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+const api = (method, route, body) => request(port, TOKEN, method, route, body);
+
+async function request(at, token, method, route, body) {
+  const res = await fetch(`http://127.0.0.1:${at}${route}`, {
     method,
-    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(WAIT_MS),
   });
@@ -199,26 +203,32 @@ const notRun = (why) => Object.assign(new Error(why), { notRun: true });
 
 // Opens a terminal the way Anvil's page does, types a command and waits for its answer. Returns the text on the terminal, which
 // is also saved under the name given.
-async function runInTerminal(agentId, command, answer, saveAs) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/term/${encodeURIComponent(agentId)}?cols=120&rows=40&token=${TOKEN}`);
+// Attaches to a terminal the way Anvil's page does. Gives { text, closed, send, close }: text() is all it has shown so far.
+function openTerminal(at, token, agentId, cols) {
+  const ws = new WebSocket(`ws://127.0.0.1:${at}/term/${encodeURIComponent(agentId)}?cols=${cols}&rows=40&token=${token}`);
   let text = '';
   let closed = '';
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => { text += typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString('utf8'); };
   ws.onclose = (e) => { closed = `the terminal closed: ${e.code} ${e.reason}`; };
+  return { text: () => plain(text), closed: () => closed, send: (data) => ws.send(JSON.stringify({ type: 'input', data })), close: () => ws.close() };
+}
+
+async function runInTerminal(agentId, command, answer, saveAs) {
+  const terminal = openTerminal(port, TOKEN, agentId, 120);
   const shows = (words) => until(`"${words}" on the terminal`, () => {
-    if (plain(text).includes(words)) return true;
-    if (closed) throw new Error(closed);
+    if (terminal.text().includes(words)) return true;
+    if (terminal.closed()) throw new Error(terminal.closed());
     return false;
   });
   try {
     await shows('stand-in shell ready');
-    ws.send(JSON.stringify({ type: 'input', data: `${command}\r` }));
+    terminal.send(`${command}\r`);
     await shows(answer);
-    return plain(text);
+    return terminal.text();
   } finally {
-    save(saveAs, plain(text));
-    ws.close();
+    save(saveAs, terminal.text());
+    terminal.close();
   }
 }
 
@@ -258,7 +268,10 @@ function install() {
   const run = spawnSync('npm ci --foreground-scripts --no-audit --no-fund', { cwd: ROOT, env: cleanEnv(), shell: true, stdio: ['ignore', fd, fd], timeout: INSTALL_MS });
   fs.closeSync(fd);
   if (run.status !== 0) throw new Error(`npm ci failed (${run.error ? run.error.message : `code ${run.status}`})\n${lastLines(fs.readFileSync(log, 'utf8'), 12)}`);
-  return 'npm ci';
+  // On a newer Node, Electron's own download step can end early and still report success. The installers run this too.
+  const unpack = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'electron-unpack.js')], { cwd: ROOT, env: cleanEnv(), encoding: 'utf8', timeout: INSTALL_MS });
+  if (unpack.status !== 0) throw new Error(`Electron could not be unpacked\n${lastLines(`${unpack.stdout}\n${unpack.stderr}`, 8)}`);
+  return unpack.stdout.trim() ? `npm ci; ${unpack.stdout.trim()}` : 'npm ci';
 }
 
 function pty() {
@@ -377,6 +390,62 @@ async function agentSurvives() {
   return 'the same agent answered again, with its earlier answers still there';
 }
 
+// The Project Manager answers a message, the MCP server named in the config it was given lists Anvil's tools, and the hook
+// command that guards its tool calls runs and lets one through.
+async function projectManager() {
+  await needServer();
+  needStandIns();
+  await api('POST', '/api/pm/send', { text: 'platform check' });
+  await until('the Project Manager\'s answer', async () => (await api('GET', '/api/state')).transcript.some((e) => String(e.text).includes('PM heard: platform check')), 60 * 1000);
+
+  const { command, args, env } = JSON.parse(fs.readFileSync(path.join(dir.data, 'mcp.json'), 'utf8')).mcpServers.anvil;
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+  const transport = new StdioClientTransport({ command, args, env: { ...serverEnv(), ...env }, stderr: 'pipe' });
+  let said = '';
+  transport.stderr?.on('data', (chunk) => { said += chunk; });
+  const client = new Client({ name: 'platform-check', version: '1' });
+  let tools;
+  try {
+    await client.connect(transport);
+    tools = (await client.listTools()).tools.map((t) => t.name);
+  } catch (e) {
+    throw new Error(`the MCP server did not start: ${e.message}\n${lastLines(said, 8)}`);
+  } finally {
+    await client.close().catch(() => {});
+  }
+  for (const name of ['start_agent', 'list_projects']) if (!tools.includes(name)) throw new Error(`the MCP server does not list ${name}: ${tools.join(', ')}`);
+
+  // The stand-in writes what it was started with in the PM's folder.
+  const last = (name) => JSON.parse(fs.readFileSync(path.join(dir.data, 'pm', name), 'utf8').trim().split('\n').pop());
+  const argv = last('launches.jsonl');
+  const hook = JSON.parse(argv[argv.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;
+  // claude runs hook commands in Git Bash on Windows.
+  const shell = WINDOWS ? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Git', 'bin', 'bash.exe') : '/bin/sh';
+  const run = await runProgram(shell, ['-c', hook], { env: { ...serverEnv(), ...last('launch-env.jsonl') }, input: JSON.stringify({ tool_name: 'mcp__anvil__list_projects', tool_input: {} }) });
+  if (run.status !== 0 || run.stdout.trim()) throw new Error(`the tool gate hook did not let a tool call through (exit ${run.status})\n${lastLines(`${run.stdout}\n${run.stderr}`, 8)}`);
+  return `it answered, its MCP server lists ${tools.length} tools, and its tool gate hook ran`;
+}
+
+// Runs a program without blocking this process, so the server stays reachable and time limits still work.
+function runProgram(file, args, { env, input, ms = 60 * 1000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(file, args, { env, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill(), ms);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => { stderr += e.message; });
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      resolve({ status, stdout, stderr });
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
 const CHECKS = [
   ['install', 'Clean install', install, INSTALL_MS + 5000],
   ['pty', 'The native terminal module works', pty],
@@ -388,13 +457,25 @@ const CHECKS = [
   ['restart', 'The server restarts', restart],
   ['terminal-survives', 'The terminal tab survives the restart', terminalSurvives],
   ['agent-survives', 'The terminal agent survives the restart', agentSurvives],
+  ['pm', 'The Project Manager answers and has its tools', projectManager],
 ];
+let windows = null; // the Windows checks and their clean-up (windows.js)
+if (WINDOWS) {
+  windows = require('./windows')({
+    ROOT, outDir, dir, sleep, lastLines, save, until, request, openTerminal, runProgram, notRun,
+    stopTestServer: stopEverything,
+  });
+  CHECKS.push(...windows.checks);
+}
 
 // ---- results ------------------------------------------------------------------------------------
 
 // Everything saved or printed goes through here: the results are public. The token is only good for this run's server, and it is
 // taken out all the same, as is any other long hex text (the server makes tokens of that shape for the PM and the agents).
-const clean = (text) => String(text).replaceAll(TOKEN, '[token]').replace(/\b[0-9a-f]{40,}\b/gi, '[hex removed]');
+// The real sign-ins print links and one-time codes: the query of every link and anything shaped like a code go too.
+const clean = (text) => String(text).replaceAll(TOKEN, '[token]').replace(/\b[0-9a-f]{40,}\b/gi, '[hex removed]')
+  .replace(/(https?:\/\/[^\s"'<>?#|]+)[?#][^\s"'<>|]*/g, '$1?[removed]')
+  .replace(/\b[A-Z0-9]{4,5}-[A-Z0-9]{4,6}\b/g, '[code]');
 
 function save(name, text) {
   fs.mkdirSync(outDir, { recursive: true });
@@ -426,7 +507,7 @@ async function runCheck([name, title, fn, ms = CHECK_MS]) {
   return row;
 }
 
-function writeSummary(rows) {
+function writeSummary(rows, final) {
   const cell = (text) => clean(plain(text)).replace(/[|<>&`\\]/g, (c) => `&#${c.charCodeAt(0)};`).replace(/\r?\n/g, '<br>');
   const text = [
     `### ${process.platform} ${process.arch}, ${os.release()}, Node ${process.versions.node}`,
@@ -437,15 +518,20 @@ function writeSummary(rows) {
     '',
   ].join('\n');
   save('summary.md', text);
-  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
+  if (final && process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-// Ends everything the checks started, and removes the work folder. Nothing here can change the result.
-async function cleanUp() {
+// Stops the test server's agents and tabs, then the server.
+async function stopEverything() {
   if (serverUp) {
     for (const id of Object.values(made).filter(Boolean)) await api('POST', `/api/agents/${id}/stop`).catch(() => {});
   }
   await stopServer();
+}
+
+// Ends everything the checks started, and removes the work folder. Nothing here can change the result.
+async function cleanUp() {
+  await stopEverything();
   if (!WINDOWS) spawnSync('tmux', ['-S', socket, 'kill-server'], { stdio: 'ignore' });
   for (const name of fs.readdirSync(dir.logs)) save(name, fs.readFileSync(path.join(dir.logs, name), 'utf8'));
   try {
@@ -466,8 +552,12 @@ async function main() {
     standInsError = e.message;
   }
   const rows = [];
-  for (const check of CHECKS) rows.push(await runCheck(check));
-  writeSummary(rows);
+  for (const check of CHECKS) {
+    rows.push(await runCheck(check));
+    writeSummary(rows, false); // a step that runs out of time still leaves what was found
+  }
+  writeSummary(rows, true);
+  await windows?.cleanUp().catch((e) => console.log(`clean up: ${e.message}`));
   await cleanUp();
   const bad = rows.filter((r) => r.result === 'FAIL' || r.result === 'not run').length;
   console.log(`\n${rows.filter((r) => r.result === 'pass').length} passed, ${bad} failed or not run. Results: ${outDir}`);

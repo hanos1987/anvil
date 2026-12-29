@@ -64,6 +64,61 @@ function screenKey(screen) {
   return box === null ? screen : box;
 }
 
+// sendText over any session layer (this file, and server/sessions-holder.js). Needs { paste, capture, sendKeys }.
+function textSender({ paste, capture, sendKeys }) {
+  // Waits until the paste has landed: two captures in a row match, after at least settleMinMs. Gives up after settleMaxMs.
+  async function waitForPaste(name, t) {
+    const started = Date.now();
+    let last = screenKey(await capture(name));
+    for (;;) {
+      await sleep(t.pollMs);
+      const key = screenKey(await capture(name));
+      const waited = Date.now() - started;
+      if ((waited >= t.settleMinMs && key === last) || waited >= t.settleMaxMs) return;
+      last = key;
+    }
+  }
+
+  // After an Enter, polls the box until it is empty or checkMs has passed. Returns the text last seen,
+  // or null when the box is no longer on screen.
+  async function boxAfterEnter(name, t) {
+    const end = Date.now() + t.checkMs;
+    let box = '';
+    do {
+      await sleep(t.pollMs);
+      box = promptBoxText(await capture(name));
+      if (box === '' || box === null) return box;
+    } while (Date.now() < end);
+    return box;
+  }
+
+  // Types text into the session as one bracketed paste, then presses Enter. If the input box is on screen, checks
+  // that Enter cleared it, and presses Enter again (ENTER_TRIES in all) while the text is still there.
+  // If the text is still in the box after the last try, throws an error with `unsent` set.
+  // With no box on screen (an unknown screen) there is nothing to check: one Enter, as before.
+  async function sendText(name, text, timing = {}) {
+    const t = { ...TIMING, ...timing };
+    await paste(name, String(text));
+    await waitForPaste(name, t);
+    if (promptBoxText(await capture(name)) === null) {
+      if (t.enterDelayMs > 0) await sleep(t.enterDelayMs);
+      await sendKeys(name, 'Enter');
+      return;
+    }
+    for (let tries = 1; tries <= ENTER_TRIES; tries++) {
+      await sendKeys(name, 'Enter');
+      const left = await boxAfterEnter(name, t);
+      // Empty, or gone from the screen (cannot be checked any more): the message went in.
+      if (left === '' || left === null) return;
+    }
+    const err = new Error(`message left unsent in the prompt box after ${ENTER_TRIES} tries`);
+    err.unsent = true;
+    throw err;
+  }
+
+  return sendText;
+}
+
 // Creates the tmux wrapper for ctx.config.tmuxSocket. Uses ctx.config.env for every call.
 function create(ctx) {
   const sock = ctx.config.tmuxSocket;
@@ -145,57 +200,14 @@ function create(ctx) {
     return tmux(['send-keys', '-t', name, ...keys]);
   }
 
-  // Waits until the paste has landed: two captures in a row match, after at least settleMinMs. Gives up after settleMaxMs.
-  async function waitForPaste(name, t) {
-    const started = Date.now();
-    let last = screenKey(await capture(name));
-    for (;;) {
-      await sleep(t.pollMs);
-      const key = screenKey(await capture(name));
-      const waited = Date.now() - started;
-      if ((waited >= t.settleMinMs && key === last) || waited >= t.settleMaxMs) return;
-      last = key;
-    }
-  }
-
-  // After an Enter, polls the box until it is empty or checkMs has passed. Returns the text last seen,
-  // or null when the box is no longer on screen.
-  async function boxAfterEnter(name, t) {
-    const end = Date.now() + t.checkMs;
-    let box = '';
-    do {
-      await sleep(t.pollMs);
-      box = promptBoxText(await capture(name));
-      if (box === '' || box === null) return box;
-    } while (Date.now() < end);
-    return box;
-  }
-
-  // Types text into the session as one bracketed paste, then presses Enter. If the input box is on screen, checks
-  // that Enter cleared it, and presses Enter again (ENTER_TRIES in all) while the text is still there.
-  // If the text is still in the box after the last try, throws an error with `unsent` set.
-  // With no box on screen (an unknown screen) there is nothing to check: one Enter, as before.
-  async function sendText(name, text, timing = {}) {
-    const t = { ...TIMING, ...timing };
+  // Pastes text into the session, bracketed when the program asked for that.
+  async function paste(name, text) {
     const buffer = `anvil-${name}`;
     await tmux(['load-buffer', '-b', buffer, '-'], String(text));
     await tmux(['paste-buffer', '-p', '-d', '-b', buffer, '-t', name]);
-    await waitForPaste(name, t);
-    if (promptBoxText(await capture(name)) === null) {
-      if (t.enterDelayMs > 0) await sleep(t.enterDelayMs);
-      await sendKeys(name, 'Enter');
-      return;
-    }
-    for (let tries = 1; tries <= ENTER_TRIES; tries++) {
-      await sendKeys(name, 'Enter');
-      const left = await boxAfterEnter(name, t);
-      // Empty, or gone from the screen (cannot be checked any more): the message went in.
-      if (left === '' || left === null) return;
-    }
-    const err = new Error(`message left unsent in the prompt box after ${ENTER_TRIES} tries`);
-    err.unsent = true;
-    throw err;
   }
+
+  const sendText = textSender({ paste, capture, sendKeys });
 
   // The argv that attaches a terminal to a session (used by the /term websocket).
   function attachArgv(name) {
@@ -215,4 +227,4 @@ function create(ctx) {
   };
 }
 
-module.exports = { create, promptBoxText };
+module.exports = { create, promptBoxText, textSender };

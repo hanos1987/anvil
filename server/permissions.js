@@ -6,6 +6,7 @@
 //
 // "All on" (allOn) reproduces what Anvil did before these switches existed: every command line, tool list and route is the same.
 // A settings object with no permissions block (only test stubs have one; the real settings always merge DEFAULTS) gets allOn.
+const { PATHS } = require('./paths');
 const path = require('path');
 
 const DEFAULTS = {
@@ -105,7 +106,7 @@ function validate(values) {
 function outsideSaved(env = process.env) {
   const local = require('./local');
   const store = require('./store');
-  const home = env.ANVIL_HOME || '/var/lib/anvil';
+  const home = env.ANVIL_HOME || PATHS.data;
   const fromFile = local.settingsDefaults(env).permissions || {};
   const saved = store.readJson(path.join(home, 'settings.json'), {}).permissions || {};
   return of({ ...fromFile, ...saved }).outside;
@@ -181,10 +182,14 @@ const FEATURE_LABELS = { desktop: 'Desktop control', sharedBrowser: 'The shared 
 const ROUTE_FEATURES = [{ re: /^\/api\/desktop(\/|$)/, feature: 'desktop' }];
 const SOCKET_FEATURES = { '/audio': 'voice', '/stream': 'sharedBrowser' };
 
+// Features that do not run on Windows, whatever the switch says.
+const NOT_ON_WINDOWS = ['desktop', 'sharedBrowser'];
+
 // The refusal ({ status, error }) for a request path or websocket path whose switch is off, or null when it may go on.
-function routeRefusal(settings, pathname, { socket = false } = {}) {
+function routeRefusal(settings, pathname, { socket = false, platform = process.platform } = {}) {
   const p = of(settings);
   const feature = socket ? SOCKET_FEATURES[pathname] : (ROUTE_FEATURES.find((r) => r.re.test(pathname)) || {}).feature;
+  if (feature && platform === 'win32' && NOT_ON_WINDOWS.includes(feature)) return { status: 403, error: `${FEATURE_LABELS[feature]} does not run on Windows.` };
   if (!feature || p[feature]) return null;
   return { status: 403, error: `${FEATURE_LABELS[feature]} is off in Anvil's permissions. Turn it on in Settings.` };
 }
@@ -228,7 +233,7 @@ const META = [
   },
   {
     id: 'readOutside', label: 'Read outside project folders', kind: 'bool',
-    explain: 'Let the agents work in any folder, not only your project folders. Off: Anvil does not start an agent outside them. The PM\'s own file tools never read secret folders (.ssh, .config, the CLI account folders, /etc/anvil).',
+    explain: `Let the agents work in any folder, not only your project folders. Off: Anvil does not start an agent outside them. The PM's own file tools never read secret folders (.ssh, .config, the CLI account folders, ${PATHS.config}).`,
     enforced: { claude: 'Anvil refuses to start Claude workers outside the folders; the Claude CLI itself can still read other files', codex: 'Anvil refuses to start Codex workers outside the folders; Codex can still read other files in its sandbox', agy: 'Anvil refuses to start Antigravity workers outside the folders; the CLI can still read other files', opencode: true, muse: 'Anvil refuses to start Muse workers outside the folders; Muse can still read other files' },
   },
   {
@@ -263,10 +268,11 @@ const META = [
   },
 ];
 
-// The settings view for GET /api/setup: the effective values and the meta for each switch. The desktop control switch is left out
-// where it cannot work (config.desktopOn false).
-function describe(source, { desktopOn = true } = {}) {
-  return { values: of(source), meta: META.filter((m) => m.id !== 'desktop' || desktopOn).map((m) => ({ ...m, enforced: { ...m.enforced } })) };
+// The settings view for GET /api/setup: the effective values and the meta for each switch. A switch for something that cannot
+// work here is left out: desktop control (config.desktopOn false), the shared browser and voice (config, both on Windows).
+function describe(source, { desktopOn = true, sharedBrowserOn = true, voiceEnabled = true } = {}) {
+  const here = { desktop: desktopOn, sharedBrowser: sharedBrowserOn, voice: voiceEnabled || process.platform !== 'win32' };
+  return { values: of(source), meta: META.filter((m) => here[m.id] !== false).map((m) => ({ ...m, enforced: { ...m.enforced } })) };
 }
 
 module.exports = {

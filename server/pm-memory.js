@@ -9,6 +9,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { claudeSlug } = require('./projects');
 const { ownerName } = require('./local');
+const { PATHS } = require('./paths');
 
 const INDEX = 'MEMORY.md';
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,80}$/;
@@ -21,7 +22,7 @@ const BODY_MAX = 100000;
 /** The folder the main PM's memory lives in. home is the Anvil home (ANVIL_HOME, or /var/lib/anvil). ANVIL_PM_MEMORY_DIR overrides it (tests). */
 function memoryDir(home) {
   if (process.env.ANVIL_PM_MEMORY_DIR) return process.env.ANVIL_PM_MEMORY_DIR;
-  const base = home || process.env.ANVIL_HOME || '/var/lib/anvil';
+  const base = home || process.env.ANVIL_HOME || PATHS.data;
   return path.join(os.homedir(), '.claude', 'projects', claudeSlug(path.join(base, 'pm')), 'memory');
 }
 

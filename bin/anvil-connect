@@ -8,14 +8,19 @@
 //
 // --again signs in even when signed in already. --report is the file the server reads (server/carrier-connect.js).
 const fs = require('fs');
-const { spawn, spawnSync } = require('child_process');
-const { CARRIERS, isCli } = require('../server/carrier-defs');
+const path = require('path');
+const readline = require('readline');
+const { spawnSync } = require('child_process');
+const { CARRIERS, isCli, installCommand } = require('../server/carrier-defs');
+const { WINDOWS, spawn, findProgram } = require('../server/programs');
 const { addUserBin, findOnPath, isSignedIn } = require('../server/carrier-login');
 const connect = require('../server/carrier-connect');
 
 // How long the tab stays after a sign-in when nobody closes it (Anvil closes it at once when its page is open).
 const STAY_MS = 60000;
 const CHECKS = 3; // status checks after a login, a second apart: a CLI may still be writing its login
+// The exit code of a program that Ctrl+C ended: 130 in a shell, STATUS_CONTROL_C_EXIT on Windows.
+const CANCEL_CODES = [130, 3221225786, -1073741510];
 
 const [id, ...flags] = process.argv.slice(2);
 if (!isCli(id)) {
@@ -33,23 +38,35 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const ignore = () => {};
 
 /** Shows a command, then runs it with this terminal. Resolves 'ok', 'failed' or 'cancelled' (Ctrl+C). */
-function run(shown, file, args) {
-  say(`\n$ ${shown}\n`);
+function run(shown, file, args, env = process.env) {
+  say(`\n${WINDOWS ? '>' : '$'} ${shown}\n`);
   process.on('SIGINT', ignore);
   return new Promise((resolve) => {
-    const child = spawn(file, args, { stdio: 'inherit' });
+    const child = spawn(file, args, { stdio: 'inherit', env });
     child.on('error', () => resolve('failed'));
-    child.on('close', (code, signal) => resolve(signal === 'SIGINT' || code === 130 ? 'cancelled' : code === 0 ? 'ok' : 'failed'));
+    child.on('close', (code, signal) => resolve(signal === 'SIGINT' || CANCEL_CODES.includes(code) ? 'cancelled' : code === 0 ? 'ok' : 'failed'));
   }).finally(() => process.removeListener('SIGINT', ignore));
+}
+
+// The program that runs the vendor's install command: bash, or on Windows the PowerShell that comes with it.
+function installer(command) {
+  // pipefail: a download that fails must not look like an install that worked.
+  if (!WINDOWS) return { tool: command.split(' ')[0], file: 'bash', args: ['-o', 'pipefail', '-c', command], env: process.env };
+  const tool = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const env = { ...process.env };
+  // A PowerShell 7 that started the server leaves its own module folders here, and Windows PowerShell cannot load those.
+  for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
+  return { tool, file: tool, args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', `$ErrorActionPreference = 'Stop'; ${command}`], env };
 }
 
 /** Installs the CLI when it is missing. Resolves null, or the reason it is not there. */
 async function install() {
   if (findOnPath(def.bin)) return null;
   connect.report(reportFile, 'installing');
-  if (!findOnPath(def.install.split(' ')[0])) return 'no-installer';
-  // pipefail: a download that fails must not look like an install that worked.
-  const ended = await run(def.install, 'bash', ['-o', 'pipefail', '-c', def.install]);
+  const command = installCommand(def);
+  const how = installer(command);
+  if (!findProgram(how.tool)) return 'no-installer';
+  const ended = await run(command, how.file, how.args, how.env);
   if (ended !== 'ok') return ended === 'cancelled' ? 'cancelled' : 'install-failed';
   return findOnPath(def.bin) ? null : 'not-found';
 }
@@ -72,6 +89,14 @@ async function signIn() {
 
 /** Waits for Enter. Ctrl+C or a closed terminal ends the script here. */
 async function waitForEnter() {
+  // Windows reads a console line by line here; the byte reading below is for a Unix terminal.
+  if (WINDOWS) {
+    const lines = readline.createInterface({ input: process.stdin, output: process.stdout });
+    lines.on('SIGINT', () => process.exit(1));
+    await new Promise((resolve) => lines.question('', resolve));
+    lines.close();
+    return;
+  }
   // A CLI that was stopped can leave the terminal in raw mode, where Enter and Ctrl+C do nothing useful.
   spawnSync('stty', ['sane'], { stdio: 'inherit' });
   const buf = Buffer.alloc(256);

@@ -7,6 +7,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { PATHS } = require('./paths');
 
 const STORE = 'iterations.json';
 // Each listing keeps the newest this many pictures; the count still counts them all.
@@ -198,7 +199,7 @@ const SECRET_HOME_DIRS = ['.ssh', '.gnupg', '.aws', '.config', '.claude', '.code
 function secretDirs(config) {
   const dirs = [
     ...SECRET_HOME_DIRS.map((d) => path.join(os.homedir(), d)),
-    config.claude2Dir, config.codexHome, config.secretsDir, config.home, '/var/lib/anvil', '/etc', '/proc',
+    config.claude2Dir, config.codexHome, config.secretsDir, config.home, PATHS.root, PATHS.data, '/etc', '/proc',
   ].filter(Boolean).map((d) => path.resolve(d));
   // Both the path as written and where it really is, in case one is a link.
   return [...new Set([...dirs, ...dirs.map(realOf).filter(Boolean)])];

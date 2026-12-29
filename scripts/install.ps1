@@ -1,0 +1,162 @@
+# Installs Anvil for the Windows user who runs it, from this folder, and updates it when run again. No administrator rights.
+#
+#   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+#   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall
+#
+# It checks for Node 22 or later and git, runs `npm ci`, makes %LOCALAPPDATA%\Anvil readable by this user only, adds Anvil to
+# the Start menu, has the server start with no window at every sign-in (a shortcut in the Startup folder) and starts it now.
+# -Uninstall removes the two shortcuts and stops Anvil. It keeps %LOCALAPPDATA%\Anvil and this folder.
+[CmdletBinding()]
+param([switch]$Uninstall)
+
+Set-StrictMode -Version 2
+$ErrorActionPreference = 'Stop'
+# A PowerShell 7 further up may have left its own module folders here, and Windows PowerShell cannot load those.
+if ($PSVersionTable['PSEdition'] -ne 'Core') {
+    $env:PSModulePath = (@($env:PSModulePath -split ';' | Where-Object { $_ -match 'WindowsPowerShell' })) -join ';'
+}
+
+$repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$data = Join-Path $env:LOCALAPPDATA 'Anvil'
+$menuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'Anvil.lnk'
+$startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'Anvil server.lnk'
+$electron = Join-Path $repo 'node_modules\electron\dist\electron.exe'
+$system32 = Join-Path $env:SystemRoot 'System32'
+$port = 11460
+if ($env:ANVIL_PORT) { $port = [int]$env:ANVIL_PORT }
+
+function Fail([string]$message) {
+    Write-Host ''
+    Write-Host "Anvil was not installed: $message" -ForegroundColor Red
+    exit 1
+}
+
+# Anvil's own programs: node and Electron processes whose command line names one of these paths in this folder. Never this
+# script's own parents, which matters when it is run from a terminal inside Anvil.
+function Get-OwnProcess([string[]]$paths) {
+    $parents = @{}
+    $id = $PID
+    while ($id -and -not $parents.ContainsKey([int]$id)) {
+        $parents[[int]$id] = $true
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId = $id"
+        if (-not $process) { break }
+        $id = $process.ParentProcessId
+    }
+    Get-CimInstance Win32_Process -Filter "Name = 'node.exe' OR Name = 'electron.exe'" | Where-Object {
+        $line = $_.CommandLine
+        $line -and -not $parents.ContainsKey([int]$_.ProcessId) -and
+            @($paths | Where-Object { $line.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0
+    }
+}
+
+function Stop-OwnProcess([string[]]$paths) {
+    $found = @(Get-OwnProcess $paths)
+    foreach ($process in $found) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
+    foreach ($process in $found) { Wait-Process -Id $process.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
+    return $found.Count
+}
+
+function Test-Server {
+    try {
+        return (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 -Uri "http://127.0.0.1:$port/api/health").StatusCode -eq 200
+    } catch {
+        return $false
+    }
+}
+
+if ($Uninstall) {
+    foreach ($link in $menuLink, $startupLink) {
+        if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
+    }
+    $stopped = Stop-OwnProcess @("$repo\")
+    Write-Host "Anvil's shortcuts are removed and $stopped of its programs were stopped, with any agents they were running."
+    Write-Host "Your data is still in $data, and the program in $repo."
+    exit 0
+}
+
+$found = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $found) {
+    Fail "Node 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
+}
+$node = $found.Source
+$version = & $node --version
+if ([int]($version.TrimStart('v').Split('.')[0]) -lt 22) {
+    Fail "Node $version is too old: 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
+}
+if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    Fail "git is needed. Install it with:`n  winget install Git.Git`nThen open a new PowerShell window and run this again."
+}
+$npm = Join-Path (Split-Path -Parent $node) 'npm.cmd'
+if (-not (Test-Path -LiteralPath $npm)) { $npm = 'npm.cmd' }
+
+# The server first: it is started again at the end, with the new code.
+Stop-OwnProcess @("$repo\bin\anvil-server.js", "$repo\server\index.js") | Out-Null
+if (Test-Server) { Fail "something else already answers on port $port (an Anvil from another folder?). Stop it first." }
+
+# The data folder and everything in it, for this user only, named by its ID so that any language of Windows works.
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& (Join-Path $system32 'icacls.exe') $data /inheritance:r /grant:r "*${sid}:(OI)(CI)F" /q | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "icacls could not set the permissions of $data" }
+if (@(Get-ChildItem -LiteralPath $data -Force).Count) {
+    & (Join-Path $system32 'icacls.exe') "$data\*" /reset /t /c /q | Out-Null
+}
+
+# npm ci only when the packages changed: it replaces files that running agents and the open window hold.
+$stateFile = Join-Path $data 'install.json'
+$hash = [Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes((Join-Path $repo 'package-lock.json')))
+$lock = [BitConverter]::ToString($hash)
+$before = $null
+if (Test-Path -LiteralPath $stateFile) {
+    try { $before = [IO.File]::ReadAllText($stateFile) | ConvertFrom-Json } catch { $before = $null }
+}
+$installed = $before -and $before.PSObject.Properties['lock'] -and $before.lock -eq $lock -and $before.repo -eq $repo -and
+    (Test-Path -LiteralPath (Join-Path $repo 'node_modules\.package-lock.json'))
+if (-not $installed) {
+    $closed = Stop-OwnProcess @("$repo\")
+    if ($closed) { Write-Host "Closed $closed running Anvil programs, since their files are about to change. Agents that were running have ended." }
+    Write-Host 'Installing the packages (npm ci)...'
+    Push-Location -LiteralPath $repo
+    try {
+        & $npm ci --no-audit --no-fund
+        $code = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($code -ne 0) { Fail "npm ci failed (exit code $code). The lines above say why." }
+}
+& $node (Join-Path $repo 'scripts\electron-unpack.js')
+if ($LASTEXITCODE -ne 0) { Fail 'Electron could not be unpacked. The lines above say why.' }
+
+# The token files, made now so that they are there before anything reads them.
+& $node (Join-Path $repo 'bin\anvil-server.js') --init
+if ($LASTEXITCODE -ne 0) { Fail "the data folder $data could not be set up." }
+$state = @{ repo = $repo; node = $node; lock = $lock; port = $port } | ConvertTo-Json
+[IO.File]::WriteAllText($stateFile, $state, (New-Object Text.UTF8Encoding($false)))
+
+# Both shortcuts run Electron, which opens no console window.
+$shell = New-Object -ComObject WScript.Shell
+function New-Shortcut([string]$file, [string]$script, [string]$about) {
+    $link = $shell.CreateShortcut($file)
+    $link.TargetPath = $electron
+    $link.Arguments = '"' + (Join-Path $repo $script) + '"'
+    $link.WorkingDirectory = $repo
+    $link.IconLocation = (Join-Path $repo 'app\icon.ico') + ',0'
+    $link.Description = $about
+    $link.Save()
+}
+New-Item -ItemType Directory -Force -Path (Split-Path -Parent $menuLink), (Split-Path -Parent $startupLink) | Out-Null
+New-Shortcut $menuLink 'app\main.js' 'Anvil'
+New-Shortcut $startupLink 'app\start-server.js' 'Starts the Anvil server at sign-in'
+
+Write-Host 'Starting the server...'
+Start-Process -FilePath $startupLink
+for ($i = 0; $i -lt 120 -and -not (Test-Server); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Test-Server)) {
+    $log = Join-Path $data 'logs\server.log'
+    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 20 | Write-Host }
+    Fail "the server did not answer on port $port. Its log is $log"
+}
+Write-Host ''
+Write-Host 'Anvil is installed. Open it from the Start menu.'
+exit 0

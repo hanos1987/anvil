@@ -8,6 +8,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const store = require('./store');
+const programs = require('./programs');
 const { parseChoice } = require('./agent-choice');
 const { cleanEffort, effortFor, isOpencode, isAgy, isCodex, isMuse, isClaude2, cliModel, claudeEnvFor } = require('./effort');
 const { claude2SignedIn } = require('./config');
@@ -134,8 +135,11 @@ function create(ctx) {
 
   // Hook settings handed to every claude we start, so its hook events reach the backend.
   const hooks = {};
+  const hookScript = path.join(config.repoDir, 'bin', 'anvil-hook');
   for (const ev of HOOK_EVENTS) {
-    hooks[ev] = [{ hooks: [{ type: 'command', command: `${path.join(config.repoDir, 'bin', 'anvil-hook')} ${ev}` }] }];
+    // Windows does not start a script by its first line, so there node is the program and the script its first argument.
+    const run = programs.WINDOWS ? { command: process.execPath, args: [hookScript, ev] } : { command: `${hookScript} ${ev}` };
+    hooks[ev] = [{ hooks: [{ type: 'command', ...run }] }];
   }
   store.writeJson(settingsFile, { hooks });
 
@@ -384,11 +388,16 @@ function create(ctx) {
     const err = fs.openSync(stderrFile(a.id), 'a');
     let child;
     try {
-      child = spawn(isCodex(a.model) ? codexBin() : isMuse(a.model) ? museBin() : agy ? agyBin() : config.claudeBin, argv, {
+      let program = isCodex(a.model) ? codexBin() : isMuse(a.model) ? museBin() : agy ? agyBin() : config.claudeBin;
+      // Windows: a detached program has no console, so whatever it starts opens a window of its own. bin/anvil-run.js stands
+      // between, detached itself, and starts the program on a hidden console.
+      if (programs.WINDOWS) [program, argv] = [process.execPath, [path.join(config.repoDir, 'bin', 'anvil-run.js'), program, ...argv]];
+      child = spawn(program, argv, {
         cwd: a.projectPath,
         env: headlessEnv(a),
         detached: true,
         stdio: ['ignore', out, err],
+        windowsHide: true,
       });
     } finally {
       fs.closeSync(out);
@@ -745,7 +754,7 @@ function create(ctx) {
     else argv = [config.claudeBin, '--model', cliModel(model), ...effortArgs(agent), ...claudeFlags(false), '--settings', settingsFile, ...positional(task)];
     sessionSeen.delete(agent.id);
     try {
-      await ctx.tmux.newSession(agent.tmuxSession, agent.projectPath, argv, headedEnv(agent));
+      await ctx.tmux.newSession(agent.tmuxSession, agent.projectPath, programs.terminalArgv(argv), headedEnv(agent));
     } catch (e) {
       agent.status = 'error';
       agent.tmuxSession = null;
@@ -994,7 +1003,7 @@ function create(ctx) {
     };
     agents.set(id, agent);
     try {
-      await ctx.tmux.newSession(agent.tmuxSession, cwd, argv, {});
+      await ctx.tmux.newSession(agent.tmuxSession, cwd, programs.terminalArgv(argv), {});
     } catch (e) {
       agents.delete(id);
       save();
@@ -1183,6 +1192,8 @@ function create(ctx) {
         await sleep(300);
         await ctx.tmux.kill(a.tmuxSession);
       }
+    } else if (a.pid && isAlive(a) && programs.WINDOWS) {
+      programs.killTree(a.pid);
     } else if (a.pid && isAlive(a)) {
       try {
         process.kill(-a.pid, 'SIGTERM'); // the run is its own process group
@@ -1312,7 +1323,7 @@ function create(ctx) {
       : [config.claudeBin, '--resume', a.sessionId, '--model', cliModel(a.model), ...effortArgs(a), ...claudeFlags(false), '--settings', settingsFile];
     sessionSeen.delete(a.id);
     try {
-      await ctx.tmux.newSession(a.tmuxSession, a.projectPath, argv, headedEnv(a));
+      await ctx.tmux.newSession(a.tmuxSession, a.projectPath, programs.terminalArgv(argv), headedEnv(a));
     } catch (e) {
       Object.assign(a, previous);
       emitUpdate(a);

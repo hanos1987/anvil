@@ -8,9 +8,10 @@ const { execFileSync } = require('child_process');
 const local = require('./local');
 const { DEFAULT_REAL_SITES } = require('./stream-video');
 const { validProxyUrl } = require('./pm-proxy');
+const { PATHS, paths } = require('./paths');
 
-const TOKEN_FILE = '/etc/anvil/token';
-const CLIENT_TOKEN_FILE = '/etc/anvil/client-token';
+const TOKEN_FILE = PATHS.tokenFile;
+const CLIENT_TOKEN_FILE = PATHS.clientTokenFile;
 // The folder of the second Claude account (claude2/<model> runs with CLAUDE_CONFIG_DIR set to it).
 const DEFAULT_CLAUDE2_DIR = path.join(os.homedir(), '.claude-second');
 
@@ -43,7 +44,8 @@ function desktopUser(env = process.env) {
 
 // Why computer use (server/desktop) cannot work here, or null when it can: it needs ANVIL_DESKTOP=on, the backend running as root
 // (the X tools start through runuser and systemd-run, which only root may use) and a desktop user.
-function desktopRefusal(env = process.env, asRoot = typeof process.getuid === 'function' && process.getuid() === 0) {
+function desktopRefusal(env = process.env, asRoot = typeof process.getuid === 'function' && process.getuid() === 0, platform = process.platform) {
+  if (platform === 'win32') return 'computer use does not run on Windows: it is for Linux with X11 only';
   if (env.ANVIL_DESKTOP !== 'on') return 'computer use is off here: set ANVIL_DESKTOP=on to turn it on';
   if (!asRoot) return 'computer use needs Anvil to run as root (ANVIL_USER=root), because it starts the X tools as the desktop user';
   if (!desktopUser(env)) return 'computer use has no desktop user: set ANVIL_DESKTOP_USER to the user whose screen it drives';
@@ -78,7 +80,8 @@ function wholeSetting(env, name, fallback, min) {
   return n;
 }
 
-// Returns the backend token. On first run it writes the server token (root only) and the client copy.
+// Returns the backend token. On first run it writes the server token (root only) and the client copy. On Windows both are in the
+// user's own Anvil folder (server/paths.js).
 function readOrCreateToken(env) {
   try {
     return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
@@ -120,7 +123,9 @@ function load(env = process.env) {
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || u.hostname.endsWith('.ts.net');
     if (u.protocol !== 'https:' && !local) throw new Error(`ANVIL_GUEST_BASE_URL must be https (http is only for 127.0.0.1, localhost, [::1] or *.ts.net): ${env.ANVIL_GUEST_BASE_URL}`);
   }
-  const home = env.ANVIL_HOME || '/var/lib/anvil';
+  const windows = process.platform === 'win32';
+  const places = paths(env);
+  const home = env.ANVIL_HOME || places.data;
   // The local model's paths and card (see localModel below). Unset is null: the model is then not set up.
   const localGguf = env.ANVIL_LOCAL_GGUF || null;
   const localServerBin = env.ANVIL_LOCAL_SERVER_BIN || null;
@@ -139,7 +144,7 @@ function load(env = process.env) {
     // Behind our proxy (Cloudflare or nginx) the client's address comes from its headers, not the socket. Off by default.
     guestProxy: env.ANVIL_GUEST_PROXY === '1',
     token: env.ANVIL_TOKEN || readOrCreateToken(env),
-    tmuxSocket: env.ANVIL_TMUX_SOCKET || '/run/anvil/tmux.sock',
+    tmuxSocket: env.ANVIL_TMUX_SOCKET || places.socket,
     claudeBin: env.ANVIL_CLAUDE_BIN || 'claude',
     // The second Claude account's config folder (the claude2/<model> ids). Tests point it at a fake folder.
     claude2Dir: env.ANVIL_CLAUDE2_DIR || DEFAULT_CLAUDE2_DIR,
@@ -157,10 +162,13 @@ function load(env = process.env) {
     museBin: env.ANVIL_MUSE_BIN || (fs.existsSync(userMuse) ? userMuse : 'muse'),
     // Null when unset: the Codex CLI then uses its own folder.
     codexHome: env.ANVIL_CODEX_HOME || null,
-    modelsDir: env.ANVIL_MODELS || '/opt/anvil-models',
+    modelsDir: env.ANVIL_MODELS || places.models,
     imagesMaxBytes: Math.round(imagesMb * 1024 * 1024),
     filesMaxBytes: Math.round(filesMb * 1024 * 1024),
-    voiceEnabled: env.ANVIL_VOICE !== 'off',
+    // Voice has not been run on Windows, so it is off there unless ANVIL_VOICE=on asks for it.
+    voiceEnabled: windows ? env.ANVIL_VOICE === 'on' : env.ANVIL_VOICE !== 'off',
+    // The shared browser needs Linux (systemd and a user of its own).
+    sharedBrowserOn: !windows,
     // Whether computer use (server/desktop) can work here. Without it the switch, the tools and the prompt text are not offered.
     desktopOn: desktopRefusal(env) === null,
     // Streamed web tabs (server/stream.js): Chrome's path, and whether a streamed page may reach addresses on this machine and
@@ -174,8 +182,8 @@ function load(env = process.env) {
     // and the files folder, plus the projects folders in the settings. ANVIL_ITERATION_ROOTS replaces all of them.
     iterationRootsSet: !!env.ANVIL_ITERATION_ROOTS,
     iterationRoots: env.ANVIL_ITERATION_ROOTS
-      ? env.ANVIL_ITERATION_ROOTS.split(':').map((s) => s.trim()).filter(Boolean)
-      : ['/opt', path.join(home, 'files')],
+      ? env.ANVIL_ITERATION_ROOTS.split(path.delimiter).map((s) => s.trim()).filter(Boolean)
+      : [...(windows ? [] : ['/opt']), path.join(home, 'files')],
     // A folder of keys the PM may hand the owner to copy (secret_copy, server/secretcopy.js). Unset is null. Checked there, not here.
     secretsDir: env.ANVIL_SECRETS_DIR ? env.ANVIL_SECRETS_DIR.trim() : null,
     // The local Qwen4 model (server/local-model.js): its GGUF file and server binary, the card it runs on (by UUID; never the
@@ -188,7 +196,7 @@ function load(env = process.env) {
       gpuLabel: env.ANVIL_LOCAL_GPU_LABEL || null,
       displayGpuUuid: localDisplayGpu,
       // The local model runs only when its file, its server and its card are all set, and the card is not the display card.
-      configured: !!(localGguf && localServerBin && localGpuUuid && localGpuUuid !== localDisplayGpu),
+      configured: !windows && !!(localGguf && localServerBin && localGpuUuid && localGpuUuid !== localDisplayGpu),
       port: wholeSetting(env, 'ANVIL_LOCAL_PORT', 8816, 1),
       ctxSize: wholeSetting(env, 'ANVIL_LOCAL_CTX', 65536, 1),
       cpuMoe: wholeSetting(env, 'ANVIL_LOCAL_CPU_MOE', 22, 0),

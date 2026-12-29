@@ -4,7 +4,7 @@ Anvil is a desktop app for working with coding agents. You talk to a Project Man
 The PM starts coding agents in your project folders, and you see what they do in the same window.
 
 This guide is for a first install on your own machine. Linux (Ubuntu or Debian) is the main path. Fedora and Arch
-notes are in section 1. Mac is in section 9. Windows (WSL2) is in section 10.
+notes are in section 1. Mac is in section 9. Windows is in section 10.
 
 Contents
 
@@ -464,7 +464,18 @@ We have not tested the Mac steps.
 
 ## 10. Windows
 
-Use WSL2 with Ubuntu. Install it from PowerShell with `wsl --install`. Then follow section 1 inside the Ubuntu shell.
+There are two ways. Neither is finished.
+
+**On Windows itself (experimental, being tested).** Follow [the Windows steps in the README](README.md#windows). If the
+window says it cannot reach the server, read the log in PowerShell:
+
+```
+Get-Content -Tail 30 $env:LOCALAPPDATA\Anvil\logs\server.log
+```
+
+Then run `scripts\install.ps1` again. It restarts the server.
+
+**Inside WSL2 (not tested).** Use WSL2 with Ubuntu. Install it from PowerShell with `wsl --install`. Then follow section 1 inside the Ubuntu shell.
 
 - `install.sh` needs systemd. Check it with `systemctl is-system-running` inside WSL. If systemd is not running, add
   these two lines to `/etc/wsl.conf` inside Ubuntu, then run `wsl --shutdown` in PowerShell and open Ubuntu again:

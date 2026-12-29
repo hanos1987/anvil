@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const { PM_MODELS } = require('./settings');
 const { isLimitError } = require('./pm-failover');
 const { MUSE_EFFORTS } = require('./effort');
+const programs = require('./programs');
 
 const MUSE_PREFIX = 'muse/';
 
@@ -40,6 +41,7 @@ function museTmpDir() {
 // (0 in deploy/anvil.service: Meta may not train on the prompts and code) is passed on as it is set.
 function museEnv() {
   return {
+    ...programs.baseEnv(),
     PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
     HOME: process.env.HOME || os.homedir(),
     LANG: process.env.LANG || 'C.UTF-8',

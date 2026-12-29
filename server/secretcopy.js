@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { PATHS } = require('./paths');
 const crypto = require('crypto');
 const { fingerprintOf } = require('./secretbox');
 const { ownerName } = require('./local');
@@ -26,7 +27,7 @@ const LABEL_MAX = 120;
 // A client id the app makes once per page load: 16 to 64 letters, digits, _ or -.
 const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/;
 // Folders that may never be a secrets folder, whatever the config says (and / itself).
-const DANGEROUS = ['/', '/etc', '/root', '/home', '/proc', '/sys', '/dev', '/usr', '/var', '/boot', '/bin', '/sbin', '/lib', '/opt', '/tmp', '/var/lib/anvil'];
+const DANGEROUS = ['/', '/etc', '/root', '/home', '/proc', '/sys', '/dev', '/usr', '/var', '/boot', '/bin', '/sbin', '/lib', '/opt', '/tmp', '/var/lib/anvil', PATHS.root, PATHS.data];
 
 // What a copy answers when its token is unknown or spent.
 const SPENT_TEXT = 'this copy link was already used or has expired';
