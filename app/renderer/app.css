@@ -777,6 +777,9 @@ div.proj { cursor: pointer; }
      usage.js hides the items that do not fit, so nothing clips. The strip starts at the column's middle and moves back by half its own width. */
   .usage-strip { justify-self: start; position: relative; left: 50%; transform: translateX(-50%); max-width: min(760px, calc(100vw - 36px)); height: var(--bar-1-h); padding: 0; }
   .usage-strip .usage-seg { padding-block: 0; }
+  /* With nothing to show (no provider on this machine) the top row and its hairline go, and the bar is the menu row alone. */
+  #topbar:not(:has(.usage-seg)) { grid-template-rows: var(--bar-2-h); grid-template-areas: "menu . brand"; }
+  #topbar:not(:has(.usage-seg))::after, #topbar:not(:has(.usage-seg)) .usage-strip { display: none; }
   #tabbar { padding-inline: max(10px, calc(50% - var(--chat-w) / 2)); }
 }
 /* Below 1800 px a pill is its icon and its count, as on a phone: the words would push the usage strip onto a second row
