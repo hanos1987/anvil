@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const programs = require('./programs');
 const store = require('./store');
 const chatOwner = require('./chat-owner');
 const { hasProgram } = require('./extras');
@@ -49,7 +50,8 @@ function humanSize(bytes) {
 function run(file, args, opts, children) {
   return new Promise((resolve, reject) => {
     const options = { cwd: opts.cwd, env: opts.env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: opts.timeout || 0 };
-    const child = execFile(file, args, options, (err, stdout, stderr) => {
+    const how = programs.command([file, ...args], { env: opts.env, direct: true });
+    const child = execFile(how.file, how.args, { ...options, ...how.options, windowsHide: true }, (err, stdout, stderr) => {
       if (children) children.delete(child);
       if (err) {
         err.stderr = String(stderr || '').trim();
@@ -449,12 +451,33 @@ function create(ctx) {
 
   // Size of a folder in bytes, measured at low priority when nice and ionice exist.
   async function measureSize(dir) {
-    const argv = [...(NICE ? [NICE, '-n', '19'] : []), ...(IONICE ? [IONICE, '-c3'] : []), 'du', '-sb', dir];
+    if (programs.WINDOWS) {
+      // No du on stock Windows. Walk one directory at a time and never descend into junctions.
+      let bytes = 0;
+      const pending = [dir];
+      while (pending.length) {
+        const current = pending.pop();
+        for await (const entry of await fs.promises.opendir(current)) {
+          const file = path.join(current, entry.name);
+          if (entry.isDirectory()) pending.push(file);
+          else if (entry.isFile()) {
+            try {
+              bytes += (await fs.promises.lstat(file)).size;
+            } catch (err) {
+              if (err.code !== 'ENOENT') throw err;
+            }
+          }
+        }
+      }
+      return bytes;
+    }
+    const mac = process.platform === 'darwin';
+    const argv = [...(NICE ? [NICE, '-n', '19'] : []), ...(IONICE ? [IONICE, '-c3'] : []), 'du', mac ? '-sk' : '-sb', dir];
     const [file, ...args] = argv;
     const out = await run(file, args, { cwd: dir, env: config.env }, children);
     const n = Number(String(out).trim().split(/\s+/)[0]);
     if (!Number.isFinite(n)) throw new Error('du gave no size');
-    return n;
+    return mac ? n * 1024 : n;
   }
 
   // Open to-dos of a project from `wrappit propositions --json` (done and declined are left out unless all).
@@ -722,7 +745,7 @@ function create(ctx) {
     timer = null;
     for (const child of children) {
       try {
-        child.kill('SIGTERM');
+        programs.stop(child);
       } catch (e) {
         // already gone
       }

@@ -38,7 +38,7 @@ function setup({ pmModel = 'claude-opus-5-5', failoverState, usage } = {}) {
     usage,
   };
   const agents = agentsModule.create(ctx);
-  return { agents, sessions, cleanup: () => { agents.close(); fs.rmSync(home, { recursive: true, force: true }); } };
+  return { agents, sessions, cleanup: () => { agents.close(); fs.rmSync(home, { recursive: true, force: true, maxRetries: 5 }); } };
 }
 
 const farFuture = () => Date.now() + 3600 * 1000;

@@ -27,6 +27,7 @@ const LABEL_MAX = 120;
 // A client id the app makes once per page load: 16 to 64 letters, digits, _ or -.
 const CLIENT_RE = /^[A-Za-z0-9_-]{16,64}$/;
 // Folders that may never be a secrets folder, whatever the config says (and / itself).
+const paths = require('./secret-path');
 const DANGEROUS = ['/', '/etc', '/root', '/home', '/proc', '/sys', '/dev', '/usr', '/var', '/boot', '/bin', '/sbin', '/lib', '/opt', '/tmp', '/var/lib/anvil', PATHS.root, PATHS.data];
 
 // What a copy answers when its token is unknown or spent.
@@ -54,7 +55,7 @@ function realOrResolved(p) {
   try {
     return fs.realpathSync(p);
   } catch {
-    return path.posix.resolve(p);
+    return path.resolve(p);
   }
 }
 
@@ -64,7 +65,8 @@ function realOrResolved(p) {
  * be handed out). home is config.home. Returns the real path (after symlinks) when it may be used.
  */
 function secretsRootOf(dir, home) {
-  if (typeof dir !== 'string' || dir.trim() === '' || !path.posix.isAbsolute(dir)) return null;
+  if (typeof dir !== 'string' || dir.trim() === '' || !path.isAbsolute(dir)) return null;
+  if (paths.windows && !(paths.local(dir) && (path.relative(paths.root, dir) === '' || paths.privatePath(dir)))) return null;
   let real;
   try {
     real = fs.realpathSync(dir);
@@ -72,10 +74,11 @@ function secretsRootOf(dir, home) {
   } catch {
     return null;
   }
+  if (paths.windows && (fs.lstatSync(paths.root).isSymbolicLink() || !(real === fs.realpathSync(paths.root) || paths.inside(fs.realpathSync(paths.root), real)))) return null;
   if (DANGEROUS.includes(real)) return null;
   if (home) {
     const h = realOrResolved(home);
-    if (h === real || h.startsWith(`${real}/`)) return null;
+    if (h === real || paths.inside(real, h)) return null;
   }
   return real;
 }
@@ -90,9 +93,10 @@ function secretsRootOf(dir, home) {
  */
 function checkReadable(p, opts = {}) {
   if (typeof p !== 'string' || p.trim() === '') throw fail(400, 'the path is missing');
-  if (!path.posix.isAbsolute(p)) throw fail(400, 'the path must be absolute');
-  if (p.split('/').includes('..')) throw fail(400, 'the path may not contain ..');
-  if (p.endsWith('/')) throw fail(400, 'the path must name a file');
+  if (!path.isAbsolute(p)) throw fail(400, 'the path must be absolute');
+  if (paths.windows && !paths.privatePath(p)) throw fail(403, 'use the private secrets folder');
+  if (p.split(path.sep).includes('..')) throw fail(400, 'the path may not contain ..');
+  if (p.endsWith(path.sep)) throw fail(400, 'the path must name a file');
   let realPath;
   try {
     realPath = fs.realpathSync(p);
@@ -101,12 +105,13 @@ function checkReadable(p, opts = {}) {
   }
   const remembered = opts.remembered || new Set();
   const root = secretsRootOf(opts.secretsDir, opts.home);
-  const inSecrets = root !== null && realPath.startsWith(`${root}/`);
+  const inSecrets = root !== null && paths.inside(root, realPath);
   if (!remembered.has(realPath) && !inSecrets) {
     throw fail(403, 'the file is not one that secret_box wrote, and is not in the secrets folder');
   }
   // The real path has no links left in it, so lstat is the file itself.
   const st = fs.lstatSync(realPath);
+  if (paths.windows && (st.nlink > 1 || fs.lstatSync(p).isSymbolicLink())) throw fail(403, 'links are not allowed');
   if (!st.isFile()) throw fail(400, 'the path is a folder or a special file, not a file');
   if (st.size === 0) throw fail(400, 'the file is empty');
   if (st.size > MAX_BYTES) throw fail(400, 'the file is larger than 64 KB');
@@ -191,7 +196,7 @@ function create(ctx, opts = {}) {
   function loadRemembered() {
     try {
       const list = JSON.parse(fs.readFileSync(allowedFile, 'utf8'));
-      return new Set(Array.isArray(list) ? list.filter((p) => typeof p === 'string' && path.posix.isAbsolute(p)) : []);
+      return new Set(Array.isArray(list) ? list.filter((p) => typeof p === 'string' && path.isAbsolute(p)) : []);
     } catch (err) {
       if (err.code !== 'ENOENT') log(`secret copy: could not read ${allowedFile}, starting with none (${err.message})`);
       return new Set();
@@ -212,7 +217,7 @@ function create(ctx, opts = {}) {
    * each save (opts.onWritten). A path already there does nothing.
    */
   function remember(realPath) {
-    if (typeof realPath !== 'string' || !path.posix.isAbsolute(realPath) || remembered.has(realPath)) return;
+    if (typeof realPath !== 'string' || !path.isAbsolute(realPath) || remembered.has(realPath)) return;
     remembered.add(realPath);
     saveRemembered();
   }

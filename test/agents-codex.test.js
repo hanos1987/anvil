@@ -178,7 +178,7 @@ test('headless codex worker: runs to done, saves the thread id, sandbox flags, p
 test('codex worker env: only PATH, HOME, CODEX_HOME, LANG; CODEX_HOME is the configured one; no Anvil keys', async () => {
   const run = runOf('make hello');
   assert.ok(run);
-  assert.deepEqual(run.envKeys.filter((k) => !['PATH', 'HOME', 'CODEX_HOME', 'LANG'].includes(k)), []);
+  assert.deepEqual(run.envKeys.filter((k) => !['PATH', 'HOME', 'CODEX_HOME', 'LANG', ...Object.keys(require('../server/programs').baseEnv())].includes(k)), []);
   assert.equal(run.envKeys.some((k) => k.startsWith('ANVIL_')), false);
   assert.equal(run.codexHome, path.join(S.root, 'my-codex-home'));
   assert.ok(run.envKeys.includes('PATH') && run.envKeys.includes('HOME'));
@@ -285,7 +285,7 @@ test('codex validation: a headed start is allowed; empty and unknown models are 
   assert.equal(headed.status, 200, headed.text);
   assert.equal(headed.body.mode, 'headed');
   const launch = await waitFor('headed launch logged', () => codexRuns().find((r) => r.argv.includes('--dangerously-bypass-hook-trust')));
-  assert.deepEqual(launch.envKeys, ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
+  assert.deepEqual(launch.envKeys.filter((k) => !(k in require('../server/programs').baseEnv())), ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
   assert.equal(JSON.stringify(launch).includes(TOKEN), false);
 
   const empty = await startCodex('x', { model: 'codex/' });

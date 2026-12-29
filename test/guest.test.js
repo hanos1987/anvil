@@ -1846,7 +1846,8 @@ test('scope: a real main server refuses a guest token on every route, /ws, /audi
   for (const p of paths) {
     for (const method of ['GET', 'POST', 'PUT', 'DELETE']) {
       const r = await fetch(`http://127.0.0.1:${port}${p}`, { method, headers: { Authorization: `Bearer ${guestToken}`, 'Content-Type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' });
-      assert.equal(r.status, 401, `${method} ${p} with a guest token`);
+      const unavailable = process.platform === 'win32' && /^\/api\/desktop(\/|$)/.test(p);
+      assert.equal(r.status, unavailable ? 403 : 401, `${method} ${p} with a guest token`);
       await r.text();
     }
   }

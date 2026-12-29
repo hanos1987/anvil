@@ -277,7 +277,7 @@ function install() {
 
 function pty() {
   const run = spawnSync(process.execPath, [__filename, '--pty-child'], { env: cleanEnv(), encoding: 'utf8', timeout: 30 * 1000 });
-  if (run.status !== 0) throw new Error(`node-pty did not run a program (${run.error ? run.error.message : `code ${run.status ?? run.signal}`})\n${lastLines(run.stderr || run.stdout, 8)}`);
+  if (run.status !== 0) throw new Error(`node-pty did not run a program (${run.error ? run.error.message : `code ${run.status ?? run.signal}`})\n${lastLines(run.stderr || run.stdout, 24)}`);
   return 'node-pty ran a program and gave its output back';
 }
 
@@ -383,6 +383,15 @@ async function terminalSurvives() {
   return 'the same shell answered again, with its earlier output still there';
 }
 
+async function stopAgent() {
+  if (!made.headed) throw notRun('no terminal agent was started');
+  const stopped = await api('POST', `/api/agents/${made.headed}/stop`);
+  if (stopped.status !== 'stopped') throw new Error('the agent did not stop');
+  const { agent } = await api('GET', `/api/agents/${made.headed}/read`);
+  if (agent.status !== 'stopped') throw new Error('the stopped status did not persist');
+  return 'the terminal agent stopped and stayed stopped after reconnecting';
+}
+
 async function agentSurvives() {
   if (!made.headed) throw notRun('no terminal agent was running before the restart');
   await needServer();
@@ -458,6 +467,7 @@ const CHECKS = [
   ['restart', 'The server restarts', restart],
   ['terminal-survives', 'The terminal tab survives the restart', terminalSurvives],
   ['agent-survives', 'The terminal agent survives the restart', agentSurvives],
+  ['stop-agent', 'The terminal agent can be stopped after a restart', stopAgent],
   ['pm', 'The Project Manager answers and has its tools', projectManager],
 ];
 let windows = null; // the Windows checks and their clean-up (windows.js)

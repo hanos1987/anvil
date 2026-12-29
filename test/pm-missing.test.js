@@ -90,8 +90,7 @@ test('Restart PM after claude is installed on PATH: it checks again and starts',
   assert.equal(s.pm.status().status, 'down');
 
   // The program appears on the service's PATH (a shell wrapper that runs the test-only fake claude).
-  const bin = path.join(dir, NOT_INSTALLED);
-  fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 });
+  require('./fake/program').link(dir, NOT_INSTALLED, FAKE);
   process.env.PATH = `${dir}${path.delimiter}${savedPath}`;
   s.pm.restart();
   await wait(1500);

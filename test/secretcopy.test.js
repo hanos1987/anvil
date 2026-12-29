@@ -20,6 +20,8 @@ const { spawnSync } = require('child_process');
 const WebSocket = require('ws');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+const sandbox = process.platform === 'win32' ? fs.mkdtempSync(path.join(os.tmpdir(), 'box-profile-')) : null;
+if (sandbox) process.env.LOCALAPPDATA = sandbox;
 const secretcopy = require('../server/secretcopy.js');
 // The PEM header words, joined here so that this file holds no literal private-key header.
 const KEY_KIND = ['PRIVATE', 'KEY'].join(' ');
@@ -35,7 +37,9 @@ const S = { modules: [] }; // state shared by the tests
 
 // A fresh temp folder under the home folder and one under the system temp folder, removed at the end.
 before(() => {
-  S.base = fs.mkdtempSync(path.join(os.homedir(), 'anvil-secretcopy-test-'));
+  const parent = sandbox ? require('../server/secret-path').root : os.homedir();
+  if (sandbox) fs.mkdirSync(parent, { recursive: true });
+  S.base = fs.mkdtempSync(path.join(parent, 'anvil-secretcopy-test-'));
   S.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-secretcopy-tmp-'));
 });
 
@@ -45,6 +49,7 @@ after(async () => {
   if (S.stub) await new Promise((resolve) => S.stub.close(resolve));
   if (S.sock) spawnSync('tmux', ['-S', S.sock, 'kill-server'], { stdio: 'ignore' });
   fs.rmSync(S.base, { recursive: true, force: true });
+  if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
   fs.rmSync(S.tmp, { recursive: true, force: true });
 });
 
@@ -197,7 +202,7 @@ test('the allowlist: a remembered file and a file in the secrets folder may be r
   refusedWith(() => secretcopy.checkReadable(swap, opts), 403);
 });
 
-test('a secrets folder that is / or a system folder, or that holds the Anvil home, is ignored', () => {
+test('a secrets folder that is / or a system folder, or that holds the Anvil home, is ignored', { skip: process.platform === 'win32' && 'Unix filesystem root rules' }, () => {
   const base = dirFor('danger');
   const home = path.join(base, 'home');
   fs.mkdirSync(home);
@@ -226,8 +231,8 @@ test('remembered files are kept in allowed.json (paths only, mode 600) and still
   m.sc.remember(fs.realpathSync(f));
   const file = path.join(m.home, 'secretcopy', 'allowed.json');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [fs.realpathSync(f)], 'the real path once, nothing relative');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'allowed.json is mode 600');
-  assert.equal(fs.statSync(path.join(m.home, 'secretcopy')).mode & 0o777, 0o700, 'the folder is mode 700');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'allowed.json is mode 600');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(m.home, 'secretcopy')).mode & 0o777, 0o700, 'the folder is mode 700');
 
   const again = makeCopy({ home: m.home });
   const got = again.sc.offer({ path: f, label: 'after restart' });

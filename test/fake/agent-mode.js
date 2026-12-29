@@ -35,6 +35,10 @@ function parseArgs(argv) {
 }
 
 const { opts, positional, print } = parseArgs(process.argv.slice(2));
+if (process.platform === 'win32' && opts.settings && process.env.ANVIL_AGENT_ID) {
+  const dir = path.join(path.dirname(opts.settings), 'agents', process.env.ANVIL_AGENT_ID);
+  if (fs.existsSync(dir)) fs.writeFileSync(path.join(dir, 'test-argv.json'), JSON.stringify(process.argv.slice(2)));
+}
 const cwd = process.cwd();
 
 // Writes one line to stdout synchronously, so nothing is lost when the process exits.
@@ -59,7 +63,7 @@ function runHooks(event, payload) {
   for (const group of groups) {
     for (const hook of group.hooks || []) {
       if (hook.type !== 'command') continue;
-      spawnSync('sh', ['-c', hook.command], { input: body, env: process.env, stdio: ['pipe', 'ignore', 'ignore'] });
+      spawnSync(hook.args ? hook.command : 'sh', hook.args || ['-c', hook.command], { input: body, env: process.env, stdio: ['pipe', 'ignore', 'ignore'] });
     }
   }
 }

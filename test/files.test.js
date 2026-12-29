@@ -271,16 +271,16 @@ test('unfinished uploads older than an hour are removed when a new upload starts
   assert.equal(fs.existsSync(path.join(s.dir, young.id)), true);
 });
 
-test('modes: the files folder and each file folder are 0700; files and records are 0600', (t) => {
+test('modes: the files folder and each file folder are 0700; files and records are 0600', { skip: process.platform === 'win32' && 'POSIX mode bits only. Windows ACLs are checked in the installer tests' }, (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const started = s.files.start({ name: 'mode.bin', size: 4 });
-  assert.equal(fs.statSync(s.dir).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(s.dir, started.id)).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(s.dir, `${started.id}.json`)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.join(s.dir, started.id, 'mode.bin.part')).mode & 0o777, 0o600, 'the .part copy is owner-only while it arrives');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(s.dir).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, started.id)).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, `${started.id}.json`)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, started.id, 'mode.bin.part')).mode & 0o777, 0o600, 'the .part copy is owner-only while it arrives');
   s.files.chunk(started.id, 0, Buffer.alloc(4).toString('base64'));
-  assert.equal(fs.statSync(path.join(s.dir, started.id, 'mode.bin')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, started.id, 'mode.bin')).mode & 0o777, 0o600);
   assert.equal(fs.existsSync(path.join(s.dir, started.id, 'mode.bin.part')), false);
 });
 
@@ -294,7 +294,7 @@ test('saveFile: an absolute regular file is copied in as from pm, named by its b
   assert.deepEqual(saved, { id: saved.id, name: 'report.PDF', type: 'application/pdf', bytes: 3000 });
   assert.equal(s.files.meta(saved.id).from, 'pm');
   assert.ok(fs.readFileSync(s.files.read(saved.id).path).equals(body));
-  assert.equal(fs.statSync(path.join(s.dir, saved.id, 'report.PDF')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, saved.id, 'report.PDF')).mode & 0o777, 0o600);
   assert.ok(downloadAll(s.files, saved.id).equals(body));
 
   const odd = path.join(s.home, 'notes.xyz');

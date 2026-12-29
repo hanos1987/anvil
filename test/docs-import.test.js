@@ -264,7 +264,7 @@ test('path: a file over 1,000,000 bytes is a 413 and is not read; one of exactly
 test('path: a file in the roots set by ANVIL_MD_IMPORT_ROOTS is read; the default roots are not used when it is set', async (t) => {
   const dir = tempDir(t);
   const other = tempDir(t);
-  const s = setup(`${other}:${dir}`);
+  const s = setup(`${other}${path.delimiter}${dir}`);
   t.after(() => s.cleanup());
   const parent = await newDoc(s, 'Root');
   assert.equal((await imp(s, { path: write(dir, 'in.md', '# In\nx\n'), parent: parent.id })).title, 'In');

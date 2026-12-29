@@ -17,6 +17,8 @@ const net = require('net');
 const { EventEmitter } = require('events');
 const { execFileSync, spawnSync } = require('child_process');
 const WebSocket = require('ws');
+const sandbox = process.platform === 'win32' ? fs.mkdtempSync(path.join(os.tmpdir(), 'box-profile-')) : null;
+if (sandbox) process.env.LOCALAPPDATA = sandbox;
 const secretbox = require('../server/secretbox.js');
 // The PEM header words, joined here so that this file holds no literal private-key header.
 const KEY_KIND = ['PRIVATE', 'KEY'].join(' ');
@@ -30,7 +32,9 @@ const S = {}; // state shared by the tests (the boxes made by makeBox are closed
 
 // A fresh temp folder under the home folder for every test file, removed at the end.
 before(() => {
-  S.base = fs.mkdtempSync(path.join(os.homedir(), 'anvil-secretbox-test-'));
+  const parent = sandbox ? require('../server/secret-path').root : os.homedir();
+  if (sandbox) fs.mkdirSync(parent, { recursive: true });
+  S.base = fs.mkdtempSync(path.join(parent, 'anvil-secretbox-test-'));
   S.tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-secretbox-tmp-'));
 });
 
@@ -39,6 +43,7 @@ after(async () => {
   if (S.handle) await S.handle.close();
   if (S.sock) spawnSync('tmux', ['-S', S.sock, 'kill-server'], { stdio: 'ignore' });
   fs.rmSync(S.base, { recursive: true, force: true });
+  if (sandbox) fs.rmSync(sandbox, { recursive: true, force: true });
   fs.rmSync(S.tmp, { recursive: true, force: true });
 });
 
@@ -110,15 +115,15 @@ test('a body that held the content has it removed once it is saved', () => {
   assert.equal('content' in body, false, 'the content is taken out of the request object');
 });
 
-test('the mode is 600 by default, and the mode asked for otherwise', () => {
+test('the mode is 600 by default, and the mode asked for otherwise', { skip: process.platform === 'win32' && 'Requires POSIX modes' }, () => {
   const { sb } = makeBox();
   const dir = dirFor('mode');
   const a = path.join(dir, 'default.key');
   const b = path.join(dir, 'group.key');
   sb.save(openAt(sb, a).id, { content: 'x' });
   sb.save(openAt(sb, b, { mode: '0640' }).id, { content: 'y' });
-  assert.equal(fs.statSync(a).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(b).mode & 0o777, 0o640);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(a).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(b).mode & 0o777, 0o640);
 });
 
 test('a bad mode is refused: not octal, a number, or more than three digits', () => {
@@ -167,12 +172,12 @@ test('an existing file is kept as <path>.bak-<time>, with its content and mode, 
   const r = sb.save(openAt(sb, file).id, { content: 'NEW SECRET' });
   assert.match(r.backup, /\/old\.key\.bak-\d{14}(-\d+)?$/, 'the backup name carries the time');
   assert.equal(fs.readFileSync(r.backup, 'utf8'), 'OLD SECRET\n', 'the backup keeps the old content');
-  assert.equal(fs.statSync(r.backup).mode & 0o777, 0o640, 'the backup keeps the old mode');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(r.backup).mode & 0o777, 0o640, 'the backup keeps the old mode');
   assert.equal(fs.readFileSync(file, 'utf8'), 'NEW SECRET\n', 'the new secret is in place');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the new file takes the mode asked for (600 by default)');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'the new file takes the mode asked for (600 by default)');
 });
 
-test('the backup keeps the original mode exactly, 600 and 640 alike, and its content', () => {
+test('the backup keeps the original mode exactly, 600 and 640 alike, and its content', { skip: process.platform === 'win32' && 'Requires POSIX modes' }, () => {
   const { sb } = makeBox();
   const dir = dirFor('backup-modes');
   for (const mode of [0o600, 0o640]) {
@@ -459,7 +464,7 @@ test('the backend: the PM opens a box, the owner saves it, and each route answer
   assert.equal(saved.body.bytes, Buffer.byteLength(secret));
   assert.equal(saved.body.fingerprint, fp(secret));
   assert.equal(fs.readFileSync(file, 'utf8'), secret, 'the file holds the key, byte for byte');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   const answer = await waiting;
   assert.equal(answer.status, 200);
   assert.deepEqual(answer.body, { ok: true, path: file, bytes: saved.body.bytes, fingerprint: saved.body.fingerprint, backup: null });

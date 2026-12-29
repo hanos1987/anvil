@@ -1472,7 +1472,7 @@ test('read: a video reads as its file, with autoplay and its caption; an animate
     { op: 'put', id: 'b3', node: { type: 'docImage', attrs: { asset: pic, w: 4, h: 3, alt: '', strokes: [], animated: true } } },
   ]);
   const lines = (await call(s, 'GET', `/api/docs/${doc.id}/pm/read`)).text.split('\n');
-  assert.match(lines[1], /^\[b2\] \(video, file .*\/assets\/asset-[0-9a-f]{12}\.mp4, autoplay, caption "Turn"\)$/);
+  assert.match(lines[1], /^\[b2\] \(video, file .*[\\/]assets[\\/]asset-[0-9a-f]{12}\.mp4, autoplay, caption "Turn"\)$/);
   assert.match(lines[2], /^\[b3\] \(image 4x3, file .*\.gif, animated\)$/);
 });
 
@@ -1545,7 +1545,7 @@ test('originals: one is stored beside the picture; size=original gives it back; 
   assert.deepEqual(up, { asset, type: 'image/jpeg', bytes: orig.length });
   const dir = path.join(s.home, 'docs', doc.id, 'assets');
   assert.deepEqual(fs.readdirSync(dir).sort(), [`${asset}.orig.jpg`, `${asset}.png`].sort());
-  assert.equal(fs.statSync(path.join(dir, `${asset}.orig.jpg`)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, `${asset}.orig.jpg`)).mode & 0o777, 0o600);
   assert.deepEqual(await call(s, 'GET', `/api/docs/${doc.id}/assets/${asset}`, undefined, 'size=original'), { asset, type: 'image/jpeg', data: orig.toString('base64') });
   const picture = { asset, type: 'image/png', data: display.toString('base64') };
   assert.deepEqual(await call(s, 'GET', `/api/docs/${doc.id}/assets/${asset}`), picture, 'no size: the picture, as before');
@@ -1992,7 +1992,7 @@ test('add_image: a PNG from disk goes at the end of the section with a caption u
 // ---- flattened copies: a marked-up picture's strokes drawn on a PNG beside it ----
 
 // Whether a renderer is on the PATH: the flatten tests need one (they are skipped without it).
-const HAS_RENDERER = spawnSync('sh', ['-c', 'command -v rsvg-convert >/dev/null || command -v convert >/dev/null']).status === 0;
+const HAS_RENDERER = process.platform === 'win32' ? !!require('../server/programs').findProgram('rsvg-convert') : spawnSync('sh', ['-c', 'command -v rsvg-convert >/dev/null || command -v convert >/dev/null']).status === 0;
 
 /** The flattened copies in a doc's assets folder, by file name (sorted). */
 const markedFiles = (s, docId) => fs.readdirSync(path.join(s.home, 'docs', docId, 'assets')).filter((n) => /\.marked-[0-9a-f]{8}\.png$/.test(n)).sort();
@@ -2317,7 +2317,7 @@ test('read: the doc as the PM reads it, with refs, marks, comments, (PM) and the
   assert.equal(lines[4], '[b3.2] [x] done');
   assert.equal(lines[5], '[b4] (empty)');
   // The picture has markup, so its flattened copy is named too (when a tool drew it; this test's PNG is a stub it can draw).
-  assert.match(lines[6], /^\[b5\] \(image 4x3, file .*\/assets\/asset-[0-9a-f]{12}\.png, 3 strokes: red box, green arrow, amber pen(, flattened .*\.marked-[0-9a-f]{8}\.png)?\)$/);
+  assert.match(lines[6], /^\[b5\] \(image 4x3, file .*[\\/]assets[\\/]asset-[0-9a-f]{12}\.png, 3 strokes: red box, green arrow, amber pen(, flattened .*\.marked-[0-9a-f]{8}\.png)?\)$/);
   assert.equal(lines[7], '[b6] from the PM (PM)');
   assert.equal(lines[8], 'Comments:');
   assert.equal(lines[9], '[c1] Sam, open, on "gravity-flip platformer" in [b2]: too close to VVVVVV?');
@@ -2560,7 +2560,7 @@ test('export: a test run refuses wrappit by bare name or by a real path, and run
   assert.match(refusedPath.message, /refusing/);
   // A stub named wrappit under the temp folder runs.
   const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-docs-stub-'));
-  fs.symlinkSync(STUB, path.join(stubDir, 'wrappit'));
+  require('./fake/program').link(stubDir, 'wrappit', STUB);
   t.after(() => fs.rmSync(stubDir, { recursive: true, force: true }));
   const ok = setup({ env: { ANVIL_WRAPPIT_BIN: path.join(stubDir, 'wrappit') } });
   t.after(() => ok.cleanup());

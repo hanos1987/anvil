@@ -26,7 +26,7 @@ const CODEX_MODEL = 'codex/gpt-6.2-astra';
 const AGY_MODEL = 'agy/gemini-4-carbon-medium';
 
 // Every test runs with HOME in a temp folder, so os.homedir() (and the fake codex's log) never touch the real /root.
-const SAVED_ENV = { HOME: process.env.HOME, ANVIL_PM_MEMORY_DIR: process.env.ANVIL_PM_MEMORY_DIR, ANVIL_AGY_LOG: process.env.ANVIL_AGY_LOG };
+const SAVED_ENV = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME, ANVIL_PM_MEMORY_DIR: process.env.ANVIL_PM_MEMORY_DIR, ANVIL_AGY_LOG: process.env.ANVIL_AGY_LOG };
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-pm-memory-'));
 const FAKE_HOME = path.join(TMP, 'home');
 const MEM = path.join(TMP, 'memory');
@@ -38,6 +38,7 @@ fs.mkdirSync(path.join(FAKE_HOME, '.claude'), { recursive: true });
 
 before(() => {
   process.env.HOME = FAKE_HOME;
+  if (process.platform === 'win32') process.env.USERPROFILE = FAKE_HOME;
   process.env.ANVIL_PM_MEMORY_DIR = MEM;
   process.env.ANVIL_AGY_LOG = AGY_LOG;
 });

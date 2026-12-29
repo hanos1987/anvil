@@ -18,6 +18,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude-login-'));
 const home = path.join(dir, 'user');
 const sock = path.join(dir, 'tmux.sock');
 const logins = [path.join(home, '.claude', '.credentials.json'), path.join(home, '.claude-second', '.credentials.json')];
+if (process.platform === 'win32') process.env.USERPROFILE = home;
 process.env.HOME = home; // before the server files load: they work out the default paths from it
 delete process.env.OPENROUTER_API_KEY;
 

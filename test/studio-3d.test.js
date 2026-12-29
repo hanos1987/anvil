@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 
 const REPO = path.join(__dirname, '..');
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 const S = { asks: [], clients: 1 };
 
 // A .glb that is only its JSON chunk (enough for the server's check).

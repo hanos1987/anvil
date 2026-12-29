@@ -443,7 +443,7 @@ test('the voice worker runs only while the Microphone and voice switch is on: of
 // 2 and 3. Real models (CPU). Loaded once for this file.
 // ---------------------------------------------------------------------------
 
-describe('voice with the real models (CPU)', { concurrency: false }, () => {
+describe('voice with the real models (CPU)', { skip: process.platform === 'win32' && 'Requires Linux model files or a Linux Python process', concurrency: false }, () => {
   const settings = {
     voice: { speak: true, speaker: 0, speed: 1.05, autoSend: true, handsFree: false, vadThreshold: 0.5, minSilenceMs: 800 },
   };
@@ -1096,7 +1096,7 @@ describe('Pocket TTS device rules (no GPU, no Python touched)', () => {
     assert.equal(vdev.retryBaseMs({}), 300000);
   });
 
-  test('the CUDA Pocket process: pinned card, PCI order, a memory cap, nice, and the offline cache', () => {
+  test('the CUDA Pocket process: pinned card, PCI order, a memory cap, nice, and the offline cache', { skip: process.platform === 'win32' && 'Requires Linux model files or a Linux Python process' }, () => {
     const plan = vdev.ttsPlan({ device: 'cuda', env: { PATH: '/usr/bin' }, uuid: GPU, python: PY, script: SCRIPT });
     assert.equal(plan.cmd, 'systemd-run');
     assert.ok(plan.args.includes('MemoryMax=4G'));
@@ -1111,7 +1111,7 @@ describe('Pocket TTS device rules (no GPU, no Python touched)', () => {
     assert.equal(plan.systemd, true);
   });
 
-  test('the CPU Pocket process: nice, six threads, and no view of the card; without systemd the CUDA one is plain', () => {
+  test('the CPU Pocket process: nice, six threads, and no view of the card; without systemd the CUDA one is plain', { skip: process.platform === 'win32' && 'Requires Linux model files or a Linux Python process' }, () => {
     const cpu = vdev.ttsPlan({ device: 'cpu', env: {}, python: PY, script: SCRIPT });
     assert.equal(cpu.cmd, 'nice');
     assert.deepEqual(cpu.args, ['-n', '5', PY, '-I', SCRIPT, '--device', 'cpu', '--voice', 'alba', '--threads', '6']);
@@ -1124,7 +1124,7 @@ describe('Pocket TTS device rules (no GPU, no Python touched)', () => {
     assert.equal(plain.env.CUDA_VISIBLE_DEVICES, GPU);
   });
 
-  test('Pocket counts as ready only when the Python, the script and the model folder all exist', () => {
+  test('Pocket counts as ready only when the Python, the script and the model folder all exist', { skip: process.platform === 'win32' && 'Requires Linux model files or a Linux Python process' }, () => {
     assert.equal(vdev.ttsReady({ exists: () => true }), true);
     assert.equal(vdev.ttsReady({ exists: () => false }), false);
     assert.equal(vdev.ttsReady({ exists: (p) => p !== HF }), false, 'the model folder is needed');

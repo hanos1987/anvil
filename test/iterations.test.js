@@ -81,7 +81,7 @@ test('watch glob: refused unless it is an absolute folder and a plain file patte
     '/a/b/x\u0000.png', '/a/b/../c/%2e%2e.png', '/a/b/.', `/a/b/${'x'.repeat(400)}.png`, 42,
   ];
   for (const g of bad) assertStatus(() => it.parseGlob(g), 400);
-  assert.equal(it.parseGlob('/a/b/{after*.png,pass*.png}').dir, '/a/b', 'the folder part is the literal folder');
+  assert.equal(it.parseGlob('/a/b/{after*.png,pass*.png}').dir, path.normalize('/a/b'), 'the folder part is the literal folder');
 });
 
 test('viewer ids are the name slug', () => {
@@ -237,6 +237,8 @@ test('the projects folders in the settings are roots too, at once and without th
   const values = { agents: { projectsRoot: path.dirname(path.dirname(project)) }, permissions: { projectFolders: [] } };
   const make = (config) => it.create({ config: { home: anvilHome, iterationRoots: [], ...config }, settings: { get: () => values }, bus: new EventEmitter() });
   const set = (mod, file) => mod.set({ name: 'Run', reference_path: file, watch_glob: `${path.dirname(file)}/*.png` });
+  const profile = process.env.USERPROFILE;
+  if (process.platform === 'win32') process.env.USERPROFILE = user;
   const realHome = process.env.HOME;
   process.env.HOME = user;
   try {
@@ -258,6 +260,7 @@ test('the projects folders in the settings are roots too, at once and without th
     // ANVIL_ITERATION_ROOTS replaces every default, these folders too.
     assertStatus(() => set(make({ iterationRootsSet: true }), project), 400);
   } finally {
+    if (process.platform === 'win32') process.env.USERPROFILE = profile;
     process.env.HOME = realHome;
   }
 });

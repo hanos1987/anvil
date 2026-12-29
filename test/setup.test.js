@@ -144,10 +144,10 @@ test('helpers: ANSI and control characters are removed, and sign-in words are re
   const env = { PATH: '/usr/bin' };
   addUserBin(env);
   addUserBin(env);
-  assert.equal(env.PATH, `/usr/bin:${path.join(os.homedir(), '.local', 'bin')}`, 'added once, at the end');
+  assert.equal(env.PATH, ['/usr/bin', ...require('../server/programs').vendorDirs()].join(path.delimiter), 'added once, at the end');
 });
 
-test('the list: four names on the first run in order, the rest only under More, each with the exact commands it runs', async () => {
+test('the list: four names on the first run in order, the rest only under More, each with the exact commands it runs', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   const { carriers } = await call('GET', '/api/setup');
   assert.deepEqual(carriers.filter((c) => c.firstRun).map((c) => c.name), ['Claude', 'Codex', 'Antigravity (Google Gemini)', 'Muse']);
@@ -164,7 +164,7 @@ test('the list: four names on the first run in order, the rest only under More, 
   for (const c of carriers) assert.ok(c.pays, `${c.id} says who pays`);
 });
 
-test('a missing CLI: the tab installs it, signs in, and the server reads its models (Claude has no list: the fixed one)', async () => {
+test('a missing CLI: the tab installs it, signs in, and the server reads its models (Claude has no list: the fixed one)', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   assert.equal((await carrier('claude')).detail, 'Not installed');
   const { agentId } = await connect('claude');
@@ -194,7 +194,7 @@ test('a missing CLI: the tab installs it, signs in, and the server reads its mod
   assert.ok(seen.every((t) => !t.includes(GOOD_CODE)), 'what was typed in the terminal is in no reply');
 });
 
-test('installed but signed out: no install, a wrong code says so, and Enter in the terminal tries again', async () => {
+test('installed but signed out: no install, a wrong code says so, and Enter in the terminal tries again', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('agy');
   assert.equal((await carrier('agy')).detail, 'Not signed in');
@@ -215,7 +215,7 @@ test('installed but signed out: no install, a wrong code says so, and Enter in t
   assert.equal(groups[0].listed, true);
 });
 
-test('Ctrl+C stops the login, not the tab: it says cancelled and offers another try', async () => {
+test('Ctrl+C stops the login, not the tab: it says cancelled and offers another try', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('agy');
   await connect('agy');
@@ -226,7 +226,7 @@ test('Ctrl+C stops the login, not the tab: it says cancelled and offers another 
   assert.equal(tabs[0].open, true);
 });
 
-test('a download that fails is a failed install, though the shell after the pipe ends well; no curl at all says how to get it', async () => {
+test('a download that fails is a failed install, though the shell after the pipe ends well; no curl at all says how to get it', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   fs.writeFileSync(world.state('curl-down'), '');
   await connect('claude');
@@ -238,7 +238,7 @@ test('a download that fails is a failed install, though the shell after the pipe
   assert.match((await stageOf('claude', 'failed')).message, /needs curl.*sudo apt install curl$/);
 });
 
-test('a terminal that is closed says so, and an unknown or key-only name has no sign-in tab', async () => {
+test('a terminal that is closed says so, and an unknown or key-only name has no sign-in tab', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('claude');
   await connect('claude');
@@ -262,7 +262,7 @@ test('a double click opens one tab, and a new start closes the tab before it', a
   assert.equal(tabs[1].open, true);
 });
 
-test('sign in again: a CLI that is signed in still runs its login', async () => {
+test('sign in again: a CLI that is signed in still runs its login', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   signIn('claude');
   await connect('claude', { again: true });
@@ -274,7 +274,7 @@ test('sign in again: a CLI that is signed in still runs its login', async () => 
   assert.equal(tabs[1].text.includes('auth login'), false, 'without it, a signed-in CLI has nothing to run');
 });
 
-test('codex: the device login ends once the code is approved; its 1 MB catalog gives the listed models only, and they last', async () => {
+test('codex: the device login ends once the code is approved; its 1 MB catalog gives the listed models only, and they last', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   const told = [];
   ctx.bus.on('pm.models', (list) => told.push(list));
@@ -300,7 +300,7 @@ test('codex: the device login ends once the code is approved; its 1 MB catalog g
   assert.deepEqual(create(ctx, { requireOwner: () => {} }).addedModels(), [], 'a broken file does not stop the server');
 });
 
-test('a CLI that cannot list its models: the page is told, and gets the fixed list; a later read works', async () => {
+test('a CLI that cannot list its models: the page is told, and gets the fixed list; a later read works', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   signIn('muse');
   fs.writeFileSync(world.state('muse-nolist'), '');
@@ -324,7 +324,7 @@ test('model lists are read strictly: prose, options, odd characters and junk giv
   for (const bad of ['', 'null', '[]', '{"models": 5}', '{"models": [null, 5, {"slug": 5, "visibility": "list"}]}', '{"models"']) assert.deepEqual(parseCodex(bad), []);
 });
 
-test('use a key with the program missing: the tab installs it and stops there', async () => {
+test('use a key with the program missing: the tab installs it and stops there', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   await connect('codex', { installOnly: true });
   assert.equal((await stageOf('codex', 'models')).message, 'Checking that Codex is installed...', 'not "signed in"');
@@ -333,7 +333,7 @@ test('use a key with the program missing: the tab installs it and stops there', 
   assert.equal((await carrier('codex')).detail, 'Not signed in');
 });
 
-test('status: installed and signed out, then signed in; the permissions come with it', async () => {
+test('status: installed and signed out, then signed in; the permissions come with it', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('claude');
   const first = await call('GET', '/api/setup');
@@ -360,7 +360,7 @@ test('GET /api/setup with every switch saved shows those values, not the default
 });
 
 for (const id of ['codex', 'muse']) {
-  test(`${id}: a fast install is visible while sign-in is still waiting`, async () => {
+  test(`${id}: a fast install is visible while sign-in is still waiting`, { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
     let t = 1000;
     newSetup({ statusTtlMs: 30000, now: () => t });
     assert.equal((await carrier(id)).installed, false);
@@ -374,7 +374,7 @@ for (const id of ['codex', 'muse']) {
   });
 }
 
-test('connected is cached for 30 seconds', async () => {
+test('connected is cached for 30 seconds', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   let t = 1000;
   newSetup({ statusTtlMs: 30000, now: () => t });
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'claude').connected, false);
@@ -394,12 +394,12 @@ test('a key for OpenRouter is written to the key file with mode 600 (folder 700)
   assert.equal(seen.some((t) => t.includes(key)), false, 'the key is in no reply');
   const file = path.join(dir, 'sub', '.openrouter_key');
   assert.equal(fs.readFileSync(file, 'utf8').trim(), key);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'openrouter').connected, true);
 });
 
-test('a key for codex goes on stdin of its own key command: never in the arguments, never in a reply', async () => {
+test('a key for codex goes on stdin of its own key command: never in the arguments, never in a reply', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('codex');
   const key = `sk-${crypto.randomBytes(20).toString('hex')}`;
@@ -410,7 +410,7 @@ test('a key for codex goes on stdin of its own key command: never in the argumen
   assert.equal(seen.some((t) => t.includes(key)), false);
 });
 
-test('a key for muse goes to muse auth set on stdin', async () => {
+test('a key for muse goes to muse auth set on stdin', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('muse');
   const key = `meta-${crypto.randomBytes(16).toString('hex')}`;
@@ -418,7 +418,7 @@ test('a key for muse goes to muse auth set on stdin', async () => {
   assert.equal((await call('GET', '/api/setup')).carriers.find((c) => c.id === 'muse').connected, true);
 });
 
-test('muse is signed in when it lists its models: not before, and not once it stops', async () => {
+test('muse is signed in when it lists its models: not before, and not once it stops', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   world.install('muse');
   assert.deepEqual([(await carrier('muse')).installed, (await carrier('muse')).connected], [true, false]);
@@ -437,7 +437,7 @@ test('keys: too short, with a space, or for a carrier with no key are refused', 
   assert.throws(() => cleanKey(''), (e) => e.status === 400);
 });
 
-test('done: needs a connected carrier, and the PM model must belong to a connected one', async () => {
+test('done: needs a connected carrier, and the PM model must belong to a connected one', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'claude-sonnet-5-5' }), 400);
   signIn('agy');
@@ -451,7 +451,7 @@ test('done: needs a connected carrier, and the PM model must belong to a connect
   assert.equal(settings.state.setup.done, true);
 });
 
-test('only Claude, Codex, Antigravity or Muse finishes the first run: an OpenRouter key alone does not', async () => {
+test('only Claude, Codex, Antigravity or Muse finishes the first run: an OpenRouter key alone does not', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   await call('POST', '/api/setup/key/openrouter', { key: `sk-or-${crypto.randomBytes(20).toString('hex')}` });
   assert.equal((await carrier('openrouter')).connected, true);
@@ -478,7 +478,7 @@ test('the Muse note says whether the training mode is off for the runs Anvil sta
   assert.match((await carrier('muse')).note, /Meta may train on your code.*not switched off/);
 });
 
-test('done with no PM model sent (blank counts as none): the first run finishes and the PM and agent models keep their settings', async () => {
+test('done with no PM model sent (blank counts as none): the first run finishes and the PM and agent models keep their settings', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   settings.state.pm = { model: 'claude-opus-5-5' };
   await rejectsWith(call('POST', '/api/setup/done', {}), 400);
@@ -499,7 +499,7 @@ test('done: an unknown PM model, or one that is not text, is refused and nothing
   assert.equal(settings.state.setup.done, false);
 });
 
-test('done: a muse/ model is accepted by prefix once muse is connected', async () => {
+test('done: a muse/ model is accepted by prefix once muse is connected', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async () => {
   newSetup();
   signIn('muse');
   await rejectsWith(call('POST', '/api/setup/done', { pmModel: 'muse/' }), 400);
@@ -533,7 +533,7 @@ test('writeKeyFile: a key file is written atomically', () => {
   const file = path.join(folder, '.key');
   writeKeyFile(file, 'abcdefgh1234');
   assert.equal(fs.readFileSync(file, 'utf8'), 'abcdefgh1234\n');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(folder), ['.key']);
 });
 
@@ -558,7 +558,7 @@ test('without terminal tabs the sign-in answers 501, and the owner check runs be
 
 // ---- the first run on the real server: a fresh home, the switches, a sign-in, then Start ----
 
-test('the first run on a real server: a fresh home shows the nine switches at their safe values, saved switches come back, and Start finishes', async (t) => {
+test('the first run on a real server: a fresh home shows the nine switches at their safe values, saved switches come back, and Start finishes', { skip: process.platform === 'win32' && 'Uses the Unix shell installer and fake CLI scripts. Windows installers run in the platform job' }, async (t) => {
   const net = require('net');
   const { spawnSync } = require('child_process');
   newWorld();

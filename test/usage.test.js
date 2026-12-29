@@ -113,11 +113,11 @@ before(async () => {
     agy: write('agy', '#!/bin/sh\n', 0o755),
     agyUsage: path.join(S.dir, 'agy-usage.json'),
     nvidiaSmi: write(
-      'nvidia-smi',
+      'nvidia-smi.js',
       [
-        '#!/bin/sh',
-        'echo "0, NVIDIA GeForce RTX 3090, 00000000:01:00.0, 37, 1234, 24576"',
-        'echo "1, NVIDIA GeForce RTX 3090, 00000000:02:00.0, 0, 0, 24576"',
+        '#!/usr/bin/env node',
+        'console.log("0, NVIDIA GeForce RTX 3090, 00000000:01:00.0, 37, 1234, 24576")',
+        'console.log("1, NVIDIA GeForce RTX 3090, 00000000:02:00.0, 0, 0, 24576")',
         '',
       ].join('\n'),
       0o755,

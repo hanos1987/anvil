@@ -85,17 +85,17 @@ files. An administrator can still take ownership.
 **Trying the Windows test zip?** Use a PC where you have permission. The scripts are unsigned. Stop if your workplace
 blocks them. Use a fresh Windows account if you already have Anvil or want to try a CLI without changing your usual setup.
 
-1. Have Node 22 or newer and Git installed. The commands above install them separately.
+1. Choose X64 for an Intel or AMD PC, or ARM64 for Windows on Arm. The zip includes Node and npm.
 2. Extract the zip to a private folder you will keep, such as `%USERPROFILE%\AnvilTest`.
 3. Double-click **Install Anvil.cmd**. It runs the PowerShell installer above, downloads packages including Electron into
-   the extracted folder, and adds Start menu and Startup shortcuts. The local server starts now and at sign-in.
+   the extracted folder, and adds Start menu and Startup shortcuts. If Git is missing, answer **Y** to download MinGit
+   (about 53 MB) into the same folder. Only Anvil uses these copies. The local server starts now and at sign-in.
 4. Open **Anvil** from Start. Stop at **Pick your AI** for a test that installs no AI software.
 5. Optional on a personal PC. Click an AI to run its own installer and open its sign-in in a terminal. Its program
    and account settings are separate from Anvil.
 6. To remove Anvil, close it and run **Uninstall Anvil.cmd**. Then delete the extracted folder, zip and
    `%LOCALAPPDATA%\Anvil` (including all chats and settings). Keep any projects you need first. Remove any new
-   CLI separately using its vendor's instructions. Remove Node and Git in Installed apps only if you installed them
-   just for this test.
+   CLI separately using its vendor's instructions. The included Node and private Git go with the extracted folder.
 
 **Update.** In the `anvil` folder, run these. The second one also restarts the server, so use it after any change to Anvil.
 

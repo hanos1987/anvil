@@ -51,7 +51,7 @@ function render(text, env = process.env) {
     for (const [key, word] of Object.entries(words)) out = out.split(`{{${key}}}`).join(word);
     return out;
   };
-  const bare = (line) => line.replace(/\n$/, '');
+  const bare = (line) => line.replace(/\r?\n$/, '');
   const lines = text.split(/(?<=\n)/);
   const out = [];
   let plain = [];

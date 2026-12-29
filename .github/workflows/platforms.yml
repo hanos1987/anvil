@@ -127,14 +127,26 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath "$env:RUNNER_TEMP/source.zip" -DestinationPath "$env:RUNNER_TEMP/Anvil"
 
+      - name: Bundle the official Node zip for this processor
+        shell: pwsh
+        run: |
+          . ./scripts/windows-tools.ps1
+          $arch = node -p 'process.arch'
+          $tools = Get-AnvilTools $arch
+          $runtime = "$env:RUNNER_TEMP/Anvil/runtime"
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          Set-Content "$runtime/arch.txt" $arch -Encoding ascii
+          Invoke-WebRequest -Uri $tools.nodeUrl -OutFile "$runtime/node.zip"
+          Confirm-Archive "$runtime/node.zip" $tools.nodeHash
+
       - name: Run both shortcuts in a new account
         run: node test/platform/smoke.js --only win-user --package "${{ runner.temp }}/Anvil" --out "${{ runner.temp }}/platform-results"
 
       - name: Keep the Windows test zip
-        if: matrix.os == 'windows-2025'
+        if: matrix.os != 'windows-2022'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Anvil-Windows-test
+          name: Anvil-Windows-${{ runner.arch }}
           path: ${{ runner.temp }}/Anvil
           if-no-files-found: error
           retention-days: 14

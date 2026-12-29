@@ -64,9 +64,9 @@ test('save stores a PNG with its thumbnail; get and read give them back', (t) =>
 
   assert.match(saved.id, /^img-[0-9a-f]{12}$/);
   assert.deepEqual(saved, { id: saved.id, type: 'image/png', bytes: pic.length });
-  assert.equal(fs.statSync(s.dir).mode & 0o777, 0o700, 'the images folder is owner-only');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(s.dir).mode & 0o777, 0o700, 'the images folder is owner-only');
   assert.deepEqual(filesIn(s.dir), [`${saved.id}.png`, `${saved.id}.thumb.jpg`].sort());
-  assert.equal(fs.statSync(path.join(s.dir, `${saved.id}.png`)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, `${saved.id}.png`)).mode & 0o777, 0o600);
 
   assert.deepEqual(s.images.get(saved.id), { id: saved.id, type: 'image/png', data: pic.toString('base64') });
   assert.deepEqual(s.images.get(saved.id, 'full'), s.images.get(saved.id));
@@ -244,7 +244,7 @@ test('saveOriginal stores <id>.orig beside the picture; size=original gives it b
   const orig = fakeJpeg(4000);
   assert.deepEqual(s.images.saveOriginal(saved.id, { type: 'image/jpeg', data: orig.toString('base64') }), { id: saved.id, type: 'image/jpeg', bytes: 4000 });
   assert.deepEqual(filesIn(s.dir), [`${saved.id}.orig.jpg`, `${saved.id}.png`].sort());
-  assert.equal(fs.statSync(path.join(s.dir, `${saved.id}.orig.jpg`)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.dir, `${saved.id}.orig.jpg`)).mode & 0o777, 0o600);
   assert.deepEqual(s.images.get(saved.id, 'original'), { id: saved.id, type: 'image/jpeg', data: orig.toString('base64') });
   assert.equal(s.images.get(saved.id).type, 'image/png', 'the plain get is the picture');
   assert.equal(s.images.get(saved.id, 'full').type, 'image/png');

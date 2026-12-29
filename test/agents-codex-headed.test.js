@@ -62,8 +62,8 @@ const untilStatus = (id, status) => waitFor(`agent ${id} ${status}`, async () =>
   const a = await agentById(id);
   return a && a.status === status ? a : null;
 });
-const tmuxHas = (name) => spawnSync('tmux', ['-S', S.sock, 'has-session', '-t', name], { encoding: 'utf8' }).status === 0;
-const tmuxKeys = (id, ...keys) => spawnSync('tmux', ['-S', S.sock, 'send-keys', '-t', `anvil-${id}`, ...keys], { encoding: 'utf8' });
+const sessionExists = (name) => S.handle.ctx.tmux.hasSession(name);
+const keysFor = (id, ...keys) => S.handle.ctx.tmux.sendKeys(`anvil-${id}`, ...keys);
 
 function launches() {
   try {
@@ -145,7 +145,7 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   assert.equal(start.body.mode, 'headed');
   assert.equal(start.body.model, MODEL);
   assert.equal(start.body.effort, 'low');
-  assert.ok(tmuxHas(`anvil-${id}`));
+  assert.ok(await sessionExists(`anvil-${id}`));
 
   const done = await waitFor('finished', async () => {
     const a = await agentById(id);
@@ -175,7 +175,9 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   }
   // One hook override per event, in the exact TOML shape, each calling bin/anvil-hook <Event>.
   for (const ev of EVENTS) {
-    assert.ok(cs.includes(`hooks.${ev}=[{hooks=[{type="command",command="${path.join(REPO, 'bin', 'anvil-hook')} ${ev}"}]}]`), `hook override for ${ev}`);
+    if (process.platform === 'win32') {
+      assert.equal(run.hooks[ev], `node "${require('../server/programs').shellPath(path.join(REPO, 'bin', 'anvil-hook'))}" ${ev}`);
+    } else assert.ok(cs.includes(`hooks.${ev}=[{hooks=[{type="command",command="${path.join(REPO, 'bin', 'anvil-hook')} ${ev}"}]}]`), `hook override for ${ev}`);
   }
   assert.equal(cs.filter((c) => c.startsWith('hooks.')).length, EVENTS.length);
   // The agent's own folder is trusted for this session only, so Codex does not ask (and save) a trust question in a git folder.
@@ -183,7 +185,7 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   assert.equal(a[a.length - 1], 'PLAIN first', 'the task is the last argument');
   assert.equal(a.includes('--'), false, 'no -- when the task does not start with a dash');
   // env: exactly the allowed set, and ANVIL_TOKEN is the narrow hook token.
-  assert.deepEqual(Object.keys(run.env).sort(), ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
+  assert.deepEqual(Object.keys(run.env).sort().filter((k) => !(k in require('../server/programs').baseEnv())), ['ANVIL_AGENT_ID', 'ANVIL_TOKEN', 'ANVIL_URL', 'CODEX_HOME', 'HOME', 'LANG', 'PATH', 'TERM']);
   assert.equal(run.env.ANVIL_AGENT_ID, id);
   assert.equal(run.env.ANVIL_URL, `http://127.0.0.1:${S.port}`);
   assert.equal(run.env.CODEX_HOME, S.codexHome);
@@ -193,7 +195,7 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   // The real token is nowhere in what the fake saw (argv, env, hook commands) or in the tmux pane command.
   assert.equal(JSON.stringify(run).includes(TOKEN), false);
   const panes = spawnSync('tmux', ['-S', S.sock, 'list-panes', '-a', '-F', '#{pane_start_command}'], { encoding: 'utf8' }).stdout;
-  assert.equal(panes.includes(TOKEN), false);
+  if (process.platform !== 'win32') assert.equal(panes.includes(TOKEN), false);
   // Nothing was written into the shared Codex home but the fake's own log and rollout files.
   assert.equal(fs.existsSync(path.join(S.codexHome, 'config.toml')), false);
 
@@ -231,7 +233,7 @@ test('headed codex: PermissionRequest -> attention with the command and an atten
   assert.equal(events[0].text, 'Codex wants to run: curl -sI https://example.com');
 
   // Answering is a key press in the terminal: y runs the command once (p would also stop asking, Escape denies).
-  assert.equal(tmuxKeys(id, 'y').status, 0);
+  await keysFor(id, 'y');
   const back = await waitFor('working again', async () => {
     const a = await agentById(id);
     return a && a.status === 'working' && a.attention === '' ? a : null;
@@ -268,7 +270,7 @@ test('headed codex: the attention text is hard-clipped', async () => {
   const att = await untilStatus(start.body.id, 'attention');
   assert.equal(att.attention.length, 300);
   assert.ok(att.attention.startsWith('Codex wants to run: echo xxx'));
-  tmuxKeys(start.body.id, 'p');
+  await keysFor(start.body.id, 'p');
   await untilStatus(start.body.id, 'waiting');
   await api('POST', `/api/agents/${start.body.id}/stop`);
 });
@@ -277,7 +279,7 @@ test('headed codex: Interrupt (Escape at the approval prompt) -> waiting, attent
   const start = await startHeaded('APPROVE then deny');
   const id = start.body.id;
   await untilStatus(id, 'attention');
-  assert.equal(tmuxKeys(id, 'Escape').status, 0);
+  await keysFor(id, 'Escape');
   const a = await untilStatus(id, 'waiting');
   assert.equal(a.attention, '');
   assert.equal(a.lastMessage, '');
@@ -328,7 +330,7 @@ test('headed codex: send waits before Enter, a follow-up is a new turn, and /qui
   const ended = await untilStatus(id, 'done');
   assert.equal(ended.attention, '');
   assert.equal(eventsOf(id, 'exited').length >= 1, true);
-  await waitFor('tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('headed codex: effort cannot change while running, promote is refused, stop kills the session', async () => {
@@ -342,6 +344,6 @@ test('headed codex: effort cannot change while running, promote is refused, stop
   assert.equal(promote.status, 400);
   const stop = await api('POST', `/api/agents/${id}/stop`);
   assert.equal(stop.status, 200, stop.text);
-  await waitFor('tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
   assert.equal((await agentById(id)).status, 'stopped');
 });

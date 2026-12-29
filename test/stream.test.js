@@ -858,7 +858,7 @@ describe('sessions: detach, resume, takeover, pings, hidden tabs and the explici
 
 // ---- the backend wiring: /stream, /api/web/embeddable and the guest server (a real server, no Chrome needed) ---
 
-test('the real backend: /stream is the owner only and never on the guest server, and /api/web/embeddable applies the home-network rule', { timeout: 60000 }, async (t) => {
+test('the real backend: /stream is the owner only and never on the guest server, and /api/web/embeddable applies the home-network rule', { skip: process.platform === 'win32' && 'Requires the Linux browser and audio service', timeout: 60000 }, async (t) => {
   const root = tmp('anvil-stream-backend-');
   const { start } = require('../server/index.js');
   const env = {
@@ -1071,7 +1071,7 @@ test('a frame for the app: byte 0 is 0x01, bytes 1 to 8 the time as a float64, a
   assert.equal(audio.stateOn(OPUS_HEAD_PACKET).head, OPUS_HEAD_PACKET.toString('base64'));
 });
 
-test('fail-safe: when the sound server cannot come up, the browser starts with --mute-audio and the status line says unavailable', { timeout: 60000 }, () => {
+test('fail-safe: when the sound server cannot come up, the browser starts with --mute-audio and the status line says unavailable', { skip: process.platform === 'win32' && 'Requires the Linux browser and audio service', timeout: 60000 }, () => {
   // The real handoff and sound prelude, run with no sound tools on the path. A stand-in for Chrome writes its arguments.
   const dir = tmp('anvil-audio-failsafe-');
   const empty = path.join(dir, 'empty-path');
@@ -1093,7 +1093,7 @@ test('fail-safe: when the sound server cannot come up, the browser starts with -
   assert.deepEqual(argv, ['--headless=new', '--remote-debugging-pipe', '--mute-audio'], 'Chrome is muted, and gets no autoplay flag');
 });
 
-test('WirePlumber and the sound capture are started again when they do not do their work', { timeout: 60000 }, () => {
+test('WirePlumber and the sound capture are started again when they do not do their work', { skip: process.platform === 'win32' && 'Requires the Linux browser and audio service', timeout: 60000 }, () => {
   // The real handoff and sound prelude with stand-ins for the sound tools. The first WirePlumber
   // gives the sink no port, the second one does. ffmpeg fails twice, then sends its bytes and ends the loop.
   const dir = tmp('anvil-audio-again-');
@@ -1405,7 +1405,7 @@ test('frame: byte 0 is 2, byte 1 the key flag, bytes 2 to 9 the time as a float6
   assert.equal(video.FRAME_VIDEO, 2);
 });
 
-test('the real shell is valid sh, starts Xvfb and the helper, and never names the headless or automation flags', () => {
+test('the real shell is valid sh, starts Xvfb and the helper, and never names the headless or automation flags', { skip: process.platform === 'win32' && 'Requires the Linux browser and audio service' }, () => {
   const dir = tmp('anvil-real-sh-');
   const file = path.join(dir, 'shell.sh');
   const shell = stream.realShell();
@@ -1418,7 +1418,7 @@ test('the real shell is valid sh, starts Xvfb and the helper, and never names th
   assert.ok(!/--headless|--enable-automation|--remote-debugging-port/.test(shell));
 });
 
-test('the window resize in the prelude looks for the window for a while, and checks the size it got (with a retry)', () => {
+test('the window resize in the prelude looks for the window for a while, and checks the size it got (with a retry)', { skip: process.platform === 'win32' && 'Requires the Linux browser and audio service' }, () => {
   const prelude = video.prelude(2560, 1600);
   // The search is retried: up to 40 times, 0.05 s apart, until a window is found.
   assert.match(prelude, /winsize\(\) \{/);

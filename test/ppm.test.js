@@ -156,7 +156,7 @@ test('pilot on: a project PM is made on first use, with its own folder, mcp.json
   const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'mcp.json'), 'utf8'));
   assert.equal(cfg.mcpServers.anvil.env.ANVIL_PM_ROLE, 'project');
   assert.equal(cfg.mcpServers.anvil.env.ANVIL_PM_PROJECT, PROJECT);
-  assert.equal(fs.statSync(path.join(dir, 'mcp.json')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'mcp.json')).mode & 0o777, 0o600);
   assert.equal(launchesIn(dir).length, 0, 'still no process: ensuring is not waking');
 
   const token = tokenOf(env);
@@ -270,7 +270,7 @@ test('state: set, then read back; a card over 3000 characters is refused; no sta
   assert.deepEqual(env.ppm.setState(PROJECT, 'Level two, blocked on art'), { ok: true });
   assert.deepEqual(env.ppm.getState(PROJECT), { project: PROJECT, text: 'Level two, blocked on art' });
   const file = path.join(env.home, 'ppm', PROJECT, 'state.md');
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.throws(() => env.ppm.setState(PROJECT, 'x'.repeat(3001)), (err) => err.status === 400);
   assert.equal(env.ppm.getState(PROJECT).text, 'Level two, blocked on art', 'the refused card changed nothing');
   env.ppm.setState(PROJECT, 'y'.repeat(3000));

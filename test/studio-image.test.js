@@ -22,7 +22,7 @@ const FAKE = path.join(__dirname, 'fake-claude.js');
 const TOKEN = 'studio-image-token-' + crypto.randomBytes(8).toString('hex');
 const S = {};
 
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 
 function freePort() {
   return new Promise((resolve, reject) => {

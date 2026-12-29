@@ -167,3 +167,22 @@ test('public Windows results omit sign-in text on success and failure, even when
     }
   }
 });
+
+test('an explicit JS runner can receive arbitrary text directly, while PATH ignores bare JS files', () => {
+  const dir = tempDir('anvil-script-');
+  const file = program(dir, 'runner.js');
+  const opts = { platform: 'win32', env: { PATH: dir, USERPROFILE: dir } };
+  assert.equal(programs.findProgram('runner', opts), null);
+  assert.equal(programs.findProgram(file, opts), file);
+  const args = [file, 'two words & more'];
+  assert.deepEqual(programs.terminalArgv(args, opts), [process.execPath, ...args]);
+  assert.deepEqual(programs.command(args, opts), { file: process.execPath, args, options: {} });
+});
+
+test('Windows secret files require a drive path without streams, device names or traversal', () => {
+  const { local } = require('../server/secret-path');
+  assert.ok(local('D:/My Files/example.txt'));
+  for (const file of ['D:/x/../file', 'D:/x/file:stream', 'D:/x/NUL.txt', '//server/share/file', 'D:relative', '//?/C:/device']) {
+    assert.equal(local(file), false, file);
+  }
+});

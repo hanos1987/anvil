@@ -233,13 +233,25 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     await needInstalled();
     const found = async () => (await api('GET', '/api/setup')).carriers.filter((c) => c.installed).map((c) => c.id);
     const before = await found();
+    await closeApp();
     await installer('install-again');
     await until(`/api/health on port ${PORT}`, health, 30 * 1000);
     const after = await found();
     const lost = before.filter((id) => !after.includes(id));
     await checkPermissions();
     if (lost.length) throw new Error(`after the second run Anvil no longer finds ${lost.join(', ')}`);
-    return `it ran again, the server answers, and Anvil still finds ${after.join(', ') || 'no CLI'}`;
+    // Reopen the actual installed window without capturing a sign-in tab, even on failure.
+    const link = await shortcut((await shortcuts())[0]);
+    app = await require('playwright')._electron.launch({ executablePath: link.target, args: ['--disable-gpu', ...splitArgs(link.args)], cwd: link.cwd || ROOT, env: realEnv(), timeout: MINUTE });
+    try {
+      const page = await app.firstWindow({ timeout: MINUTE });
+      await page.getByRole('heading', { name: 'Pick your AI' }).waitFor({ timeout: MINUTE });
+    } catch {
+      throw new Error('the window did not show the setup page after the update');
+    } finally {
+      await closeApp();
+    }
+    return `the window reopened, the server answers, and Anvil still finds ${after.join(', ') || 'no CLI'}`;
   }
 
   // A new local user who is not an administrator runs the same install, as a scheduled task of its own.
@@ -249,16 +261,16 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
     const name = 'anvilstd';
     const task = 'anvil-standard-user';
     fs.cpSync(packageDir || ROOT, repo, { recursive: true, filter: (from) => !['node_modules', '.git'].includes(path.basename(from)) });
-    const git = path.dirname((await query('(Get-Command git.exe).Source')));
+    const bundled = fs.existsSync(path.join(repo, 'runtime', 'node.zip'));
     const script = path.join(base, 'run.ps1');
     const result = path.join(base, 'result.json');
     const log = path.join(base, 'install.log');
     // Use the same two launchers as a zip download. Only the copy gets npm packages or user data.
-    const run = (action, to) => `  cmd.exe /d /c ${quoted(`call "${path.join(repo, action + ' Anvil.cmd')}" ${to} ${log} 2>&1`)}`;
+    const run = (action, to) => `  cmd.exe /d /c ${quoted(`call "${path.join(repo, action + ' Anvil.cmd')}" ${bundled && action === 'Install' ? '-FetchGit' : ''} ${to} ${log} 2>&1`)}`;
     fs.writeFileSync(script, [
       "$ProgressPreference = 'SilentlyContinue'",
       `$env:ANVIL_PORT = '${USER_PORT}'`,
-      `$env:Path = ${quoted(`${path.dirname(process.execPath)};${git};`)} + $env:Path`,
+      ...(bundled ? [String.raw`$env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"`] : []),
       '$out = @{}',
       'try {',
       '  $me = [Security.Principal.WindowsIdentity]::GetCurrent()',
@@ -267,6 +279,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       "$env:CI = '1'",
       run('Install', '>'),
       '  $out.install = $LASTEXITCODE',
+      `  $out.git = Test-Path -LiteralPath ${quoted(path.join(repo, 'runtime', 'git', 'cmd', 'git.exe'))}`,
       `  $out.version = (Invoke-RestMethod http://127.0.0.1:${USER_PORT}/api/health -TimeoutSec 10).version`,
       '} catch { $out.error = "$_" }',
       run('Uninstall', '>>'),
@@ -296,6 +309,7 @@ module.exports = ({ ROOT, outDir, dir, sleep, lastLines, save, until, request, o
       console.log('Missing profile folders before install:', (got.missing || []).join(', ') || 'none');
       if (got.admin !== false) throw new Error('the new user turned out to be an administrator, so this shows nothing');
       if (got.install !== 0 || !got.version) throw new Error(`install.ps1 ended with ${got.install}; ${got.error || 'no health answer'}\n${lastLines(logged, 12)}`);
+      if (bundled && !got.git) throw new Error('the test did not install a private Git');
       if (got.uninstall !== 0) throw new Error(`uninstall ended with ${got.uninstall}`);
       return `a new user without administrator rights installed it, and version ${got.version} answered (run as a scheduled task, without a desktop)`;
     } finally {

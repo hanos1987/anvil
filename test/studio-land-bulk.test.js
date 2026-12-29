@@ -12,7 +12,7 @@ const path = require('path');
 const { writeLand } = require('./land-fixture');
 
 const REPO = path.join(__dirname, '..');
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 const S = {};
 
 // Twenty more collision circles in a row at z = 60: twelve woods and eight cliff, all from the edge.

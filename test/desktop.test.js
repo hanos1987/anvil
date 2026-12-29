@@ -188,7 +188,7 @@ function everything(s) {
   return JSON.stringify({ notes: s.notes, toasts: s.toasts, shown: s.shown });
 }
 
-test('the X tools run as the desktop user through runuser, on his display, with his session variables', async (t) => {
+test('the X tools run as the desktop user through runuser, on his display, with his session variables', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await shot(s);
@@ -202,7 +202,7 @@ test('the X tools run as the desktop user through runuser, on his display, with 
   assert.deepEqual(lastRun(s, 'xdotool').slice(AS_OWNER.length), ['xdotool', 'type', '--clearmodifiers', '--delay', '12', '--', 'hi']);
 });
 
-test('a desktop user with another uid gets the session folders of that uid; ANVIL_DESKTOP_UID still wins', async (t) => {
+test('a desktop user with another uid gets the session folders of that uid; ANVIL_DESKTOP_UID still wins', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const { uid, username: name } = os.userInfo();
   for (const [env, want] of [[{ ANVIL_DESKTOP_USER: name }, uid], [{ ANVIL_DESKTOP_USER: name, ANVIL_DESKTOP_UID: '4321' }, 4321]]) {
     const s = setup({ env });
@@ -212,7 +212,7 @@ test('a desktop user with another uid gets the session folders of that uid; ANVI
   }
 });
 
-test('a user name with a dot or capitals is taken; one with other characters stops the start', (t) => {
+test('a user name with a dot or capitals is taken; one with other characters stops the start', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, (t) => {
   const s = setup({ env: { ANVIL_DESKTOP_USER: 'Sam.Lee' } });
   t.after(() => s.cleanup());
   for (const bad of ['-u', 'sam lee', 'sam/lee', 'sam;id']) {
@@ -221,7 +221,7 @@ test('a user name with a dot or capitals is taken; one with other characters sto
   }
 });
 
-test('monitors: the screens from xrandr, and the status shows them with the switch on', async (t) => {
+test('monitors: the screens from xrandr, and the status shows them with the switch on', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   assert.deepEqual(x11.parseMonitors(XRANDR).map((m) => [m.name, m.primary]), [['HDMI-0', true], ['DP-2', false], ['HDMI-1', false]]);
@@ -234,7 +234,7 @@ test('monitors: the screens from xrandr, and the status shows them with the swit
   assert.equal(st.monitors.length, 3);
 });
 
-test('screenshot: saved under shots/ (folder 0700, file 0600); the reply has the size and the screen', async (t) => {
+test('screenshot: saved under shots/ (folder 0700, file 0600); the reply has the size and the screen', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const r = await shot(s);
@@ -256,7 +256,7 @@ test('screenshot: saved under shots/ (folder 0700, file 0600); the reply has the
   assert.equal(s.notes[s.notes.length - 1], 'Screenshot of HDMI-0 (1568x882).');
 });
 
-test('screenshot "all" covers the whole layout: origin 0,0, 6400x1440', async (t) => {
+test('screenshot "all" covers the whole layout: origin 0,0, 6400x1440', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const r = await shot(s, { monitor: 'all' });
@@ -266,7 +266,7 @@ test('screenshot "all" covers the whole layout: origin 0,0, 6400x1440', async (t
   assert.equal(lastRun(s, 'import').includes('6400x1440+0+0'), true);
 });
 
-test('screenshot: a named screen works; an unknown name or bad fields are 400', async (t) => {
+test('screenshot: a named screen works; an unknown name or bad fields are 400', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const r = await shot(s, { monitor: 'DP-2' });
@@ -278,7 +278,7 @@ test('screenshot: a named screen works; an unknown name or bad fields are 400', 
   await refused(shot(s, { caption: 5 }), 400);
 });
 
-test('screenshot: keeps the newest 40 on disk and deletes the rest', async (t) => {
+test('screenshot: keeps the newest 40 on disk and deletes the rest', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   let last = null;
@@ -294,7 +294,7 @@ test('screenshot: keeps the newest 40 on disk and deletes the rest', async (t) =
   assert.equal(fs.existsSync(last.path), true, 'the newest is kept');
 });
 
-test('screenshot with show: the picture goes to the PM with the caption (or the default one)', async (t) => {
+test('screenshot with show: the picture goes to the PM with the caption (or the default one)', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const a = await shot(s, { show: true, caption: '  Here is the form  ' });
@@ -304,7 +304,7 @@ test('screenshot with show: the picture goes to the PM with the caption (or the 
   assert.equal(s.shown[1].caption, 'Screenshot of HDMI-0');
 });
 
-test('clicks: need a fresh screenshot; the point maps from the picture to the screen', async (t) => {
+test('clicks: need a fresh screenshot; the point maps from the picture to the screen', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await refused(post(s, P.click, { x: 784, y: 441 }), 409, /Take a desktop_screenshot first/);
@@ -322,7 +322,7 @@ test('clicks: need a fresh screenshot; the point maps from the picture to the sc
   await refused(post(s, P.click, { x: 1, y: 1, button: 'wheel' }), 400);
 });
 
-test('a click after more than 120 s is refused as stale; at exactly 120 s it is still fine', async (t) => {
+test('a click after more than 120 s is refused as stale; at exactly 120 s it is still fine', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await shot(s);
@@ -334,7 +334,7 @@ test('a click after more than 120 s is refused as stale; at exactly 120 s it is 
   assert.equal(s.notes.filter((n) => n === 'Refused click: no fresh screenshot.').length, 1);
 });
 
-test('after a click, double-click, key, type, scroll or open, the next click needs a new screenshot', async (t) => {
+test('after a click, double-click, key, type, scroll or open, the next click needs a new screenshot', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const steps = [
@@ -352,7 +352,7 @@ test('after a click, double-click, key, type, scroll or open, the next click nee
   }
 });
 
-test('move needs a screenshot for its point, but not a fresh one', async (t) => {
+test('move needs a screenshot for its point, but not a fresh one', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await refused(post(s, P.move, { x: 1, y: 1 }), 409, /coordinates come from/);
@@ -365,7 +365,7 @@ test('move needs a screenshot for its point, but not a fresh one', async (t) => 
   await post(s, P.move, { x: 0, y: 0 });
 });
 
-test('points outside the picture, and numbers that are not whole or not 0 or more, are 400', async (t) => {
+test('points outside the picture, and numbers that are not whole or not 0 or more, are 400', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await shot(s);
@@ -377,7 +377,7 @@ test('points outside the picture, and numbers that are not whole or not 0 or mor
   await refused(post(s, P.move, { x: 2000, y: 0 }), 400);
 });
 
-test('double-click and scroll: their arguments; scroll amounts, directions and pairs are checked', async (t) => {
+test('double-click and scroll: their arguments; scroll amounts, directions and pairs are checked', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await shot(s);
@@ -395,7 +395,7 @@ test('double-click and scroll: their arguments; scroll amounts, directions and p
   await refused(post(s, P.scroll, { direction: 'down', x: 5 }), 400);
 });
 
-test('key: one combo or several separated by spaces; anything else is 400', async (t) => {
+test('key: one combo or several separated by spaces; anything else is 400', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await post(s, P.key, { combo: 'ctrl+shift+t' });
@@ -410,7 +410,7 @@ test('key: one combo or several separated by spaces; anything else is 400', asyn
   }
 });
 
-test('type: the text goes to xdotool; the log keeps 40 characters of it', async (t) => {
+test('type: the text goes to xdotool; the log keeps 40 characters of it', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const r = await post(s, P.type, { text: 'hello world' });
@@ -425,7 +425,7 @@ test('type: the text goes to xdotool; the log keeps 40 characters of it', async 
   await refused(post(s, P.type, { text: 'x'.repeat(2001) }), 400);
 });
 
-test('a password needs the owner\'s own words from this task asking for it: 403 otherwise, and the password never shows', async (t) => {
+test('a password needs the owner\'s own words from this task asking for it: 403 otherwise, and the password never shows', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const secret = ['hunter2', 'SECRET'].join('-');
@@ -447,7 +447,7 @@ test('a password needs the owner\'s own words from this task asking for it: 403 
   assert.equal(JSON.stringify(r).includes('hunter2'), false);
 });
 
-test('a refused password still leaves no password text in the log', async (t) => {
+test('a refused password still leaves no password text in the log', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await refused(post(s, P.type, { text: 'hunter2-SECRET', password: true, owner_said: 'nothing like it' }), 403);
@@ -455,7 +455,7 @@ test('a refused password still leaves no password text in the log', async (t) =>
   assert.equal(s.runner.calls.some((c) => commandOf(c.argv) === 'xdotool'), false, 'nothing was typed');
 });
 
-test('kill switch: off refuses every action with 423 and stops the work in flight; the switch is kept across restarts', async (t) => {
+test('kill switch: off refuses every action with 423 and stops the work in flight; the switch is kept across restarts', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await shot(s);
@@ -483,7 +483,7 @@ test('kill switch: off refuses every action with 423 and stops the work in fligh
   assert.equal(again.ok, true);
 });
 
-test('a state file that cannot be read leaves computer use off until the owner turns it on', async (t) => {
+test('a state file that cannot be read leaves computer use off until the owner turns it on', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   fs.mkdirSync(path.dirname(s.stateFile), { recursive: true });
@@ -496,14 +496,14 @@ test('a state file that cannot be read leaves computer use off until the owner t
   assert.equal((await reopened.status()).enabled, true);
 });
 
-test('the switch takes only true or false', async (t) => {
+test('the switch takes only true or false', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await refused(post(s, P.enabled, { enabled: 'no' }), 400);
   await refused(post(s, P.enabled, {}), 400);
 });
 
-test('switching off while a screenshot is running refuses it, and no picture is saved', async (t) => {
+test('switching off while a screenshot is running refuses it, and no picture is saved', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   let reached;
@@ -534,7 +534,7 @@ test('switching off while a screenshot is running refuses it, and no picture is 
   held.shutdown();
 });
 
-test('the backend not run as root: computer use is off with the reason, every action answers 503, and nothing runs', async (t) => {
+test('the backend not run as root: computer use is off with the reason, every action answers 503, and nothing runs', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   s.mod.shutdown();
@@ -548,7 +548,7 @@ test('the backend not run as root: computer use is off with the reason, every ac
   assert.equal(s.runner.calls.length, 0, 'nothing ran');
 });
 
-test('ANVIL_DESKTOP unset (a fresh install): every action answers 503 and the status says it is off', async (t) => {
+test('ANVIL_DESKTOP unset (a fresh install): every action answers 503 and the status says it is off', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup({ env: { ANVIL_DESKTOP: undefined } });
   t.after(() => s.cleanup());
   const st = await call(s, 'GET', '/api/desktop');
@@ -562,7 +562,7 @@ test('ANVIL_DESKTOP unset (a fresh install): every action answers 503 and the st
   assert.equal(fs.existsSync(s.stateFile), false);
 });
 
-test('the log shows the newest 30 lines', async (t) => {
+test('the log shows the newest 30 lines', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   await post(s, P.enabled, { enabled: false });
@@ -572,7 +572,7 @@ test('the log shows the newest 30 lines', async (t) => {
   assert.equal(st.log[29].text, 'Refused: computer use is off.');
 });
 
-test('open: a web address in a browser or the default app; an app by name, with its alias; via systemd-run', async (t) => {
+test('open: a web address in a browser or the default app; an app by name, with its alias; via systemd-run', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   const url = 'https://openrouter.ai/settings/keys';
@@ -600,7 +600,7 @@ test('open: a web address in a browser or the default app; an app by name, with 
   assert.equal(launched(s).length, 4, 'nothing else was launched');
 });
 
-test('open: a failing launch is a 500 with its stderr and a Failed log line; nothing says Opened', async (t) => {
+test('open: a failing launch is a 500 with its stderr and a Failed log line; nothing says Opened', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = setup();
   t.after(() => s.cleanup());
   s.runner.state.launchError = 'Failed to connect to bus: No such file or directory\n';
@@ -633,7 +633,7 @@ function clipSetup(value) {
   return s;
 }
 
-test('save_clipboard: writes the value to each file (0600, owned by the folder owner) and clears the clipboard', async (t) => {
+test('save_clipboard: writes the value to each file (0600, owned by the folder owner) and clears the clipboard', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const value = 'ghp_SECRETVALUE123';
   const s = clipSetup(value);
   t.after(() => s.cleanup());
@@ -661,7 +661,7 @@ test('save_clipboard: writes the value to each file (0600, owned by the folder o
   assert.deepEqual(read.argv.slice(AS_OWNER.length), ['xclip', '-selection', 'clipboard', '-o']);
 });
 
-test('save_clipboard: an existing file gets a 0600 .bak- copy first; the value is trimmed', async (t) => {
+test('save_clipboard: an existing file gets a 0600 .bak- copy first; the value is trimmed', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = clipSetup('  tok_abc  ');
   t.after(() => s.cleanup());
   const a = path.join(s.dir, 'a.txt');
@@ -676,7 +676,7 @@ test('save_clipboard: an existing file gets a 0600 .bak- copy first; the value i
   assert.equal(fs.statSync(a).mode & 0o777, 0o600);
 });
 
-test('save_clipboard: an empty, blank, multi-line or too long clipboard is refused and nothing is written', async (t) => {
+test('save_clipboard: an empty, blank, multi-line or too long clipboard is refused and nothing is written', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const target = (s) => path.join(s.dir, 'refused.txt');
   for (const value of ['', '   \n  ', 'one\ntwo', 'x'.repeat(4097)]) {
     const s = clipSetup(value);
@@ -694,7 +694,7 @@ test('save_clipboard: an empty, blank, multi-line or too long clipboard is refus
   assert.equal(fs.readFileSync(path.join(ok.dir, 'long.txt'), 'utf8').length, 4097);
 });
 
-test('save_clipboard: paths outside the folders, relative, with "..", or duplicated are refused and nothing is written', async (t) => {
+test('save_clipboard: paths outside the folders, relative, with "..", or duplicated are refused and nothing is written', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = clipSetup('tok');
   t.after(() => s.cleanup());
   const inside = path.join(s.dir, 'x.txt');
@@ -717,7 +717,7 @@ test('save_clipboard: paths outside the folders, relative, with "..", or duplica
   assert.equal(s.runner.state.clipboard, 'tok', 'the clipboard is left alone');
 });
 
-test('save_clipboard: a symlink to a file or a folder outside the allowed folder is refused', async (t) => {
+test('save_clipboard: a symlink to a file or a folder outside the allowed folder is refused', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async (t) => {
   const s = clipSetup('tok');
   t.after(() => s.cleanup());
   const realFile = path.join(s.dir, 'real.txt');
@@ -732,7 +732,7 @@ test('save_clipboard: a symlink to a file or a folder outside the allowed folder
   assert.equal(fs.existsSync(path.join(outside, 'x.txt')), false);
 });
 
-test('save_clipboard: the default folders are the desktop user\'s home and the server user\'s home only; other paths and ".." are refused', async () => {
+test('save_clipboard: the default folders are the desktop user\'s home and the server user\'s home only; other paths and ".." are refused', { skip: process.platform === 'win32' && 'Requires Linux X11 desktop control' }, async () => {
   const s = setup();
   try {
     for (const bad of ['/tmp/x.txt', '/etc/x.txt', `/home/${DESK}/../etc/x.txt`, `${os.homedir()}/../etc/x.txt`, 'x.txt']) {

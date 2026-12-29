@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { execFile, spawn } = require('child_process');
+const { execFile } = require('child_process');
 const programs = require('./programs');
 const { PATHS } = require('./paths');
 
@@ -420,7 +420,7 @@ function create(ctx, sources = {}) {
   // The Codex folder: the source's (tests), then the config's, else the Codex CLI's own folder.
   const codexHome = src.codexHome || (ctx.config && ctx.config.codexHome) || path.join(os.homedir(), '.codex');
   // The opencode configs: the defaults, then ANVIL_OPENCODE_CONFIG_EXTRA (colon-separated paths) for more.
-  const opencodeConfigs = [...src.opencodeConfigs, ...String(env.ANVIL_OPENCODE_CONFIG_EXTRA || '').split(':').map((s) => s.trim()).filter(Boolean)];
+  const opencodeConfigs = [...src.opencodeConfigs, ...String(env.ANVIL_OPENCODE_CONFIG_EXTRA || '').split(path.delimiter).map((s) => s.trim()).filter(Boolean)];
   const geminiPresent = () => hasBin(agyBin) || exists(agyUsageFile);
 
   // The OpenRouter key: the first key file that exists, else OPENROUTER_API_KEY.
@@ -457,7 +457,8 @@ function create(ctx, sources = {}) {
   function gpuList() {
     return new Promise((resolve) => {
       const args = ['--query-gpu=index,name,pci.bus_id,utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'];
-      execFile(src.nvidiaSmi, args, { timeout: 5000, encoding: 'utf8' }, (err, stdout) => {
+      const how = programs.command([src.nvidiaSmi, ...args], { direct: true });
+      execFile(how.file, how.args, { ...how.options, windowsHide: true, timeout: 5000, encoding: 'utf8' }, (err, stdout) => {
         if (err) return resolve([]);
         const gpus = [];
         for (const line of String(stdout).split('\n')) {
@@ -543,7 +544,7 @@ function create(ctx, sources = {}) {
     return new Promise((resolve, reject) => {
       let child;
       try {
-        child = spawn(src.codexBin, ['app-server'], { env: { ...process.env, ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'ignore'] });
+        child = programs.spawn(src.codexBin, ['app-server'], { env: { ...process.env, ...env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'ignore'] });
       } catch (e) {
         return reject(fail('codex not available'));
       }
@@ -595,7 +596,8 @@ function create(ctx, sources = {}) {
   function agyQuota() {
     if (!hasBin(agyBin)) return Promise.resolve(null);
     return new Promise((resolve) => {
-      execFile(agyBin, ['usage', '--json'], { timeout: AGY_USAGE_MS, encoding: 'utf8', maxBuffer: 1000000, env: { ...process.env, ...env } }, (err, stdout) => {
+      const how = programs.command([agyBin, 'usage', '--json'], { env, direct: true });
+      execFile(how.file, how.args, { ...how.options, windowsHide: true, timeout: AGY_USAGE_MS, encoding: 'utf8', maxBuffer: 1000000, env: { ...process.env, ...env } }, (err, stdout) => {
         if (err) return resolve(null);
         try {
           resolve(agyQuotaGroups(JSON.parse(stdout)));

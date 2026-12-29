@@ -14,7 +14,7 @@ const { writeLand } = require('./land-fixture');
 const { viewNote } = require('../server/pm.js');
 
 const REPO = path.join(__dirname, '..');
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 const S = { asks: [], clients: 1 };
 const PICTURE = 'data:image/jpeg;base64,' + Buffer.from('a picture').toString('base64');
 

@@ -601,7 +601,7 @@ tool(
   'secret_box',
   `Open a secret box on ${ownerName()}'s screen: a box where he pastes a secret (an API key, a token, a password, a private key) and it is written straight into a file. The text never shows on screen and never reaches you. Use it for ANY secret; never ask ${ownerName()} to paste one in chat. Tell ${ownerName()} in one line what the box is for before you call it. This waits until ${ownerName()} saves or cancels (up to 10 minutes). It returns only whether it was saved, the byte count, a short fingerprint and the backup path, never the content.`,
   {
-    path: z.string().describe('Absolute path of the file to write. It must be under /root, /home or /etc, and its folder must exist.'),
+    path: z.string().describe(process.platform === 'win32' ? `Absolute file path under ${require('../server/secret-path').root}. Leave owner and mode unset.` : 'Absolute path of the file to write. It must be under /root, /home or /etc, and its folder must exist.'),
     label: z.string().min(1).max(120).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
     mode: z.string().optional().describe('Octal file mode, default 600'),
     owner: z.string().optional().describe('"user" or "user:group" to own the file, e.g. "nobody"'),

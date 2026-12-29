@@ -13,20 +13,6 @@ const rigs = []; // every temp folder, removed after the tests
 
 // Fake wrappit: `projects --json` prints the file named by WRAPPIT_TREE_FILE (exit 1 when a .exit marker sits
 // beside it, unknown command when there is no file). propositions and status answer with empty results.
-const FAKE_WRAPPIT = `#!/bin/sh
-if [ "$1" = "projects" ] && [ "$2" = "--json" ]; then
-  if [ -f "$WRAPPIT_TREE_FILE.exit" ]; then echo "boom" >&2; exit 1; fi
-  if [ -f "$WRAPPIT_TREE_FILE" ]; then cat "$WRAPPIT_TREE_FILE"; exit 0; fi
-  echo "unknown command: projects" >&2
-  exit 1
-fi
-case "$1" in
-  propositions) echo "[]" ;;
-  status) echo '{"files":[]}' ;;
-  *) echo "unknown command: $1" >&2; exit 1 ;;
-esac
-`;
-
 // A temp data folder with a projects root, a bin folder holding the fake wrappit, and the projects module on its own.
 function rig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-tree-'));
@@ -44,8 +30,16 @@ function rig() {
     bus: new EventEmitter(),
   };
   for (const d of [r.home, r.bin, r.projects, r.claude]) fs.mkdirSync(d, { recursive: true });
-  fs.writeFileSync(path.join(r.bin, 'wrappit'), FAKE_WRAPPIT, { mode: 0o755 });
-  fs.chmodSync(path.join(r.bin, 'wrappit'), 0o755);
+  const stub = path.join(r.bin, 'tree.js');
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const fs = require('fs');
+const file = process.env.WRAPPIT_TREE_FILE;
+if (process.argv[2] === 'projects') {
+  if (!fs.existsSync(file) || fs.existsSync(file + '.exit')) process.exit(1);
+  process.stdout.write(fs.readFileSync(file));
+} else console.log(process.argv[2] === 'status' ? '{"files":[]}' : '[]');
+`, { mode: 0o755 });
+  require('./fake/program').link(r.bin, 'wrappit', stub);
   // Same idea as makeEnv in core.test.js: nothing from ANVIL_* in the developer's shell, PATH with the fake first.
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -53,7 +47,7 @@ function rig() {
   }
   r.env = {
     ...env,
-    PATH: `${r.bin}:/usr/bin:/bin`,
+    PATH: `${r.bin}${path.delimiter}${path.dirname(process.execPath)}`,
     ANVIL_USAGE: 'off',
     ANVIL_CLAUDE_PROJECTS: r.claude,
     WRAPPIT_TREE_FILE: r.treeFile,

@@ -21,7 +21,8 @@ const MAX_BYTES = 64 * 1024;
 // The longest label, in characters.
 const LABEL_MAX = 120;
 // The folders a secret may be written under. The file must be strictly inside one of them.
-const ROOTS = ['/root', '/home', '/etc'];
+const paths = require('./secret-path');
+const ROOTS = paths.windows ? [paths.root] : ['/root', '/home', '/etc'];
 // An octal file mode: three digits, with an optional leading 0 (600 and 0600 are the same).
 const MODE_RE = /^0?[0-7]{3}$/;
 // A user or group name, as useradd would allow it.
@@ -72,11 +73,12 @@ function lookup(db, name) {
  */
 function checkPath(p) {
   if (typeof p !== 'string' || p.trim() === '') throw fail(400, 'the path is missing');
-  if (!path.posix.isAbsolute(p)) throw fail(400, 'the path must be absolute');
-  if (p.split('/').includes('..')) throw fail(400, 'the path may not contain ..');
-  const target = path.posix.normalize(p);
-  if (target.endsWith('/')) throw fail(400, 'the path must name a file');
-  if (!ROOTS.some((r) => target.startsWith(`${r}/`))) throw fail(400, `the file must be under ${ROOTS.join(', ')}`);
+  if (!path.isAbsolute(p)) throw fail(400, 'the path must be absolute');
+  if (paths.windows && !paths.privatePath(p)) throw fail(400, `use an existing folder under ${paths.root}`);
+  if (p.split(path.sep).includes('..')) throw fail(400, 'the path may not contain ..');
+  const target = path.normalize(p);
+  if (target.endsWith(path.sep)) throw fail(400, 'the path must name a file');
+  if (!ROOTS.some((r) => paths.inside(r, target))) throw fail(400, `the file must be under ${ROOTS.join(', ')}`);
   // The roots as they really are (a root that is itself a link counts as its real folder too).
   const allowed = ROOTS.flatMap((r) => {
     try {
@@ -85,14 +87,14 @@ function checkPath(p) {
       return [r];
     }
   });
-  const folderPath = path.posix.dirname(target);
+  const folderPath = path.dirname(target);
   let folder;
   try {
     folder = fs.realpathSync(folderPath);
   } catch {
     throw fail(400, `the folder ${folderPath} does not exist`);
   }
-  if (!allowed.some((r) => folder === r || folder.startsWith(`${r}/`))) {
+  if (!allowed.some((r) => folder === r || paths.inside(r, folder))) {
     throw fail(400, 'the folder is a link to a place outside the allowed folders');
   }
   let st = null;
@@ -102,6 +104,7 @@ function checkPath(p) {
     if (err.code !== 'ENOENT') throw err;
   }
   if (st && st.isSymbolicLink()) throw fail(400, 'the file is a link; name the real file instead');
+  if (paths.windows && st && st.nlink > 1) throw fail(400, 'the file has other links');
   if (st && !st.isFile()) throw fail(400, 'the path is a folder or a special file, not a file');
   return { target, folder, existing: st };
 }
@@ -112,6 +115,7 @@ function checkPath(p) {
  */
 function resolveOwner(owner) {
   if (owner === undefined || owner === null || owner === '') return null;
+  if (paths.windows) throw fail(400, 'Windows uses the installing account');
   const bad = () => fail(400, 'owner must be "user" or "user:group"');
   if (typeof owner !== 'string') throw bad();
   const [user, group, extra] = owner.split(':');
@@ -131,6 +135,7 @@ function resolveOwner(owner) {
 function resolveMode(mode) {
   if (mode === undefined || mode === null || mode === '') return 0o600;
   if (typeof mode !== 'string' || !MODE_RE.test(mode)) throw fail(400, 'mode must be an octal number such as 600');
+  if (paths.windows && parseInt(mode, 8) !== 0o600) throw fail(400, 'Windows uses private folder permissions');
   return parseInt(mode, 8);
 }
 
@@ -178,7 +183,7 @@ function keepBackup(target, st) {
         } catch {
           // best effort: only root may give a file to another owner
         }
-        fs.fchmodSync(fd, st.mode & 0o777);
+        if (!paths.windows) fs.fchmodSync(fd, st.mode & 0o777);
       } finally {
         fs.closeSync(fd);
       }
@@ -217,7 +222,7 @@ function syncDir(folder) {
 function writeSecret(box, buf) {
   const { target, folder, existing } = checkPath(box.path);
   const backup = existing ? keepBackup(target, existing) : null;
-  const tmp = path.posix.join(folder, `.secretbox-${crypto.randomBytes(8).toString('hex')}.tmp`);
+  const tmp = path.join(folder, `.secretbox-${crypto.randomBytes(8).toString('hex')}.tmp`);
   let fd = null;
   try {
     fd = fs.openSync(tmp, 'wx', box.mode);
@@ -225,7 +230,7 @@ function writeSecret(box, buf) {
     fs.fsyncSync(fd);
     // Owner first, then the mode: a chown can clear the set-id bits, and the mode is set last to be sure.
     if (box.owner) fs.fchownSync(fd, box.owner.uid, box.owner.gid);
-    fs.fchmodSync(fd, box.mode);
+    if (!paths.windows) fs.fchmodSync(fd, box.mode);
     fs.closeSync(fd);
     fd = null;
     fs.renameSync(tmp, target);
@@ -244,7 +249,7 @@ function writeSecret(box, buf) {
     }
     throw err;
   }
-  fs.chmodSync(target, box.mode);
+  if (!paths.windows) fs.chmodSync(target, box.mode);
   syncDir(folder);
   return { backup };
 }

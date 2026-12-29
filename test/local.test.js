@@ -24,7 +24,7 @@ const NONE = { ANVIL_LOCAL_FILE: '/nonexistent-anvil-local' };
 
 test('file: ANVIL_LOCAL_FILE, else /etc/anvil/local.json', () => {
   assert.equal(local.file({ ANVIL_LOCAL_FILE: '/x/y.json' }), '/x/y.json');
-  assert.equal(local.file({}), '/etc/anvil/local.json');
+  assert.equal(local.file({}), require('../server/paths').PATHS.localFile);
 });
 
 test('read: a missing file gives {}', () => {
@@ -181,7 +181,7 @@ test('promptsDir: ANVIL_PROMPTS_DIR, then the file, then /etc/anvil/prompts', ()
   } finally {
     fs.rmSync(t.dir, { recursive: true, force: true });
   }
-  assert.equal(local.promptsDir(NONE), '/etc/anvil/prompts');
+  assert.equal(local.promptsDir(NONE), require('../server/paths').PATHS.promptsDir);
 });
 
 test('promptsDir must be an absolute path', () => {

@@ -97,7 +97,7 @@ function patternRe(base) {
  * * ? and {a,b}. Returns { dir, re } (re matches a file name in dir). Throws 400 when the glob is not of that shape.
  */
 function parseGlob(glob) {
-  if (typeof glob !== 'string' || glob === '' || glob.length > GLOB_MAX || glob.includes('\0') || !path.isAbsolute(glob) || glob.endsWith('/')) {
+  if (typeof glob !== 'string' || glob === '' || glob.length > GLOB_MAX || glob.includes('\0') || !path.isAbsolute(glob) || glob.endsWith('/') || glob.endsWith(path.sep)) {
     throw fail(400, 'watch_glob must be an absolute folder and a file name pattern, at most 300 characters');
   }
   const dir = path.dirname(glob);

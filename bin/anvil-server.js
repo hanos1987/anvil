@@ -41,7 +41,9 @@ async function main() {
   // Muse's training mode is off, as the Linux service file has it (deploy/anvil.service).
   const env = { MUSE_CONTRIBUTOR_MODE: '0', ...process.env };
   // The MCP servers are started as "node": this node's folder goes first on PATH.
-  programs.setPath(env, [path.dirname(process.execPath), programs.envValue(env, 'PATH')].filter(Boolean).join(path.delimiter));
+  const git = path.join(ROOT, 'runtime', 'git', 'cmd');
+  const gitDir = fs.existsSync(path.join(git, 'git.exe')) ? git : null;
+  programs.setPath(env, [path.dirname(process.execPath), gitDir, programs.envValue(env, 'PATH')].filter(Boolean).join(path.delimiter));
   const child = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => log.write(chunk));
   child.on('error', (err) => log.end(`could not start the server: ${err.message}\n`, () => process.exit(1)));

@@ -159,7 +159,7 @@ function namesProject(input, agent) {
   const p = input && typeof input === 'object' && typeof input.project === 'string' ? input.project.trim() : '';
   if (!p) return false;
   if (p.toLowerCase() === String(agent.projectName || '').toLowerCase()) return true;
-  return path.isAbsolute(p) && path.resolve(p) === agent.projectPath;
+  return path.isAbsolute(p) && typeof agent.projectPath === 'string' && path.isAbsolute(agent.projectPath) && path.relative(agent.projectPath, p) === '';
 }
 
 // The sources of an owner chat that was guessed from the transcript. Anything else (a start, a move, the PM's confirmed

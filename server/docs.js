@@ -1299,7 +1299,8 @@ function create(ctx, opts = {}) {
     const pageName = core.exportPageName(doc);
     return new Promise((resolve) => {
       // Run from the doc's own folder, so wrappit keeps its state there and not in the folder being published.
-      execFile(bin, ['page', 'publish', '-name', pageName, dir], { cwd: path.join(root, doc.id), timeout: PUBLISH_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
+      const how = require('./programs').command([bin, 'page', 'publish', '-name', pageName, dir], { direct: true });
+      execFile(how.file, how.args, { ...how.options, windowsHide: true, cwd: path.join(root, doc.id), timeout: PUBLISH_MS, maxBuffer: 1024 * 1024 }, (err, stdout, stderr) => {
         const said = String(stdout || '').trim();
         if (err) {
           let message = String(stderr || '').trim() || err.message;
@@ -1337,13 +1338,13 @@ function create(ctx, opts = {}) {
   }
 
   /**
-   * The folders a markdown file may be read from: ANVIL_MD_IMPORT_ROOTS (colon-separated; the home folder when it is not
+   * The folders a markdown file may be read from: ANVIL_MD_IMPORT_ROOTS (separated like PATH; the home folder when it is not
    * set). Gives { lexical, real }: each as written (resolved), and each as its real path (a folder that is not there holds
    * nothing, so it is left out of real).
    */
   function importRoots() {
     const value = env.ANVIL_MD_IMPORT_ROOTS === undefined ? MD_DEFAULT_ROOTS : env.ANVIL_MD_IMPORT_ROOTS;
-    const lexical = String(value).split(':').filter(Boolean).map((dir) => path.resolve(dir));
+    const lexical = String(value).split(path.delimiter).filter(Boolean).map((dir) => path.resolve(dir));
     const real = [];
     for (const dir of lexical) {
       try {

@@ -13,7 +13,7 @@ const path = require('path');
 const { writeLand } = require('./land-fixture');
 
 const REPO = path.join(__dirname, '..');
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 const S = { open: [], homes: [] };
 
 const WATER = (level) => ({ op: 'water', level, on: true });

@@ -120,7 +120,7 @@ test('muse: the env is only what the CLI needs, its TMPDIR is outside any projec
     delete process.env.META_API_KEY;
     delete process.env.MUSE_CONTRIBUTOR_MODE;
     const env = muse.museEnv();
-    assert.deepEqual(Object.keys(env).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR']);
+    assert.deepEqual(Object.keys(env).filter((k) => !(k in require('../server/programs').baseEnv())).sort(), ['HOME', 'LANG', 'PATH', 'TMPDIR']);
     assert.ok(fs.statSync(env.TMPDIR).isDirectory());
     assert.equal(env.TMPDIR.startsWith(REPO + path.sep), false, 'never inside the repository');
     const fakeKey = ['muse', 'test', 'value'].join('-'); // built at runtime: never a literal key in the repo

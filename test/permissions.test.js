@@ -54,7 +54,7 @@ test('allOn is the owner\'s Anvil: every switch on, the projects root as the fol
 
 test('validate keeps only the given keys, cleans folders, and refuses bad values', () => {
   assert.deepEqual(P.validate({ runCommands: 'off', projectFolders: [' /work/a ', '/work/b/'] }), {
-    runCommands: 'off', projectFolders: ['/work/a', '/work/b'],
+    runCommands: 'off', projectFolders: ['/work/a', '/work/b'].map((p) => path.resolve(p)),
   });
   const bad = [
     [{ nope: true }, 'unknown permission'],
@@ -181,11 +181,11 @@ test('projectAllowed: inside a project folder or the projects root only, unless 
 test('routeRefusal: a feature that is off answers 403 on its route or socket, and the others pass', () => {
   const off = withSettings({});
   assert.equal(P.routeRefusal(off, '/api/desktop/click').status, 403);
-  assert.match(P.routeRefusal(off, '/api/desktop/click').error, /Desktop control is off/);
+  assert.match(P.routeRefusal(off, '/api/desktop/click').error, process.platform === 'win32' ? /Desktop control does not run on Windows/ : /Desktop control is off/);
   assert.equal(P.routeRefusal(off, '/audio', { socket: true }).status, 403);
   assert.equal(P.routeRefusal(off, '/stream', { socket: true }).status, 403);
   assert.equal(P.routeRefusal(off, '/api/state'), null);
-  assert.equal(P.routeRefusal(withSettings({ desktop: true, voice: true, sharedBrowser: true }), '/api/desktop'), null);
+  assert.equal(P.routeRefusal(withSettings({ desktop: true, voice: true, sharedBrowser: true }), '/api/desktop')?.status, process.platform === 'win32' ? 403 : undefined);
 });
 
 test('outsideSaved reads the outside switch from the local file, then the saved settings, with the defaults under both', () => {
@@ -205,7 +205,7 @@ test('outsideSaved reads the outside switch from the local file, then the saved 
   }
 });
 
-test('codex: all on builds the same argv as before the switches (headless, resume, headed, headed without a task)', () => {
+test('codex: all on builds the same argv as before the switches (headless, resume, headed, headed without a task)', { skip: process.platform === 'win32' && 'Unix argv fixture. Windows launcher arguments are covered in windows.test.js' }, () => {
   const before = readFixture('permissions-codex-argv-before.json');
   const agent = { id: 'a-1', model: 'codex/gpt-6.3-astra', effort: null, projectPath: '/work/proj' };
   const config = { home: '/h', repoDir: REPO };
@@ -284,7 +284,7 @@ test('the server refuses what is off: desktop routes 403, the voice socket 403, 
   });
   const desktop = await srv.api('GET', '/api/desktop');
   assert.equal(desktop.status, 403);
-  assert.match(desktop.body.error, /Desktop control is off/);
+  assert.match(desktop.body.error, process.platform === 'win32' ? /Desktop control does not run on Windows/ : /Desktop control is off/);
   assert.equal((await srv.api('POST', '/api/desktop/click', { x: 1, y: 1 })).status, 403);
   const started = await srv.api('POST', '/api/agents', { project: outsideFolder, mode: 'headless', task: 'x' });
   assert.equal(started.status, 403);

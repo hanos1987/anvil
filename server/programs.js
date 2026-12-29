@@ -52,6 +52,11 @@ function addUserBin(env = process.env, platform = process.platform) {
   if (missing.length) setPath(env, [...dirs, ...missing].join(delimiter), platform);
 }
 
+// Only an explicit path can select a Node CLI. Never prefer an extensionless shell script on PATH.
+function nodeScript(file) {
+  return path.isAbsolute(file) && /\.[cm]?js$/i.test(file);
+}
+
 function runnableFile(file, platform) {
   try {
     if (!fs.statSync(file).isFile()) return false;
@@ -69,7 +74,7 @@ function runnableFile(file, platform) {
 function findProgram(bin, { env = process.env, platform = process.platform } = {}) {
   if (!bin) return null;
   const windows = platform === 'win32';
-  const names = !windows || EXTENSIONS.includes(path.extname(bin).toLowerCase()) ? [bin] : EXTENSIONS.map((ext) => bin + ext);
+  const names = !windows || nodeScript(bin) || EXTENSIONS.includes(path.extname(bin).toLowerCase()) ? [bin] : EXTENSIONS.map((ext) => bin + ext);
   if (bin.includes('/') || (windows && bin.includes('\\'))) return names.find((file) => runnableFile(file, platform)) || null;
   const delimiter = windows ? ';' : ':';
   const dirs = String(envValue(env, 'PATH', platform) || '').split(delimiter).filter(Boolean);
@@ -114,6 +119,7 @@ function command(argv, { env = process.env, platform = process.platform, direct 
   const [bin, ...args] = argv;
   if (platform !== 'win32') return { file: bin, args, options: {} };
   const file = findProgram(bin, { env, platform }) || bin;
+  if (nodeScript(file)) return { file: process.execPath, args: [file, ...args], options: {} };
   if (!/\.(cmd|bat)$/i.test(file)) return { file, args, options: {} };
   const plain = args.every((a) => PLAIN_RE.test(a));
   if (!plain || direct) {
@@ -130,12 +136,12 @@ function spawn(bin, args, options = {}) {
   const env = options.env || process.env;
   let how;
   try {
-    how = command([bin, ...args], { env });
+    how = command([bin, ...args], { env, direct: true });
   } catch (err) {
     // The caller expects a process: one that says why and fails.
-    how = { file: envValue(env, 'ComSpec') || 'cmd.exe', args: ['/d', '/c', 'echo', err.message, '1>&2', '&', 'exit', '1'], options: {} };
+    how = { file: process.execPath, args: ['-e', 'console.error(process.argv[1]); process.exitCode = 1', '--', err.message], options: {} };
   }
-  return childProcess.spawn(how.file, how.args, { ...options, ...how.options });
+  return childProcess.spawn(how.file, how.args, { windowsHide: true, ...options, ...how.options });
 }
 
 /** argv for a terminal session: on Windows the program's full path, since the terminal does not add .exe or run a .cmd. */
@@ -143,6 +149,7 @@ function terminalArgv(argv, { env = process.env, platform = process.platform } =
   if (platform !== 'win32') return argv;
   const [bin, ...args] = argv;
   const file = findProgram(bin, { env, platform }) || bin;
+  if (nodeScript(file)) return [process.execPath, file, ...args];
   if (!/\.(cmd|bat)$/i.test(file)) return [file, ...args];
   return [envValue(env, 'ComSpec', platform) || 'cmd.exe', '/d', '/c', file, ...args];
 }
@@ -156,6 +163,13 @@ function baseEnv(env = process.env, platform = process.platform) {
     if (value !== undefined) out[name] = value;
   }
   return out;
+}
+
+// On Windows, stopping a launcher alone leaves its child running.
+function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  if (WINDOWS) killTree(child.pid);
+  else child.kill('SIGTERM');
 }
 
 /** Ends a process and everything it started (Windows has no process groups to signal). */
@@ -178,5 +192,5 @@ function rulePath(file, platform = process.platform) {
 }
 
 module.exports = {
-  WINDOWS, envValue, setPath, vendorDirs, addUserBin, findProgram, command, spawn, terminalArgv, baseEnv, killTree, shellPath, rulePath,
+  WINDOWS, envValue, setPath, vendorDirs, addUserBin, findProgram, command, spawn, terminalArgv, baseEnv, stop, killTree, shellPath, rulePath,
 };

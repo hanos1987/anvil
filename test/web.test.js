@@ -156,7 +156,7 @@ before(async () => {
   S.logs = [];
   S.extra = [];
   await startBackend();
-  const main = await start(config());
+  const main = await start(config(process.platform === 'win32' ? { tailscale: null } : {}));
   S.main = main;
   S.proxyPort = main.proxyAddress.port;
   S.tsSock = main.tailscalePath;
@@ -277,7 +277,7 @@ test('proxy gate denies a source address that is not allowed', async () => {
   assert.ok(S.logs.some((l) => l.includes('denied proxy source GET /')));
 });
 
-test('tailscale gate denies a missing or wrong login, Funnel traffic, and a wrong owner', async () => {
+test('tailscale gate denies a missing or wrong login, Funnel traffic, and a wrong owner', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const noLogin = await request(tsAt(), 'GET', '/', { headers: { 'X-Forwarded-For': '100.64.1.2' } });
   assert.equal(noLogin.status, 403);
   const wrongLogin = await request(tsAt(), 'GET', '/', { headers: { 'Tailscale-User-Login': STRANGER, 'X-Forwarded-For': '100.64.1.2' } });
@@ -290,7 +290,7 @@ test('tailscale gate denies a missing or wrong login, Funnel traffic, and a wron
   assert.equal(mismatch.status, 403);
 });
 
-test('both listeners let the owner in, and GET / redirects with a relative Location', async () => {
+test('both listeners let the owner in, and GET / redirects with a relative Location', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const viaProxy = await request(proxyAt(), 'GET', '/', { headers: PROXY_GOOD });
   assert.equal(viaProxy.status, 302);
   assert.equal(viaProxy.headers.location, 'app/renderer/');
@@ -299,7 +299,7 @@ test('both listeners let the owner in, and GET / redirects with a relative Locat
   assert.equal(viaTs.headers.location, 'app/renderer/');
 });
 
-test('index.html gets the web token meta and the rewritten CSP for its own listener', async () => {
+test('index.html gets the web token meta and the rewritten CSP for its own listener', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const onProxy = await request(proxyAt(), 'GET', '/app/renderer/', { headers: PROXY_GOOD });
   assert.equal(onProxy.status, 200);
   assert.match(onProxy.headers['content-type'], /^text\/html/);
@@ -340,7 +340,7 @@ test('iterations.html gets the web token meta like index.html, and an Iteration 
   assert.ok(post.status === 401 || post.status === 403, 'the query token is only for the raw routes: a POST with it alone is refused');
 });
 
-test('allowlisted static files are served and everything else is a 404', async () => {
+test('allowlisted static files are served and everything else is a 404', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const util = await request(proxyAt(), 'GET', '/app/renderer/util.js', { headers: PROXY_GOOD });
   assert.equal(util.status, 200);
   assert.match(util.headers['content-type'], /^text\/javascript/);
@@ -394,7 +394,7 @@ test('allowlisted static files are served and everything else is a 404', async (
   assert.ok(!S.seen.http.some((r) => r.url === '/hook'), 'the backend never saw /hook');
 });
 
-test('/api needs the web token, and a good call reaches the backend with only the master token', async () => {
+test('/api needs the web token, and a good call reaches the backend with only the master token', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const none = await request(proxyAt(), 'GET', '/api/state', { headers: PROXY_GOOD });
   assert.equal(none.status, 401);
   assert.deepEqual(JSON.parse(none.body), { error: 'unauthorized' });
@@ -414,7 +414,7 @@ test('/api needs the web token, and a good call reaches the backend with only th
   assert.ok(!String(seen.headers.authorization).includes('Basic'));
 });
 
-test('/api relays a JSON body with its Content-Type, and refuses bodies over 1 MB', async () => {
+test('/api relays a JSON body with its Content-Type, and refuses bodies over 1 MB', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const body = JSON.stringify({ project: 'demo', text: 'hi' });
   const res = await request(tsAt(), 'POST', '/api/projects/todos', {
     headers: { ...TS_GOOD, ...API_GOOD, Origin: TS_ORIGIN, 'Content-Type': 'application/json' },
@@ -465,7 +465,7 @@ test('/api/pm/images may carry up to 8 MB; every other /api body still stops at 
   assert.ok(!S.seen.http.slice(sentBefore).some((r) => r.url === '/api/pm/send' || r.url === '/api/pm/images'), 'the refused bodies did not reach the backend');
 });
 
-test('/api answers 502 when the backend is down', async () => {
+test('/api answers 502 when the backend is down', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const dead = await freePort();
   const sock = path.join(S.dir, 'dead.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${dead}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -474,7 +474,7 @@ test('/api answers 502 when the backend is down', async () => {
   assert.deepEqual(JSON.parse(res.body), { error: 'backend unreachable' });
 });
 
-test('POST and other unsafe methods need the right Origin', async () => {
+test('POST and other unsafe methods need the right Origin', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const headers = { ...PROXY_GOOD, ...API_GOOD, 'Content-Type': 'application/json' };
   const missing = await request(proxyAt(), 'POST', '/api/state', { headers, body: '{}' });
   assert.equal(missing.status, 403);
@@ -499,7 +499,7 @@ test('a GET from another site is refused, and the same site is let in', async ()
   assert.equal(same.status, 200);
 });
 
-test('every response carries no-store and the other security headers', async () => {
+test('every response carries no-store and the other security headers', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const replies = [
     await request(proxyAt(), 'GET', '/', { headers: PROXY_GOOD }),
     await request(tsAt(), 'GET', '/app/renderer/', { headers: TS_GOOD }),
@@ -527,7 +527,7 @@ test('the logs name the gate and the path, and never a token, a secret or a quer
   }
 });
 
-test('websocket: a wrong token, a wrong origin, or a missing secret is refused', async () => {
+test('websocket: a wrong token, a wrong origin, or a missing secret is refused', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const noSecret = await wsOpen(wsUrl(proxyAt(), '/ws', `token=${WEB_TOKEN}`), { headers: { Authorization: BASIC, Origin: PROXY_ORIGIN } });
   assert.equal(noSecret.status, 403);
   const wrongOrigin = await wsOpen(wsUrl(proxyAt(), '/ws', `token=${WEB_TOKEN}`), { headers: { ...PROXY_GOOD, Origin: 'https://evil.example' } });
@@ -576,7 +576,7 @@ test('websocket: a good connection relays text and binary both ways and the back
   assert.ok(S.seen.closes.includes(4001), 'the backend saw the close code');
 });
 
-test('websocket over the tailscale socket relays too', async () => {
+test('websocket over the tailscale socket relays too', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const opened = await wsOpen(wsUrl(tsAt(), '/ws', `token=${WEB_TOKEN}`), { headers: { ...TS_GOOD, Origin: TS_ORIGIN } });
   assert.equal(opened.open, true);
   const { ws } = opened;
@@ -588,7 +588,7 @@ test('websocket over the tailscale socket relays too', async () => {
   await closed;
 });
 
-test('websocket: a failed backend closes the browser socket with 1011', async () => {
+test('websocket: a failed backend closes the browser socket with 1011', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const dead = await freePort();
   const sock = path.join(S.dir, 'dead-ws.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${dead}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -601,7 +601,7 @@ test('websocket: a failed backend closes the browser socket with 1011', async ()
   assert.ok(!S.logs.some((l) => l.includes(MASTER)), 'no log line has the master token');
 });
 
-test('websocket: a silent browser is dropped after two ping rounds, and a live one is kept', async () => {
+test('websocket: a silent browser is dropped after two ping rounds, and a live one is kept', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const sock = path.join(S.dir, 'ping.sock');
   await startExtra({ pingMs: 100, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
   const target = { socketPath: sock };
@@ -624,7 +624,7 @@ test('websocket: a silent browser is dropped after two ping rounds, and a live o
   alive.ws.close(1000);
 });
 
-test('the unix socket is owner-only (0600)', () => {
+test('the unix socket is owner-only (0600)', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, () => {
   const mode = fs.statSync(S.tsSock).mode & 0o777;
   assert.equal(mode, 0o600);
 });
@@ -671,7 +671,7 @@ async function startRawBackend() {
   return srv.address().port;
 }
 
-test('raw route: a Range comes back 206 through the gateway, with the file headers, and the backend gets the master token only', async () => {
+test('raw route: a Range comes back 206 through the gateway, with the file headers, and the backend gets the master token only', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const port = await startRawBackend();
   const sock = path.join(S.dir, 'raw.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${port}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -692,7 +692,7 @@ test('raw route: a Range comes back 206 through the gateway, with the file heade
   assert.equal(seen.headers.authorization, `Bearer ${MASTER}`);
 });
 
-test('raw route: a wrong, missing or header-only web token is 401, and the backend is never asked', async () => {
+test('raw route: a wrong, missing or header-only web token is 401, and the backend is never asked', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const port = await startRawBackend();
   const sock = path.join(S.dir, 'raw-auth.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${port}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -711,7 +711,7 @@ test('raw route: a wrong, missing or header-only web token is 401, and the backe
   assert.equal(state.status, 401);
 });
 
-test('raw route: a range past the end is 416 with bytes */size, and HEAD gives the headers with no body', async () => {
+test('raw route: a range past the end is 416 with bytes */size, and HEAD gives the headers with no body', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const port = await startRawBackend();
   const sock = path.join(S.dir, 'raw-416.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${port}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -754,7 +754,7 @@ test('/api: a doc picture (JSON, up to 28 MB) and a doc video (the raw file, up 
   assert.ok(!S.seen.http.slice(sentBefore).some((r) => r.url === '/api/docs/doc-111111111111/video'), 'the refused video did not reach the backend');
 });
 
-test('raw route: a doc picture or video, and a folder file with its name in the query, stream through the gateway with the token from ?token= only', async () => {
+test('raw route: a doc picture or video, and a folder file with its name in the query, stream through the gateway with the token from ?token= only', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const port = await startRawBackend();
   const sock = path.join(S.dir, 'raw-docs.sock');
   await startExtra({ backendUrl: `http://127.0.0.1:${port}`, proxy: null, tailscale: { socket: sock, origin: TS_ORIGIN } });
@@ -854,7 +854,7 @@ async function waitFor(check) {
   assert.ok(check(), 'the condition came true in time');
 }
 
-test('guest config: the port and origin are filled in, and the checks refuse a bad guest block', () => {
+test('guest config: the port and origin are filled in, and the checks refuse a bad guest block', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, () => {
   const masterFile = path.join(S.dir, 'client-token-guest');
   fs.writeFileSync(masterFile, `${MASTER}\n`);
   const base = {
@@ -893,7 +893,7 @@ test('guest route: with no guest config, /g is a 404 even with the proxy secret 
   assert.equal(api.status, 404);
 });
 
-test('guest route: the tailscale listener never serves /g, even to the owner', async () => {
+test('guest route: the tailscale listener never serves /g, even to the owner', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const sock = path.join(S.dir, 'guest-ts.sock');
   const g = await startGuest({ tailscale: { socket: sock, origin: TS_ORIGIN } });
   const before = S.guestSeen.length;
@@ -1283,7 +1283,7 @@ test('streamVerdict: control messages and other text are always sent, whatever t
   assert.equal(state.needKey, true, 'control messages do not touch the key frame wait');
 });
 
-test('a refused route is logged by name, and an unknown route on the tailscale socket is a 404', async () => {
+test('a refused route is logged by name, and an unknown route on the tailscale socket is a 404', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const opened = await wsOpen(wsUrl(tsAt(), '/nope', `token=${WEB_TOKEN}`), { headers: { ...TS_GOOD, Origin: TS_ORIGIN } });
   assert.equal(opened.open, false);
   assert.equal(opened.status, 404);
@@ -1291,7 +1291,7 @@ test('a refused route is logged by name, and an unknown route on the tailscale s
   assert.ok(!S.logs.some((l) => l.includes(WEB_TOKEN)), 'no log line has the web token');
 });
 
-test('stream websocket: the relay passes text and video and audio frames both ways when the browser has room', async () => {
+test('stream websocket: the relay passes text and video and audio frames both ways when the browser has room', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const opened = await wsOpen(wsUrl(tsAt(), '/stream', `token=${WEB_TOKEN}`), { headers: { ...TS_GOOD, Origin: TS_ORIGIN } });
   assert.equal(opened.open, true);
   const { ws } = opened;
@@ -1360,7 +1360,7 @@ test('static files: a strong ETag, a 304 on a matching If-None-Match, and HEAD w
   assert.equal(headNotModified.status, 304);
 });
 
-test('static files: br is preferred, gzip is used when br is not taken, and q=0 is not taken', async () => {
+test('static files: br is preferred, gzip is used when br is not taken, and q=0 is not taken', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const raw = fs.readFileSync(path.join(REPO, 'app/renderer/util.js'));
   const viaBr = await requestBytes(proxyAt(), 'GET', '/app/renderer/util.js', { headers: { ...PROXY_GOOD, 'Accept-Encoding': 'gzip, br' } });
   assert.equal(viaBr.headers['content-encoding'], 'br');
@@ -1417,7 +1417,7 @@ test('static files: ?v= with the current hash is immutable; a stale or missing o
   }
 });
 
-test('the page is never stored, is packed when the browser takes it, and its local links carry ?v= hashes', async () => {
+test('the page is never stored, is packed when the browser takes it, and its local links carry ?v= hashes', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const page = await request(tsAt(), 'GET', '/app/renderer/', { headers: TS_GOOD });
   assert.equal(page.status, 200);
   assert.equal(page.headers['cache-control'], 'no-store');
@@ -1487,7 +1487,7 @@ test('edited files are served new at once, and a changed font changes its styles
   assert.notEqual(cssHashIn(page3.body), css1, 'the stylesheet URL changed with the font');
 });
 
-test('the page preloads each local body script, with the same URL, just before the CSP meta', async () => {
+test('the page preloads each local body script, with the same URL, just before the CSP meta', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const page = await request(tsAt(), 'GET', '/app/renderer/', { headers: TS_GOOD });
   const srcs = [...page.body.matchAll(/<script src="([^"]+)"><\/script>/g)].map((m) => m[1]);
   assert.ok(srcs.length > 30, 'the real page has its scripts');
@@ -1565,7 +1565,7 @@ test('guest: an answer under /g/ is not packed and keeps its headers, even when 
   assert.equal(JSON.parse(r.body.toString('utf8')).url, '/g/api/docs/abc');
 });
 
-test('websocket: /ws and /term/* negotiate permessage-deflate from the browser, and /stream and /audio do not', async () => {
+test('websocket: /ws and /term/* negotiate permessage-deflate from the browser, and /stream and /audio do not', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   for (const route of ['/ws', '/term/abc.2']) {
     const opened = await wsOpen(wsUrl(proxyAt(), route, `token=${WEB_TOKEN}`), { headers: { ...PROXY_GOOD, Origin: PROXY_ORIGIN }, perMessageDeflate: true });
     assert.equal(opened.open, true, route);
@@ -1589,7 +1589,7 @@ test('websocket: /ws and /term/* negotiate permessage-deflate from the browser, 
   }
 });
 
-test('gate: a refused request gets its 403 even with If-None-Match, and a 304 never skips the gate', async () => {
+test('gate: a refused request gets its 403 even with If-None-Match, and a 304 never skips the gate', { skip: process.platform === 'win32' && 'Tailscale requires a Unix domain socket' }, async () => {
   const first = await request(proxyAt(), 'GET', '/app/renderer/util.js', { headers: PROXY_GOOD });
   const etag = first.headers.etag;
   const noSecret = await request(proxyAt(), 'GET', '/app/renderer/util.js', { headers: { Authorization: BASIC, 'If-None-Match': etag } });

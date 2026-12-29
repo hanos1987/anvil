@@ -39,18 +39,18 @@ id() { echo "$2-group"; }
 /** The desktop user and the group, as "user group". */
 const token = (env, opts) => { const p = pick(env, opts); return `${p.desktop} ${p.group}`.trim(); };
 
-test('install.sh: the service runs as the user who ran sudo, with their home', () => {
+test('install.sh: the service runs as the user who ran sudo, with their home', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   assert.ok(picks.includes('SVC_USER='), 'the lines are found in the script');
   assert.deepEqual(pick({ SUDO_USER: 'sam' }), { user: 'sam', home: '/home/sam', desktop: 'sam', group: 'sam-group', warning: '' });
 });
 
-test('install.sh: ANVIL_USER wins over the installed service and the sudo user, root included', () => {
+test('install.sh: ANVIL_USER wins over the installed service and the sudo user, root included', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   const unit = '[Service]\nUser=kim\n';
   assert.equal(pick({ ANVIL_USER: 'svc', SUDO_USER: 'sam' }, { unit }).user, 'svc');
   assert.deepEqual(pick({ ANVIL_USER: 'root', SUDO_USER: 'sam' }, { unit }), { user: 'root', home: '/root', desktop: 'sam', group: 'sam-group', warning: '' });
 });
 
-test('install.sh: an update keeps the user of the installed service', () => {
+test('install.sh: an update keeps the user of the installed service', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   assert.deepEqual(pick({ SUDO_USER: 'sam' }, { unit: '[Unit]\n[Service]\nType=simple\nUser=kim\nWorkingDirectory=/x\n' }),
     { user: 'kim', home: '/home/kim', desktop: 'kim', group: 'kim-group', warning: '' });
   assert.deepEqual(pick({ SUDO_USER: 'sam' }, { unit: '[Service]\nUser=root\n' }), { user: 'root', home: '/root', desktop: 'sam', group: 'sam-group', warning: '' });
@@ -58,7 +58,7 @@ test('install.sh: an update keeps the user of the installed service', () => {
   assert.equal(pick({}, { unit: '[Service]\nUser=kim\n' }).user, 'kim', 'from a root shell too');
 });
 
-test('install.sh: with no sudo user the service runs as root, and one line says why', () => {
+test('install.sh: with no sudo user the service runs as root, and one line says why', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   for (const env of [{}, { SUDO_USER: 'root' }, { SUDO_USER: '' }]) {
     const p = pick(env);
     assert.equal(p.user, 'root');
@@ -66,7 +66,7 @@ test('install.sh: with no sudo user the service runs as root, and one line says 
   }
 });
 
-test('install.sh: the client token goes to ANVIL_DESKTOP_USER, else the service user, else the sudo user, else uid 1000', () => {
+test('install.sh: the client token goes to ANVIL_DESKTOP_USER, else the service user, else the sudo user, else uid 1000', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   assert.equal(token({ ANVIL_DESKTOP_USER: 'desk', ANVIL_USER: 'svc', SUDO_USER: 'sam' }), 'desk desk-group');
   assert.equal(token({ ANVIL_USER: 'svc', SUDO_USER: 'sam' }), 'svc svc-group');
   assert.equal(token({ ANVIL_USER: 'root', SUDO_USER: 'sam' }), 'sam sam-group');
@@ -76,7 +76,7 @@ test('install.sh: the client token goes to ANVIL_DESKTOP_USER, else the service 
   assert.equal(token({}, { first: '' }), '', 'no such user: no group, and the script says so later');
 });
 
-test('install.sh: ANVIL_GROUP wins over every user', () => {
+test('install.sh: ANVIL_GROUP wins over every user', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   assert.equal(token({ ANVIL_GROUP: 'team', ANVIL_USER: 'svc' }), 'svc team');
 });
 
@@ -88,7 +88,7 @@ function unit(desktopUser, svcUser = 'root') {
 }
 const desktopLines = (text) => text.split('\n').filter((l) => l.includes('ANVIL_DESKTOP_USER'));
 
-test('install.sh: the service gets the desktop user the script picked, and no line when there is none', () => {
+test('install.sh: the service gets the desktop user the script picked, and no line when there is none', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
   assert.deepEqual(desktopLines(unit('sam')), ['Environment=ANVIL_DESKTOP_USER=sam']);
   assert.deepEqual(desktopLines(unit('sam', 'svc')), ['Environment=ANVIL_DESKTOP_USER=sam']);
   assert.deepEqual(desktopLines(unit('a&b|c/d')), ['Environment=ANVIL_DESKTOP_USER=a&b|c/d'], 'escaped like the other values');

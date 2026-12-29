@@ -22,7 +22,7 @@ const FAKE = path.join(__dirname, 'fake-claude.js');
 const TOKEN = 'studio-test-token-' + crypto.randomBytes(8).toString('hex');
 const S = {};
 
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -245,7 +245,7 @@ test('backend: start the real server with its own home', { timeout: 60000 }, asy
   // The storage is in the test's own home: the key file is 64 hex characters, mode 0600.
   const keyFile = path.join(S.home, 'studio', 'preview.key');
   assert.match(fs.readFileSync(keyFile, 'utf8').trim(), /^[0-9a-f]{64}$/);
-  assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(keyFile).mode & 0o777, 0o600);
   S.ws = new WebSocket(`ws://127.0.0.1:${S.port}/ws?token=${TOKEN}`);
   S.socketSeen = [];
   S.ws.on('message', (data) => S.socketSeen.push(JSON.parse(String(data))));

@@ -11,7 +11,7 @@ const path = require('path');
 const { writeLand, png } = require('./land-fixture');
 
 const REPO = path.join(__dirname, '..');
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 const S = { asks: [], clients: 1 };
 
 async function make() {

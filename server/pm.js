@@ -363,7 +363,7 @@ const SECRET_CLAUDE_FILES = ['.credentials.json', 'settings*', 'history.jsonl', 
 // token files and settings sit in the Anvil folder itself, next to the data folder.
 const [SSH_DIR, CONFIG_DIR, CLAUDE_JSON] = ['.ssh/**', '.config/**', '.claude.json'].map((p) => programs.rulePath(path.join(os.homedir(), p)));
 const ANVIL_SECRETS = programs.WINDOWS
-  ? [PATHS.tokenFile, PATHS.clientTokenFile, PATHS.localFile, path.join(PATHS.promptsDir, '**'), path.join(PATHS.run, '**')].map((p) => programs.rulePath(p))
+  ? [PATHS.tokenFile, PATHS.clientTokenFile, PATHS.localFile, path.join(PATHS.root, 'secrets', '**'), path.join(PATHS.promptsDir, '**'), path.join(PATHS.run, '**')].map((p) => programs.rulePath(p))
   : [programs.rulePath(path.join(PATHS.config, '**'))];
 const SYSTEM_SECRET_PATHS = [...ANVIL_SECRETS, SSH_DIR, ...(programs.WINDOWS ? [] : ['//proc/**']), CONFIG_DIR, CLAUDE_JSON];
 
@@ -1057,7 +1057,7 @@ function create(ctx, opts = {}) {
     current = null;
     if (child) {
       try {
-        child.kill('SIGTERM');
+        programs.stop(child);
       } catch {
         // already gone
       }
@@ -1791,7 +1791,7 @@ function create(ctx, opts = {}) {
       proc = null;
       ready = false;
       try {
-        child.kill('SIGTERM');
+        programs.stop(child);
       } catch {
         // already gone
       }

@@ -42,7 +42,7 @@ test('setup-claude2: links, a private folder, onboarding file, and no credential
   assert.equal(fs.existsSync(path.join(a2, 'projects')), true);
   assert.equal(fs.existsSync(path.join(a2, 'agents')), false, 'not in account 1, not linked');
   assert.equal(fs.existsSync(path.join(a2, '.credentials.json')), false);
-  assert.equal(fs.statSync(a2).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(a2).mode & 0o777, 0o700);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(a2, '.claude.json'), 'utf8')), { hasCompletedOnboarding: true });
   assert.equal(fs.readFileSync(path.join(a1, '.credentials.json'), 'utf8'), 'secret-one');
   assert.ok(first.stdout.split('\n').filter(Boolean).length >= 5, 'one line per item');

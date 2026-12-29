@@ -12,7 +12,7 @@ const zlib = require('zlib');
 
 const REPO = path.join(__dirname, '..');
 const P = require(path.join(REPO, 'app', 'renderer', 'imagepixels.js'));
-const studio = (name) => import(path.join(REPO, 'server', 'studio', name));
+const studio = (name) => import('../server/studio/' + name);
 
 // RGBA bytes of w × h pixels, from a function (x, y) => [r, g, b, a].
 function rgba(w, h, at) {

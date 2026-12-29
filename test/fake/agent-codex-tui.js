@@ -23,7 +23,7 @@ const hooks = {};
 for (let i = 0; i < args.length; i++) {
   if (args[i] !== '-c') continue;
   const m = /^hooks\.(\w+)=\[\{hooks=\[\{type="command",command="(.*)"\}\]\}\]$/.exec(args[i + 1] || '');
-  if (m) hooks[m[1]] = m[2];
+  if (m) hooks[m[1]] = JSON.parse(`"${m[2]}"`);
 }
 // The task is what follows the last `-c <value>` pair, after an optional `--`.
 const afterFlags = args.slice(args.lastIndexOf('-c') + 2).filter((a) => a !== '--');
@@ -44,7 +44,8 @@ function hook(event, extra = {}) {
   const command = hooks[event];
   if (!command) return;
   const payload = { session_id: sessionId, transcript_path: rollout, cwd: process.cwd(), hook_event_name: event, model: 'gpt-6.2-astra', permission_mode: 'default', ...extra };
-  spawnSync('/bin/sh', ['-c', command], { input: JSON.stringify(payload), env: process.env, timeout: 8000 });
+  const node = /^node "([^"]+)" (\w+)$/.exec(command);
+  spawnSync(node ? process.execPath : '/bin/sh', node ? node.slice(1) : ['-c', command], { input: JSON.stringify(payload), env: process.env, timeout: 8000 });
 }
 
 const lines = [`OpenAI Codex (fake) cwd=${process.cwd()}`];

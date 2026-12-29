@@ -58,9 +58,8 @@ async function agentById(id) {
   return r.body.find((a) => a.id === id) || null;
 }
 
-function tmuxHas(name) {
-  return spawnSync('tmux', ['-S', S.sock, 'has-session', '-t', name], { encoding: 'utf8' }).status === 0;
-}
+const sessionExists = (name) => S.handle.ctx.tmux.hasSession(name);
+
 
 function agyRuns() {
   try {
@@ -198,14 +197,14 @@ test('headless agy worker: stream-json, accept-edits, isolated permissions, read
   const promoted = await api('POST', `/api/agents/${id}/promote`);
   assert.equal(promoted.status, 200, promoted.text);
   assert.equal(promoted.body.mode, 'headed');
-  assert.ok(tmuxHas(`anvil-${id}`));
+  assert.ok(await sessionExists(`anvil-${id}`));
   const promoRun = await waitFor('promote run logged', () => agyRuns().find((r) => r.opts.conversation === done.sessionId && r.opts.print === undefined));
   assert.equal(promoRun.opts.model, 'gemini-4-neon-high');
   assert.equal(promoRun.opts.mode, 'accept-edits');
   assert.equal(promoRun.env.ANVIL_NO_MCP, '1');
   assert.equal(promoRun.env.ANVIL_TOKEN, '');
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('promoted agy tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('promoted agy tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('headless agy worker: FAILED result, error event, crash, and empty agy/ model validation', async () => {
@@ -270,7 +269,7 @@ test('headed agy worker: tmux startup with -i, prompt box sendText, read_agent, 
   const id = start.body.id;
   assert.equal(start.body.mode, 'headed');
   assert.equal(start.body.status, 'working');
-  assert.ok(tmuxHas(`anvil-${id}`));
+  assert.ok(await sessionExists(`anvil-${id}`));
 
   const launch = await waitFor('headed agy launch logged', () => agyRuns().find((r) => r.opts.initial === 'check status'));
   assert.equal(launch.opts.model, 'gemini-4-neon-medium');
@@ -306,7 +305,7 @@ test('headed agy worker: tmux startup with -i, prompt box sendText, read_agent, 
   assert.equal(claudeDone.lastMessage, 'Did: claude check');
 
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('headed agy tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('headed agy tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('bin/anvil-mcp-agy.js refuses to start for worker agents (ANVIL_NO_MCP=1 or ANVIL_AGENT_ID)', () => {

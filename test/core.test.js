@@ -43,7 +43,7 @@ function makeEnv(dirs, port, sock) {
   }
   return {
     ...env,
-    PATH: `${dirs.bin}:${process.env.PATH}`,
+    PATH: `${dirs.bin}${path.delimiter}${process.env.PATH}`,
     ANVIL_HOME: dirs.home,
     ANVIL_PORT: String(port),
     ANVIL_TOKEN: TOKEN,
@@ -87,10 +87,8 @@ async function waitFor(label, fn, ms = 12000) {
 }
 
 // Whether a tmux session exists on the test socket.
-function tmuxHas(name) {
-  const r = spawnSync('tmux', ['-S', S.sock, 'has-session', '-t', name], { encoding: 'utf8' });
-  return r.status === 0;
-}
+const sessionExists = (name) => S.ctx.tmux.hasSession(name);
+
 
 // Current agent object by id, from the list.
 async function agentById(id) {
@@ -145,7 +143,7 @@ before(async () => {
   fs.writeFileSync(path.join(S.dirs.home, 'settings.json'), JSON.stringify({ permissions: ALL_ON, pm: { model: 'claude-sonnet-5-5' } }));
 
   // Stub wrappit (node, see test/fake/wrappit-stub.js): create, to-dos and status without the network.
-  fs.symlinkSync(path.join(__dirname, 'fake', 'wrappit-stub.js'), path.join(S.dirs.bin, 'wrappit'));
+  require('./fake/program').link(S.dirs.bin, 'wrappit', path.join(__dirname, 'fake', 'wrappit-stub.js'));
 
   // Two projects: alpha is on Wrappit's list, beta is not (added through the API later).
   const alpha = path.join(S.dirs.projects, 'alpha');
@@ -341,7 +339,7 @@ test('headed agent: start, hooks set session and status, ASK, send, stop, remove
   assert.equal(agent.name, 'alpha-one');
   assert.match(agent.id, /^a-[0-9a-f]{6}$/);
   assert.equal(agent.tmuxSession, `anvil-${agent.id}`);
-  assert.ok(tmuxHas(agent.tmuxSession), 'tmux session should exist');
+  assert.ok(await sessionExists(agent.tmuxSession), 'tmux session should exist');
 
   // SessionStart hook sets the session id; Stop hook sets waiting and the reply.
   const withSession = await waitFor('session id', async () => (await agentById(agent.id))?.sessionId);
@@ -379,7 +377,7 @@ test('headed agent: start, hooks set session and status, ASK, send, stop, remove
   const stopped = await api('POST', `/api/agents/${agent.id}/stop`);
   assert.equal(stopped.status, 200);
   assert.equal(stopped.body.status, 'stopped');
-  await waitFor('tmux gone', () => !tmuxHas(agent.tmuxSession), 5000);
+  await waitFor('tmux gone', async () => !(await sessionExists(agent.tmuxSession)), 5000);
 
   // Remove: gone from the list, and agent.removed is sent.
   const removed = await api('DELETE', `/api/agents/${agent.id}`);
@@ -443,7 +441,7 @@ test('headless: finish, FAIL, follow-up with --resume, busy check, promote', asy
   const promoted = await api('POST', `/api/agents/${id}/promote`);
   assert.equal(promoted.status, 200, promoted.text);
   assert.equal(promoted.body.mode, 'headed');
-  assert.ok(tmuxHas(`anvil-${id}`));
+  assert.ok(await sessionExists(`anvil-${id}`));
   const resumed = await waitFor('promoted session hook', async () => {
     const a = await agentById(id);
     return a && a.status === 'waiting' && a.sessionId === done.sessionId ? a : null;
@@ -451,7 +449,7 @@ test('headless: finish, FAIL, follow-up with --resume, busy check, promote', asy
   assert.equal(resumed.mode, 'headed');
   assert.equal((await api('POST', `/api/agents/${id}/promote`)).status, 400);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('promoted tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('promoted tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 // A project folder with a .fake-trust marker: the fake claude shows its trust question there first.
@@ -475,9 +473,9 @@ test('trust: the watcher answers the trust question, then the session starts', a
   assert.equal(ready.attention, '');
   const read = await api('GET', `/api/agents/${id}/read`);
   assert.match(read.body.screen, /fake-claude ready/);
-  assert.ok(tmuxHas(`anvil-${id}`));
+  assert.ok(await sessionExists(`anvil-${id}`));
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('trusty tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('trusty tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('trust: a question that does not match is left for the owner, Enter is never pressed', async () => {
@@ -496,11 +494,11 @@ test('trust: a question that does not match is left for the owner, Enter is neve
   const still = await agentById(id);
   assert.equal(still.sessionId, null);
   assert.equal(still.status, 'attention');
-  assert.ok(tmuxHas(`anvil-${id}`), 'the session is still alive');
+  assert.ok(await sessionExists(`anvil-${id}`), 'the session is still alive');
   const read = await api('GET', `/api/agents/${id}/read`);
   assert.match(read.body.screen, /Yes, trust this directory/);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('wary tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('wary tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('trust: promote of a headless agent is answered too', async () => {
@@ -525,7 +523,7 @@ test('trust: promote of a headless agent is answered too', async () => {
   assert.equal((await agentById(id)).status, 'waiting');
   assert.ok(!/trust this/.test(screen), screen);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('promoted trusty tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('promoted trusty tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 // A project folder with a .fake-box marker: the fake claude shows a prompt box there (see promptBox in agent-mode.js).
@@ -574,7 +572,7 @@ test('send: a long paste is sent even when the first Enter is swallowed (Enter i
   assert.equal(promptBoxText(read.body.screen), '');
   assert.match(read.body.screen, /fake reply: Please split the parser/);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('boxy swallow tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('boxy swallow tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('send: text stuck in the prompt box after 3 Enters is an error, and the agent goes to attention', async () => {
@@ -596,7 +594,7 @@ test('send: text stuck in the prompt box after 3 Enters is an error, and the age
   assert.match(read.body.screen, /\[Pasted text #\d+ \+13 lines\]/);
   assert.match(promptBoxText(read.body.screen), /^\[Pasted text #\d+ \+13 lines\]$/);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('boxy stuck tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('boxy stuck tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 // A new folder under the test projects root, with a .wrappit folder so the stub wrappit accepts it.
@@ -808,7 +806,7 @@ test('/term: output reaches the browser and input reaches the agent', async () =
   const start = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', name: 'alpha-term' });
   const id = start.body.id;
   S.termAgent = id;
-  await waitFor('agent ready', () => tmuxHas(`anvil-${id}`));
+  await waitFor('agent ready', () => sessionExists(`anvil-${id}`));
   const term = openWs(`/term/${id}?cols=100&rows=30`);
   await term.opened;
   const text = () => term.messages.map((m) => String(m)).join('');
@@ -818,7 +816,7 @@ test('/term: output reaches the browser and input reaches the agent', async () =
   term.ws.send(JSON.stringify({ type: 'resize', cols: 90, rows: 25 }));
   term.ws.close();
   await term.closed;
-  assert.ok(tmuxHas(`anvil-${id}`), 'closing the terminal only detaches');
+  assert.ok(await sessionExists(`anvil-${id}`), 'closing the terminal only detaches');
 
   // A headless agent has no terminal: closed with 4404.
   const headless = S.headless;
@@ -1043,7 +1041,7 @@ test('send_file: the PM sends a file from disk; the file is shown in the transcr
   assert.equal(Buffer.from(piece.body.data, 'base64').toString(), 'all green\n');
 });
 
-test('startup reconcile: headed without tmux becomes done, headless with a dead pid is judged once', async () => {
+test('startup reconcile: headed without tmux becomes done, headless with a dead pid is judged once', { skip: process.platform === 'win32' && 'Uses tmux directly to simulate a lost session' }, async () => {
   // A second server on its own data folder, with agents.json written by hand.
   const dirs = { ...S.dirs, home: path.join(S.root, 'home2') };
   fs.mkdirSync(dirs.home, { recursive: true });
@@ -1231,7 +1229,7 @@ test('choice: a menu in a headed agent is read, picked with the arrows and Enter
   assert.equal((await api('POST', `/api/agents/${id}/choice/cancel`)).status, 409);
 
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('menu agent tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('menu agent tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 test('view: POST /api/view takes each kind of view; a bad view is 400; a picture the PM shows does not take the doc the owner has open', async () => {
@@ -1297,7 +1295,7 @@ test('choice: the real trust screen (unnumbered, No exit first) is answered from
   assert.match(read.body.screen, /fake-claude ready/);
   assert.equal((await api('GET', `/api/agents/${id}/choice`)).body.choice, null);
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('choosy tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);
+  await waitFor('choosy tmux gone', async () => !(await sessionExists(`anvil-${id}`)), 5000);
 });
 
 // ---- effort: --effort on the agents' claude runs, and the PM's effort routes (see server/effort.js) ----------------
@@ -1311,6 +1309,10 @@ function streamEffort(id) {
 
 /** The command a tmux session's pane was started with (its argv, as tmux shows it). */
 function paneCommand(name) {
+  if (process.platform === 'win32') {
+    const file = path.join(S.dirs.home, 'agents', name.slice('anvil-'.length), 'test-argv.json');
+    return JSON.parse(fs.readFileSync(file, 'utf8')).join(' ');
+  }
   return spawnSync('tmux', ['-S', S.sock, 'display-message', '-p', '-t', name, '#{pane_start_command}'], { encoding: 'utf8' }).stdout.trim();
 }
 
@@ -1351,7 +1353,7 @@ test('effort: max and xhigh on a headed Fable agent pass the flag; the pane show
     assert.equal(r.body.effort, effort);
     assert.match(paneCommand(r.body.tmuxSession), new RegExp(`--effort ${effort}`));
     await api('POST', `/api/agents/${r.body.id}/stop`);
-    await waitFor(`fable ${effort} headed tmux gone`, () => !tmuxHas(r.body.tmuxSession), 5000);
+    await waitFor(`fable ${effort} headed tmux gone`, async () => !(await sessionExists(r.body.tmuxSession)), 5000);
   }
 });
 
@@ -1377,7 +1379,7 @@ test('effort: an Opus agent without an effort has no --effort; a headed one star
   assert.equal(headed.status, 200, headed.text);
   assert.equal(paneCommand(headed.body.tmuxSession).includes('--effort'), false, paneCommand(headed.body.tmuxSession));
   await api('POST', `/api/agents/${headed.body.id}/stop`);
-  await waitFor('opus headed tmux gone', () => !tmuxHas(headed.body.tmuxSession), 5000);
+  await waitFor('opus headed tmux gone', async () => !(await sessionExists(headed.body.tmuxSession)), 5000);
 });
 
 test('effort: a headed Fable agent starts with --effort low, and an explicit high is passed', async () => {
@@ -1386,13 +1388,13 @@ test('effort: a headed Fable agent starts with --effort low, and an explicit hig
   assert.equal(fable.body.effort, 'low');
   assert.match(paneCommand(fable.body.tmuxSession), /--effort low/);
   await api('POST', `/api/agents/${fable.body.id}/stop`);
-  await waitFor('fable headed tmux gone', () => !tmuxHas(fable.body.tmuxSession), 5000);
+  await waitFor('fable headed tmux gone', async () => !(await sessionExists(fable.body.tmuxSession)), 5000);
 
   const high = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', model: 'claude-fable-5-2', effort: 'high', name: 'fable-high' });
   assert.equal(high.status, 200, high.text);
   assert.match(paneCommand(high.body.tmuxSession), /--effort high/);
   await api('POST', `/api/agents/${high.body.id}/stop`);
-  await waitFor('fable high tmux gone', () => !tmuxHas(high.body.tmuxSession), 5000);
+  await waitFor('fable high tmux gone', async () => !(await sessionExists(high.body.tmuxSession)), 5000);
 });
 
 test('effort: promoting a Fable headless agent opens it at low', async () => {
@@ -1400,7 +1402,7 @@ test('effort: promoting a Fable headless agent opens it at low', async () => {
   assert.equal(promoted.status, 200, promoted.text);
   assert.match(paneCommand(`anvil-${S.fableLow}`), /--model claude-fable-5-2 --effort low/);
   await api('POST', `/api/agents/${S.fableLow}/stop`);
-  await waitFor('promoted fable tmux gone', () => !tmuxHas(`anvil-${S.fableLow}`), 5000);
+  await waitFor('promoted fable tmux gone', async () => !(await sessionExists(`anvil-${S.fableLow}`)), 5000);
 });
 
 test('effort: the PM effort routes: the model route saves its effort, the effort route saves its own, an invalid word changes nothing', async () => {
@@ -1473,7 +1475,7 @@ test('effort change: a waiting headed Fable agent gets /effort max in its termin
   assert.equal(set.body.status, 'waiting', 'the status is left alone');
   assert.equal((await agentById(id)).effort, 'max');
   assert.equal(fs.readFileSync(path.join(S.dirs.projects, 'boxy-effort', '.fake-effort'), 'utf8'), 'effort max\n');
-  assert.ok(tmuxHas(session), 'the same tmux session is still there');
+  assert.ok(await sessionExists(session), 'the same tmux session is still there');
 
   // The conversation carries on in the same terminal, and the screen shows the confirmation.
   const sent = await api('POST', `/api/agents/${id}/send`, { text: 'still here' });
@@ -1508,7 +1510,7 @@ test('effort change: a waiting headed Fable agent gets /effort max in its termin
 
   // Stopped, the agent has no terminal to type into.
   await api('POST', `/api/agents/${id}/stop`);
-  await waitFor('boxy effort tmux gone', () => !tmuxHas(session), 5000);
+  await waitFor('boxy effort tmux gone', async () => !(await sessionExists(session)), 5000);
   const gone = await api('POST', `/api/agents/${id}/effort`, { effort: 'low' });
   assert.equal(gone.status, 400);
   assert.equal(gone.body.error, 'agent is not running');

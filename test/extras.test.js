@@ -25,6 +25,7 @@ const read = (name) => fs.readFileSync(path.join(REPO, 'app', 'renderer', name),
 
 /** A folder with a link to each named program of this machine, to use as the whole PATH. */
 function binWith(...names) {
+  if (process.platform === 'win32' && names.includes('git')) return path.dirname(require('../server/programs').findProgram('git'));
   const dir = tempDir('anvil-extras-bin-');
   for (const name of names) fs.symlinkSync(execFileSync('sh', ['-c', `command -v ${name}`], { encoding: 'utf8' }).trim(), path.join(dir, name));
   return dir;
@@ -41,8 +42,9 @@ test('extras: nothing on a fresh machine, each part once it is there', () => {
 
   fs.writeFileSync(path.join(bin, 'wrappit'), 'not a program', { mode: 0o644 });
   assert.equal(hasProgram('wrappit', config.env), false, 'a file that cannot be run does not count');
-  fs.chmodSync(path.join(bin, 'wrappit'), 0o755);
-  fs.writeFileSync(path.join(bin, 'opencode'), '', { mode: 0o755 });
+  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'wrappit.cmd'), '');
+  else fs.chmodSync(path.join(bin, 'wrappit'), 0o755);
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'opencode.cmd' : 'opencode'), '', { mode: 0o755 });
   fs.writeFileSync(path.join(claude2Dir, '.credentials.json'), '{}');
   config.localModel.configured = true;
   config.desktopOn = true;
@@ -74,7 +76,7 @@ async function toolList(names) {
     await client.close();
   }
 }
-test('computer use can work only with ANVIL_DESKTOP=on, as root and with a desktop user; the config and the PM\'s tools follow', async () => {
+test('computer use can work only with ANVIL_DESKTOP=on, as root and with a desktop user; the config and the PM\'s tools follow', { skip: process.platform === 'win32' && 'Linux root and X11 only' }, async () => {
   const on = { ANVIL_DESKTOP: 'on', ANVIL_DESKTOP_USER: 'deskuser' };
   assert.equal(desktopRefusal(on, true), null);
   assert.match(desktopRefusal({ ANVIL_DESKTOP_USER: 'deskuser' }, true), /ANVIL_DESKTOP=on/);
@@ -174,7 +176,7 @@ function projectsOn(bin) {
   fs.mkdirSync(home);
   const logs = [];
   const projects = projectsModule.create({
-    config: { home, wrappitProjectsFile: path.join(root, 'none.json'), env: { PATH: bin, HOME: home, ANVIL_CLAUDE_PROJECTS: path.join(root, 'claude') } },
+    config: { home, wrappitProjectsFile: path.join(root, 'none.json'), env: { ...require('../server/programs').baseEnv(), PATH: bin, HOME: home, ANVIL_CLAUDE_PROJECTS: path.join(root, 'claude') } },
     settings: { get: () => ({ agents: { projectsRoot: path.join(root, 'made') } }) },
     bus: new EventEmitter(),
     log: (msg) => logs.push(msg),

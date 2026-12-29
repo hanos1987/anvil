@@ -7,7 +7,7 @@
 # the Start menu, has the server start with no window at every sign-in (a shortcut in the Startup folder) and starts it now.
 # -Uninstall removes the two shortcuts and stops Anvil. It keeps %LOCALAPPDATA%\Anvil and this folder.
 [CmdletBinding()]
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$FetchGit)
 
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
@@ -80,6 +80,21 @@ if ($Uninstall) {
     exit 0
 }
 
+. (Join-Path $PSScriptRoot 'windows-tools.ps1')
+$runtime = Join-Path $repo 'runtime'
+$archive = Join-Path $runtime 'node.zip'
+if (Test-Path -LiteralPath $archive) {
+    $arch = (Get-Content -LiteralPath (Join-Path $runtime 'arch.txt') -Raw).Trim()
+    $tools = Get-AnvilTools $arch
+    $bundle = Join-Path $runtime 'node'
+    if (-not (Test-Path -LiteralPath $bundle)) {
+        Write-Host "Unpacking Node and npm inside $runtime..."
+        Expand-Tools $archive $tools.nodeHash $bundle
+    }
+    $nodeDir = Join-Path $bundle $tools.nodeName
+    if (-not (Test-Path -LiteralPath (Join-Path $nodeDir 'node.exe'))) { Fail 'The included Node program is missing.' }
+    $env:Path = "$nodeDir;$env:Path"
+}
 $found = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $found) {
     Fail "Node 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
@@ -89,9 +104,29 @@ $version = & $node --version
 if ([int]($version.TrimStart('v').Split('.')[0]) -lt 22) {
     Fail "Node $version is too old: 22 or later is needed. Install it with:`n  winget install OpenJS.NodeJS.LTS`nThen open a new PowerShell window and run this again."
 }
+$gitDir = Join-Path $runtime 'git\cmd'
+$gitExe = Join-Path $gitDir 'git.exe'
+if (-not (Test-Path -LiteralPath $gitExe) -and -not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    $tools = Get-AnvilTools (& $node -p 'process.arch')
+    $agree = $FetchGit -or ((Read-Host "Git is missing. Download MinGit from Git for Windows (about 53 MB) into $runtime for Anvil only? [y/N]") -match '^(y|yes)$')
+    if ($agree) {
+        New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+        $zip = [IO.Path]::GetTempFileName()
+        try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $tools.gitUrl -UseBasicParsing -OutFile $zip
+            Expand-Tools $zip $tools.gitHash (Join-Path $runtime 'git')
+        } finally {
+            Remove-Item -LiteralPath $zip -Force
+        }
+    }
+}
+if (Test-Path -LiteralPath $gitExe) { $env:Path = "$gitDir;$env:Path" }
 if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     Fail "git is needed. Install it with:`n  winget install Git.Git`nThen open a new PowerShell window and run this again."
 }
+& git.exe --version
+if ($LASTEXITCODE) { Fail 'Git could not start.' }
 $npm = Join-Path (Split-Path -Parent $node) 'npm.cmd'
 if (-not (Test-Path -LiteralPath $npm)) { $npm = 'npm.cmd' }
 
@@ -124,6 +159,9 @@ function Protect-AnvilPath([string]$file, [bool]$directory) {
 }
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 Protect-AnvilPath $data $true
+$secrets = Join-Path $data 'secrets'
+New-Item -ItemType Directory -Force -Path $secrets | Out-Null
+Protect-AnvilPath $secrets $true
 $tokens = @((Join-Path $data 'token'), (Join-Path $data 'client-token'))
 foreach ($file in $tokens) {
     if (Test-Path -LiteralPath $file) { Protect-AnvilPath $file $false }

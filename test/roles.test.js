@@ -74,7 +74,7 @@ test('roles: new writes keep "owner" through a save and a load', () => {
   }
 });
 
-test('roles: the legacy field name is exported under its key, and the desktop password check takes both names', async () => {
+test('roles: the legacy field name is exported under its key, and the desktop password check takes both names', { skip: process.platform === 'win32' && 'Requires Linux desktop control' }, async () => {
   assert.equal(roles.LEGACY_SAID_KEY, OLD_SAID);
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-roles-desk-'));
   const transcript = [];
