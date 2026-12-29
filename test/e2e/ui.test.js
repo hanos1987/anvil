@@ -2191,8 +2191,14 @@ test('usage strip: a usage message from the backend redraws the strip', async ()
   week.percent = 42;
   mock.setUsage(next);
   await until(async () => (await usageText('codex')).includes('Codex 42%'), 'strip redrawn from a usage message');
+  // With no provider the strip takes no room: a desktop bar is the menu row and the hairline, 45 px, and no empty band.
+  mock.setUsage({ ...structuredClone(original), providers: [] });
+  await until(() => page.locator('#usage-strip .usage-seg').count().then((n) => n === 0), 'strip emptied');
+  assert.equal(await page.locator('#usage-strip').isVisible(), false, 'an empty strip is not drawn');
+  if (await page.evaluate(() => window.innerWidth >= 821)) assert.equal(Math.round((await page.locator('#topbar').boundingBox()).height), 45, 'no empty row above the menu');
   mock.setUsage(original);
   await until(async () => (await usageText('codex')).includes('Codex 92%'), 'strip back to the first numbers');
+  if (await page.evaluate(() => window.innerWidth >= 821)) assert.equal(Math.round((await page.locator('#topbar').boundingBox()).height), 71, 'the top row is back with content');
 });
 
 test('usage strip: Gemini shows rolling 5h usage, Neon/Carbon tooltip breakdown, and explicit 429 reset countdown', async () => {
