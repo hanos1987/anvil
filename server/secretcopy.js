@@ -94,9 +94,11 @@ function secretsRootOf(dir, home) {
 function checkReadable(p, opts = {}) {
   if (typeof p !== 'string' || p.trim() === '') throw fail(400, 'the path is missing');
   if (!path.isAbsolute(p)) throw fail(400, 'the path must be absolute');
+  const parts = paths.windows ? p.split(/[\\/]/) : p.split('/');
+  if (parts.includes('..')) throw fail(400, 'the path may not contain ..');
+  if (!parts.at(-1)) throw fail(400, 'the path must name a file');
   if (paths.windows && !paths.privatePath(p)) throw fail(403, 'use the private secrets folder');
-  if (p.split(path.sep).includes('..')) throw fail(400, 'the path may not contain ..');
-  if (p.endsWith(path.sep)) throw fail(400, 'the path must name a file');
+  if (paths.windows && fs.lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw fail(403, 'links are not allowed');
   let realPath;
   try {
     realPath = fs.realpathSync(p);

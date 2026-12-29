@@ -132,6 +132,7 @@ function reply(content, sessionId, images = 0) {
 function run(argv) {
   if (started) return;
   started = true;
+  fs.writeFileSync(path.join(process.cwd(), 'fake-pm.pid'), String(process.pid));
   fs.appendFileSync(path.join(process.cwd(), 'launches.jsonl'), `${JSON.stringify(argv)}\n`);
   fs.appendFileSync(path.join(process.cwd(), 'launch-env.jsonl'), `${JSON.stringify({ ANVIL_TOKEN: process.env.ANVIL_TOKEN || null, ANVIL_URL: process.env.ANVIL_URL || null })}\n`);
   const sessionId = flagValue(argv, '--resume') || crypto.randomUUID();

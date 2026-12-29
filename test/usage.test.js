@@ -110,7 +110,7 @@ before(async () => {
     runpod: write('runpod_key', `${RP_KEY}\n`),
     elevenlabs: write('elevenlabs_key', `${EL_KEY}\n`),
     elevenlabsBad: write('elevenlabs_bad_key', `${EL_BAD}\n`),
-    agy: write('agy', '#!/bin/sh\n', 0o755),
+    agy: write('agy.js', '#!/usr/bin/env node\n', 0o755),
     agyUsage: path.join(S.dir, 'agy-usage.json'),
     nvidiaSmi: write(
       'nvidia-smi.js',

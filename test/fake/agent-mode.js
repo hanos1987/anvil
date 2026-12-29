@@ -43,7 +43,10 @@ const cwd = process.cwd();
 
 // Writes one line to stdout synchronously, so nothing is lost when the process exits.
 function out(text) {
-  fs.writeSync(1, text);
+  // On Windows an interactive console needs the TTY stream's Unicode conversion.
+  // Sending raw UTF-8 bytes through the console code page loses the menu cursor and prompt box.
+  if (process.platform === 'win32' && process.stdout.isTTY) process.stdout.write(text);
+  else fs.writeSync(1, text);
 }
 
 // The hooks from the --settings file, as claude would run them.
@@ -112,7 +115,7 @@ function trustGate(next) {
       ' Enter to confirm · Esc to cancel',
     ];
     // Redraw in place (home, then clear to the end of the screen). A full clear would leave the old frame in tmux history.
-    fs.writeSync(1, `\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
+    out(`\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
   };
   const stdin = process.stdin;
   if (stdin.isTTY) stdin.setRawMode(true);
@@ -126,7 +129,7 @@ function trustGate(next) {
       stdin.off('data', onData);
       if (stdin.isTTY) stdin.setRawMode(false);
       // Clear the screen and its scrollback, so the question does not stay in the pane history.
-      fs.writeSync(1, '\x1b[H\x1b[2J\x1b[3J');
+      out('\x1b[H\x1b[2J\x1b[3J');
       next();
       return;
     }
@@ -211,7 +214,7 @@ function promptBox(variant, { base, transcriptPath, initial }) {
   // Redraws the whole screen in place (home, then clear to the end). Claude's rule lines go around the box.
   function draw() {
     const rows = [...replies.slice(-20), '', RULE, `❯ ${shown()}`, RULE, '  ⏵⏵ auto mode on (shift+tab to cycle)'];
-    fs.writeSync(1, `\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
+    out(`\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
   }
 
   // Sends the text: hooks, the reply on screen, and the transcript line, as the interactive line mode does.
@@ -300,7 +303,7 @@ function promptBox(variant, { base, transcriptPath, initial }) {
   const stdin = process.stdin;
   if (stdin.isTTY) stdin.setRawMode(true);
   stdin.setEncoding('utf8');
-  fs.writeSync(1, '\x1b[?2004h'); // bracketed paste on, as claude turns it on
+  out('\x1b[?2004h'); // bracketed paste on, as claude turns it on
   stdin.on('data', onInput);
   if (initial) submitPrompt(initial);
   draw();
@@ -319,14 +322,14 @@ function permissionMenu(onDone) {
       ' Do you want to proceed?',
       ...options.map((label, i) => `${i === selected ? ' ❯' : '  '} ${i + 1}. ${label}`),
     ];
-    fs.writeSync(1, `\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
+    out(`\x1b[H${rows.map((row) => `${row}\x1b[K`).join('\n')}\x1b[J`);
   };
   const stdin = process.stdin;
   const finish = (text) => {
     stdin.off('data', onData);
     if (stdin.isTTY) stdin.setRawMode(false);
     // Clear the screen and its scrollback, so the menu's frames do not stay in the pane history (as trustGate does).
-    fs.writeSync(1, `\x1b[H\x1b[2J\x1b[3J${text}\n`);
+    out(`\x1b[H\x1b[2J\x1b[3J${text}\n`);
     onDone();
   };
   const onData = (chunk) => {

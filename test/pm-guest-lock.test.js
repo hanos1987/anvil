@@ -29,6 +29,8 @@ const pinsModule = require('../server/pins.js');
 const REPO = path.join(__dirname, '..');
 const PM_FAKE = path.join(__dirname, 'fake', 'pm-only-claude.js');
 const SERVER_FAKE = path.join(__dirname, 'fake-claude.js');
+const programs = require('../server/programs');
+const shell = programs.WINDOWS ? 'sh.exe' : '/bin/sh';
 const GATE = path.join(REPO, 'bin', 'anvil-pm-gate');
 const MCP_BIN = path.join(REPO, 'bin', 'anvil-mcp');
 const TOKEN = 'testtoken';
@@ -173,7 +175,7 @@ test('lock: the guest turn is set while its reply runs, and lifts when the resul
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
   assert.equal(settings.hooks.PreToolUse[0].matcher, '');
   assert.equal(settings.hooks.PreToolUse[0].hooks[0].type, 'command');
-  assert.ok(settings.hooks.PreToolUse[0].hooks[0].command.includes(GATE));
+  assert.ok(settings.hooks.PreToolUse[0].hooks[0].command.includes(programs.shellPath(GATE)));
   const env = fs.readFileSync(path.join(pmDir(s), 'launch-env.jsonl'), 'utf8').split('\n')[0];
   assert.equal(JSON.parse(env).ANVIL_TOKEN, s.ctx.pmToken);
   assert.notEqual(s.ctx.pmToken, TOKEN);
@@ -560,7 +562,8 @@ test('HTTP guard: during a guest turn the PM token reaches only the gate and the
       assert.notEqual(res.body && res.body.error, 'locked: guest turn', `${r.method} ${p} is allowed in a guest turn`);
     } else {
       assert.equal(res.status, 403, `${r.method} ${p} must be refused in a guest turn`);
-      assert.equal(res.body && res.body.error, 'locked: guest turn', `${r.method} ${p}`);
+      const disabled = programs.WINDOWS && /^\/api\/desktop(\/|$)/.test(p);
+      assert.equal(res.body && res.body.error, disabled ? 'Desktop control does not run on Windows.' : 'locked: guest turn', `${r.method} ${p}`);
     }
     checked += 1;
   }
@@ -595,7 +598,7 @@ test('websockets refuse the PM token; the owner\'s token still opens them', asyn
 /** Runs the hook (bin/anvil-pm-gate) as a child process with input on stdin. Resolves { code, stdout, stderr }. */
 function runHook(input, env, command = process.execPath, args = [GATE]) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env: { PATH: process.env.PATH, ...env } });
+    const child = spawn(command, args, { env: { ...programs.baseEnv(), PATH: process.env.PATH, ...env } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => {
@@ -698,7 +701,7 @@ test('hook: bin/anvil-pm-gate, run as a child, allows and refuses by the PM\'s s
   const argv = firstArgvOf(handle.ctx.config.home);
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
   const command = settings.hooks.PreToolUse[0].hooks[0].command;
-  const viaShell = decisionOf((await runHook({ tool_name: 'Bash' }, env, '/bin/sh', ['-c', command])).stdout);
+  const viaShell = decisionOf((await runHook({ tool_name: 'Bash' }, env, shell, ['-c', command])).stdout);
   assert.equal(viaShell.permissionDecision, 'deny');
 
   release({ home: handle.ctx.config.home });
@@ -895,7 +898,7 @@ test('wire: the guest\'s words cannot close their tag, whatever the trick, and c
 });
 
 test('hook command: a gate path with spaces and quotes still runs; a missing gate exits 2, the one code that blocks', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil gate "dir" '));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), programs.WINDOWS ? 'anvil gate dir ' : 'anvil gate "dir" '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const copy = path.join(dir, "it's gate.js");
   fs.copyFileSync(GATE, copy);
@@ -908,13 +911,13 @@ test('hook command: a gate path with spaces and quotes still runs; a missing gat
   t.after(() => stub.close());
   const env = { ANVIL_URL: `http://127.0.0.1:${stub.address().port}`, ANVIL_TOKEN: 'x' };
 
-  const denied = await runHook({ tool_name: 'Bash' }, env, '/bin/sh', ['-c', pmModule.gateCommand(process.execPath, copy)]);
+  const denied = await runHook({ tool_name: 'Bash' }, env, shell, ['-c', pmModule.gateCommand(process.execPath, copy)]);
   assert.equal(denied.code, 0);
   assert.equal(decisionOf(denied.stdout).permissionDecision, 'deny');
   assert.equal(decisionOf(denied.stdout).permissionDecisionReason, 'stub refuses');
 
   // The gate script is gone: node fails, and the command turns that into exit 2, which blocks the tool call.
-  const missing = await runHook({ tool_name: 'Bash' }, env, '/bin/sh', ['-c', pmModule.gateCommand(process.execPath, path.join(dir, 'gone.js'))]);
+  const missing = await runHook({ tool_name: 'Bash' }, env, shell, ['-c', pmModule.gateCommand(process.execPath, path.join(dir, 'gone.js'))]);
   assert.equal(missing.code, 2);
   assert.equal(pmModule.gateCommand('/usr/bin/node', '/opt/x/gate'), "'/usr/bin/node' '/opt/x/gate' || exit 2");
 });
@@ -928,7 +931,13 @@ test('settings: the PM is denied the token, settings and guest data, and not the
   const settings = JSON.parse(argv[argv.indexOf('--settings') + 1]);
   const deny = settings.permissions.deny;
   // The production list, for the default data folder and the root user's Claude folder.
-  assert.deepEqual(pmModule.denyReadRules('/var/lib/anvil'), [
+  if (programs.WINDOWS) {
+    const { PATHS } = require('../server/paths');
+    for (const file of [PATHS.tokenFile, PATHS.clientTokenFile, PATHS.localFile, path.join(PATHS.root, 'secrets', '**'),
+      path.join(os.homedir(), '.ssh', '**'), path.join(PATHS.data, 'guest', '**'), path.join(PATHS.data, 'settings*.json')]) {
+      assert.ok(deny.includes(`Read(${programs.rulePath(file)})`), file);
+    }
+  } else assert.deepEqual(pmModule.denyReadRules('/var/lib/anvil'), [
     'Read(//var/lib/anvil/mcp.json)',
     'Read(//var/lib/anvil/guest/**)',
     'Read(//var/lib/anvil/settings*.json)',
@@ -953,8 +962,8 @@ test('settings: the PM is denied the token, settings and guest data, and not the
   assert.equal(hook.timeout, 10);
   assert.equal(hook.onFailure, 'block');
   // This PM's own data folder gets the same rules, and every rule is absolute.
-  assert.ok(deny.includes(`Read(//${s.home.replace(/^\//, '')}/mcp.json)`), 'the token file of this data folder');
-  assert.ok(deny.includes('Read(//etc/anvil/**)'));
+  assert.ok(deny.includes(`Read(${programs.rulePath(s.home)}/mcp.json)`), 'the token file of this data folder');
+  if (!programs.WINDOWS) assert.ok(deny.includes('Read(//etc/anvil/**)'));
   for (const rule of deny) assert.match(rule, /^Read\(\/\//, `${rule} is absolute`);
   // The folders the PM reads by path stay open, under the default layout and this one.
   for (const folder of ['images', 'files', 'docs', 'desktop', 'pm']) {

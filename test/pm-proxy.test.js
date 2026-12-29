@@ -62,7 +62,7 @@ function closedPort() {
  * claude or codex). With no target it exits 1 at once.
  */
 function recordingBin(home, name, recFile, target) {
-  const file = path.join(home, name);
+  const file = path.join(home, name + '.js');
   const run = target ? `require(${JSON.stringify(target)});` : 'process.exit(1);';
   fs.writeFileSync(file, `#!${process.execPath}
 'use strict';

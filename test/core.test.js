@@ -177,8 +177,8 @@ after(async () => {
   for (const h of S.extraHandles || []) await h.close();
   if (S.handle) await S.handle.close();
   if (S.sock) spawnSync('tmux', ['-S', S.sock, 'kill-server'], { stdio: 'ignore' });
-  if (S.runDir) fs.rmSync(S.runDir, { recursive: true, force: true });
-  if (S.root) fs.rmSync(S.root, { recursive: true, force: true });
+  if (S.runDir) fs.rmSync(S.runDir, { recursive: true, force: true, maxRetries: 8 });
+  if (S.root) fs.rmSync(S.root, { recursive: true, force: true, maxRetries: 8 });
 });
 
 test('auth: /api and websockets need the token; health is open', async () => {
@@ -601,7 +601,7 @@ test('send: text stuck in the prompt box after 3 Enters is an error, and the age
 function newProject(name, { wrappit = true } = {}) {
   const dir = path.join(S.dirs.projects, name);
   fs.mkdirSync(path.join(dir, '.wrappit'), { recursive: true });
-  if (!wrappit) fs.rmSync(path.join(dir, '.wrappit'), { recursive: true, force: true });
+  if (!wrappit) fs.rmSync(path.join(dir, '.wrappit'), { recursive: true, force: true, maxRetries: 8 });
   return dir;
 }
 
@@ -706,7 +706,7 @@ test('archive: archive and bring back, nothing on disk changes', async () => {
   assert.equal(on.status, 200, on.text);
   assert.equal(on.body.archived, true);
   assert.equal((await projectNamed('archivable')).archived, true);
-  assert.ok(fs.readFileSync(path.join(S.dirs.home, 'projects-archived.json'), 'utf8').includes(dir));
+  assert.ok(fs.readFileSync(path.join(S.dirs.home, 'projects-archived.json'), 'utf8').includes(JSON.stringify(dir)));
   assert.ok(fs.existsSync(path.join(dir, '.wrappit')), 'the folder is untouched');
 
   const off = await api('POST', '/api/projects/archive', { project: 'archivable', archived: false });
@@ -1110,13 +1110,15 @@ test('pm: its claude child is gone after close()', async () => {
     }
   };
   S.extraHandles = [...(S.extraHandles || []), { close: closeOnce }];
-  const needle = path.join(dirs.home, 'mcp.json');
-  const pmProcs = () => spawnSync('ps', ['-eo', 'pid=,ppid=,args='], { encoding: 'utf8' }).stdout
-    .split('\n')
-    .filter((l) => l.includes('--input-format') && l.includes(needle));
-  await waitFor('pm child running', () => pmProcs().length > 0);
+  const file = path.join(dirs.home, 'pm', 'fake-pm.pid');
+  const pid = await waitFor('PM child PID', () => fs.existsSync(file) && Number(fs.readFileSync(file, 'utf8')));
+  const running = () => {
+    try { process.kill(pid, 0); return true; }
+    catch (e) { if (e.code === 'ESRCH') return false; throw e; }
+  };
+  assert.ok(running());
   await closeOnce();
-  assert.deepEqual(pmProcs(), []);
+  await waitFor('PM child exit', () => !running());
 });
 
 test('tabs: stopping an agent closes its tab on every device; a done agent keeps its tab; the other tabs stay', async () => {
@@ -1308,10 +1310,14 @@ function streamEffort(id) {
 }
 
 /** The command a tmux session's pane was started with (its argv, as tmux shows it). */
-function paneCommand(name) {
+async function paneCommand(name) {
   if (process.platform === 'win32') {
     const file = path.join(S.dirs.home, 'agents', name.slice('anvil-'.length), 'test-argv.json');
-    return JSON.parse(fs.readFileSync(file, 'utf8')).join(' ');
+    return waitFor('fake agent launch arguments', () => {
+      if (!fs.existsSync(file)) return false;
+      const args = fs.readFileSync(file, 'utf8');
+      return args && JSON.parse(args).join(' ');
+    });
   }
   return spawnSync('tmux', ['-S', S.sock, 'display-message', '-p', '-t', name, '#{pane_start_command}'], { encoding: 'utf8' }).stdout.trim();
 }
@@ -1351,7 +1357,7 @@ test('effort: max and xhigh on a headed Fable agent pass the flag; the pane show
     const r = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', model: 'claude-fable-5-2', effort, name: `fable-${effort}` });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.body.effort, effort);
-    assert.match(paneCommand(r.body.tmuxSession), new RegExp(`--effort ${effort}`));
+    assert.match(await paneCommand(r.body.tmuxSession), new RegExp(`--effort ${effort}`));
     await api('POST', `/api/agents/${r.body.id}/stop`);
     await waitFor(`fable ${effort} headed tmux gone`, async () => !(await sessionExists(r.body.tmuxSession)), 5000);
   }
@@ -1377,7 +1383,7 @@ test('effort: an Opus agent without an effort has no --effort; a headed one star
 
   const headed = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', model: 'claude-opus-5-5', name: 'opus-plain' });
   assert.equal(headed.status, 200, headed.text);
-  assert.equal(paneCommand(headed.body.tmuxSession).includes('--effort'), false, paneCommand(headed.body.tmuxSession));
+  assert.equal((await paneCommand(headed.body.tmuxSession)).includes('--effort'), false);
   await api('POST', `/api/agents/${headed.body.id}/stop`);
   await waitFor('opus headed tmux gone', async () => !(await sessionExists(headed.body.tmuxSession)), 5000);
 });
@@ -1386,13 +1392,13 @@ test('effort: a headed Fable agent starts with --effort low, and an explicit hig
   const fable = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', model: 'claude-fable-5-2', name: 'fable-headed' });
   assert.equal(fable.status, 200, fable.text);
   assert.equal(fable.body.effort, 'low');
-  assert.match(paneCommand(fable.body.tmuxSession), /--effort low/);
+  assert.match(await paneCommand(fable.body.tmuxSession), /--effort low/);
   await api('POST', `/api/agents/${fable.body.id}/stop`);
   await waitFor('fable headed tmux gone', async () => !(await sessionExists(fable.body.tmuxSession)), 5000);
 
   const high = await api('POST', '/api/agents', { project: 'alpha', mode: 'headed', model: 'claude-fable-5-2', effort: 'high', name: 'fable-high' });
   assert.equal(high.status, 200, high.text);
-  assert.match(paneCommand(high.body.tmuxSession), /--effort high/);
+  assert.match(await paneCommand(high.body.tmuxSession), /--effort high/);
   await api('POST', `/api/agents/${high.body.id}/stop`);
   await waitFor('fable high tmux gone', async () => !(await sessionExists(high.body.tmuxSession)), 5000);
 });
@@ -1400,7 +1406,7 @@ test('effort: a headed Fable agent starts with --effort low, and an explicit hig
 test('effort: promoting a Fable headless agent opens it at low', async () => {
   const promoted = await api('POST', `/api/agents/${S.fableLow}/promote`);
   assert.equal(promoted.status, 200, promoted.text);
-  assert.match(paneCommand(`anvil-${S.fableLow}`), /--model claude-fable-5-2 --effort low/);
+  assert.match(await paneCommand(`anvil-${S.fableLow}`), /--model claude-fable-5-2 --effort low/);
   await api('POST', `/api/agents/${S.fableLow}/stop`);
   await waitFor('promoted fable tmux gone', async () => !(await sessionExists(`anvil-${S.fableLow}`)), 5000);
 });

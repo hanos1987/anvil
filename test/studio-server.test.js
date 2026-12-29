@@ -482,7 +482,8 @@ test('gateway: the keyed preview is relayed with no web token, framed only by it
   const big = Buffer.alloc(1.5 * 1024 * 1024, 7);
   const up = await req('POST', '/api/studio/upload?name=big.bin', { 'X-Anvil-Token': WEB, Origin: 'https://site.example.test', 'Content-Type': 'application/octet-stream' }, big);
   assert.equal(up.status, 200, up.body);
-  assert.equal((await req('POST', '/api/studio/action', { 'X-Anvil-Token': WEB, Origin: 'https://site.example.test', 'Content-Type': 'application/json' }, Buffer.alloc(1.5 * 1024 * 1024, 32))).status, 413);
+  // Exactly one byte over the limit, so a Windows socket close cannot discard unsent request bytes.
+  assert.equal((await req('POST', '/api/studio/action', { 'X-Anvil-Token': WEB, Origin: 'https://site.example.test', 'Content-Type': 'application/json' }, Buffer.alloc(1024 * 1024 + 1, 32))).status, 413);
   assert.ok(!logs.join('\n').includes(S.prefix.split('/').pop()), 'the key is never logged');
 });
 

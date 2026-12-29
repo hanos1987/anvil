@@ -1180,7 +1180,12 @@ describe('voice child process and device restarts (no GPU touched)', { concurren
     assert.equal(outcome, 'exited');
   });
 
-  test('a CUDA child that dies is replaced by a CPU child, which loads the real models', async () => {
+  // Windows has no local models. Exercise the same IPC fallback with the silent stand-in there.
+  const fallback = () => process.platform === 'win32'
+    ? { cmd: process.execPath, args: [FAKE], env: { ...process.env, FAKE_VOICE_MODE: 'stay' }, systemd: false }
+    : { cmd: process.execPath, args: [WORKER_FILE], env: process.env, systemd: false };
+
+  test('a CUDA child that dies is replaced by a CPU child (simulated on Windows)', async () => {
     const prev = process.env.ANVIL_VOICE_DEVICE;
     process.env.ANVIL_VOICE_DEVICE = 'auto';
     const logs = [];
@@ -1192,7 +1197,7 @@ describe('voice child process and device restarts (no GPU touched)', { concurren
       plan: (dev) =>
         dev === 'cuda'
           ? { cmd: process.execPath, args: [FAKE], env: { ...process.env, FAKE_VOICE_MODE: 'die' }, systemd: false }
-          : { cmd: process.execPath, args: [WORKER_FILE], env: process.env, systemd: false },
+          : fallback(),
     };
     const v = voiceMod.create(ctx, hooks);
     const ws = new FakeWs();
@@ -1227,7 +1232,7 @@ describe('voice child process and device restarts (no GPU touched)', { concurren
       plan: (dev) =>
         dev === 'cuda'
           ? { cmd: process.execPath, args: [FAKE], env: { ...process.env, FAKE_VOICE_MODE: 'stay' }, systemd: false }
-          : { cmd: process.execPath, args: [WORKER_FILE], env: process.env, systemd: false },
+          : fallback(),
     };
     const v = voiceMod.create(ctxFor(logs), hooks);
     try {

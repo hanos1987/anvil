@@ -76,7 +76,7 @@ async function startAnvil(t) {
   t.after(async () => {
     await handle.close();
     spawnSync('tmux', ['-S', sock, 'kill-server'], { stdio: 'ignore' });
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 8 });
   });
   const base = handle.ctx.config.url;
   const home = handle.ctx.config.home;

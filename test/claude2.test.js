@@ -225,9 +225,9 @@ test('denyReadRules: the second account folder gets the same secret rules, and i
     const c2 = path.join(root, 'acct2');
     const rules = pmModule.denyReadRules('/var/lib/anvil', c2);
     for (const p of ['.credentials.json', 'settings*', 'history.jsonl', 'projects/**', '.claude.json']) {
-      assert.ok(rules.includes(`Read(/${path.resolve(c2)}/${p})`), `denies ${p} in the second folder`);
+      assert.ok(rules.includes(`Read(${require('../server/programs').rulePath(path.join(c2, p))})`), `denies ${p} in the second folder`);
     }
-    assert.ok(rules.includes(`Read(/${path.join(os.homedir(), '.claude', '.credentials.json')})`), 'the main account rules stay');
+    assert.ok(rules.includes(`Read(${require('../server/programs').rulePath(path.join(os.homedir(), '.claude', '.credentials.json'))})`), 'the main account rules stay');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -351,7 +351,10 @@ function makePm(t, root, { model = 'claude-sonnet-5-5', failover, state, claude2
   const entries = [];
   bus.on('pm.entry', (e) => entries.push(e));
   const pm = pmModule.create(ctx, {});
-  t.after(() => pm.shutdown());
+  t.after(() => {
+    pm.shutdown();
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 });
+  });
   return {
     pm,
     ctx,
@@ -367,7 +370,6 @@ function makePm(t, root, { model = 'claude-sonnet-5-5', failover, state, claude2
 
 test('pm: switching between Claude and Claude 2 resumes the same session; a failed first turn on Claude 2 restarts fresh once', { timeout: 60000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-pm-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const c2 = fakeAccount(root, 'acct2', true);
   withEnv(t, { C2_FAIL_DIR: c2 });
   const h = makePm(t, root, { claude2Dir: c2 });
@@ -413,7 +415,6 @@ test('pm: switching between Claude and Claude 2 resumes the same session; a fail
 
 test('pm: a limit on Claude 2 goes through the failover chain (no Claude 2 exception), and a sign-in error keeps the session', { timeout: 60000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-fo-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const c2 = fakeAccount(root, 'acct2', true);
   const failover = { ...settings.DEFAULTS.pm.failover, enabled: true, order: ['opencode/glm-5.3-flash-free'] };
   withEnv(t, { C2_LIMIT_DIR: c2 });
@@ -428,7 +429,6 @@ test('pm: a limit on Claude 2 goes through the failover chain (no Claude 2 excep
 
 test('pm: a sign-in error on the first turn after a switch keeps the session (no fresh start)', { timeout: 60000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-auth-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const c2 = fakeAccount(root, 'acct2', true);
   withEnv(t, { C2_FAIL_DIR: c2, C2_FAIL_TEXT: 'Not logged in, please log in again (401)' });
   const h = makePm(t, root, { claude2Dir: c2 });
@@ -449,7 +449,6 @@ test('pm: a sign-in error on the first turn after a switch keeps the session (no
 
 test('pm: a session saved on another account is dropped once when it fails after a restart of the service', { timeout: 60000 }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'anvil-claude2-restart-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const c2 = fakeAccount(root, 'acct2', true);
   withEnv(t, { C2_FAIL_DIR: '*' });
   // The state a service restart reads: the session ran on Claude 2, the PM is back on Claude.

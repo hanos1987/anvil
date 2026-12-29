@@ -272,7 +272,7 @@ test('argv and mcp.json match SPEC section 1', async (t) => {
     },
   });
   assert.notEqual(s.ctx.pmToken, 'testtoken');
-  assert.equal(fs.statSync(path.join(s.home, 'mcp.json')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(s.home, 'mcp.json')).mode & 0o777, 0o600);
 });
 
 test('queue: three messages sent while busy are answered in order', async (t) => {
@@ -948,7 +948,7 @@ test('files: the marker in a file never reaches claude or the transcript, with o
   assert.ok(fs.readFileSync(path.join(s.home, 'files', id, 'service-account.json')).includes('SECRET-KEY-MARKER'), 'the file itself holds the marker');
   const sent = fs.readFileSync(path.join(s.home, 'pm', 'stdin.jsonl'), 'utf8');
   assert.equal(sent.includes('SECRET-KEY-MARKER'), false, 'claude never received the contents');
-  assert.ok(sent.includes(path.join(s.home, 'files', id, 'service-account.json')), 'claude got the path');
+  assert.ok(stdinLines(s).every((line) => line.includes(path.join(s.home, 'files', id, 'service-account.json'))), 'claude got the path');
   const transcript = fs.readFileSync(path.join(s.home, 'pm', 'transcript.jsonl'), 'utf8');
   assert.equal(transcript.includes('SECRET-KEY-MARKER'), false, 'the transcript never holds the contents');
   assert.equal(stdinLines(s).pop(), `[Sam sent a file with no message: service-account.json (${body.length} B, application/json), saved at ${path.join(s.home, 'files', id, 'service-account.json')}. Only the path is here, not the contents. If it holds secrets such as keys or tokens, don't read them out or paste them into replies; use the file by its path.]`);

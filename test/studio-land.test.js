@@ -114,7 +114,7 @@ test('edits: named steps the game is not touched by; a prop takes its circles al
   const from = S.studio.ws.history.length;
   assert.equal(await act('3d_update', { id: 'p0', position: [14, -16] }), 'Now p0 cottage_thatch, prop, 14 0 -16, layer props.');
   assert.deepEqual(patch(), { format: 1, land: 'testland', gameCommit: 'fixture', ops: [{ op: 'move', target: 'prop', id: 'p0', model: 'cottage_thatch', x: 10, z: -16, to: { x: 14, y: 0, z: -16 } }] });
-  assert.equal((fs.statSync(path.join(S.dir, 'edits.json')).mode & 0o777), 0o600);
+  if (process.platform !== 'win32') assert.equal((fs.statSync(path.join(S.dir, 'edits.json')).mode & 0o777), 0o600);
   assert.deepEqual(land().changes.colliders.c0, { x: 16, z: -16, r: 2 }, 'its circle moved with it');
   // A quarter turn swings the circle from east of the prop to north of it, and doubling doubles it.
   await act('3d_update', { id: 'p0', rotation: [0, 90, 0], scale: [2, 2, 2] });

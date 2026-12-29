@@ -54,10 +54,23 @@ sudo ./scripts/install.sh
 
 The server runs as you, the user who typed `sudo`, not as root. Then open **Anvil** from the application menu.
 
-## Windows
+## Windows test version
 
-Windows support is experimental and still being tested. Anvil runs on Windows itself, without WSL. These steps are for a PC
-that has nothing installed yet. Type them in PowerShell.
+Anvil runs on Windows without WSL. The test zip below includes Node and npm and can fetch Git. It still needs
+internet access for the first install. The zip and scripts are unsigned.
+
+**What has been checked.** Automated checks on Windows Server 2022 and 2025 and Windows 11 on Arm cover installation
+with a standard account, opening the app, terminal sessions, agent and Project Manager conversations with test programs,
+and restarting the server. The CLI installer checks stop at the sign-in prompt.
+
+**What still needs a real PC.** We have no result for Windows 10 or a physical Windows 11 PC, startup after signing
+out and back in, workplace policies, or access from a second Windows account to a running session. Nobody signed in
+to an AI during these checks. Real conversations, account permissions and interactive prompts from each vendor still
+need testing. Use a test account and keep backups of important projects.
+
+### Install from source
+
+In PowerShell, follow these steps if you prefer to run from a Git checkout.
 
 1. Install Node and Git:
 
@@ -82,7 +95,9 @@ runs from the folder you cloned, so keep that folder. Its data is in `%LOCALAPPD
 to start when you sign in to Windows. The installer gives your Windows account access to the data folder and token
 files. An administrator can still take ownership.
 
-**Trying the Windows test zip?** Use a PC where you have permission. The scripts are unsigned. Stop if your workplace
+### Install from the Windows test zip
+
+Use a PC where you have permission. The scripts are unsigned. Stop if your workplace
 blocks them. Use a fresh Windows account if you already have Anvil or want to try a CLI without changing your usual setup.
 
 1. Choose X64 for an Intel or AMD PC, or ARM64 for Windows on Arm. The zip includes Node and npm.
@@ -97,7 +112,7 @@ blocks them. Use a fresh Windows account if you already have Anvil or want to tr
    `%LOCALAPPDATA%\Anvil` (including all chats and settings). Keep any projects you need first. Remove any new
    CLI separately using its vendor's instructions. The included Node and private Git go with the extracted folder.
 
-**Update.** In the `anvil` folder, run these. The second one also restarts the server, so use it after any change to Anvil.
+**Update a Git checkout.** In the `anvil` folder, run these. The second one also restarts the server, so use it after any change to Anvil.
 
 ```
 git pull
@@ -113,6 +128,7 @@ server. Your data stays.
 - A local model.
 - Voice. It is off, and we have not tested it.
 - Popping a terminal tab out into its own window.
+- Image thumbnails that require ImageMagick at its Linux path. Video conversion needs ffmpeg on PATH.
 
 ## Update on Linux
 

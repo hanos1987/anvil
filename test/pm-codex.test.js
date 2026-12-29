@@ -177,7 +177,8 @@ test('codex: read-only sandbox, tools cut down, effort high, MCP wrapper by path
     assert.equal(JSON.stringify(run.env).includes(token), false, 'no token in the env');
     assert.equal('ANVIL_TOKEN' in run.env, false, 'no ANVIL_TOKEN in the env');
     assert.equal('ANVIL_TEST_SERVER_SECRET' in run.env, false, 'the server env is not passed on');
-    assert.deepEqual(Object.keys(run.env).filter((k) => !['PATH', 'HOME', 'CODEX_HOME', 'LANG'].includes(k)), [], 'only the four allowed variables');
+    assert.deepEqual(Object.keys(run.env).filter((k) => !['PATH', 'HOME', 'CODEX_HOME', 'LANG',
+      ...(process.platform === 'win32' ? [...Object.keys(require('../server/programs').baseEnv()), 'LOGONSERVER'] : [])].includes(k)), [], 'only allowed CLI and system variables');
     // No codexHome set (no ANVIL_CODEX_HOME): CODEX_HOME is left out, so the Codex CLI uses its own folder.
     assert.equal(run.env.CODEX_HOME, undefined);
     assert.equal(run.env.HOME, FAKE_HOME);

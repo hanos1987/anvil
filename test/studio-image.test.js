@@ -103,8 +103,8 @@ test('savePng: only a real PNG, named by its hash, stored 0600 in a 0700 folder;
   const name = images.savePng(dataUrl(png));
   assert.match(name, /^[a-f0-9]{24}\.png$/);
   assert.equal(images.savePng(png.toString('base64')), name, 'the same pixels are the same file');
-  assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, name)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
   assert.equal(images.filePath(name), path.join(dir, name));
   for (const bad of ['', 'not a picture', Buffer.from('GIF89a' + 'x'.repeat(60)).toString('base64'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>' + ' '.repeat(40)).toString('base64')]) {
     assert.throws(() => images.savePng(bad), /must be PNG/);

@@ -192,7 +192,8 @@ test('the allowlist: a remembered file and a file in the secrets folder may be r
   refusedWith(() => secretcopy.checkReadable(path.join(secrets, 'out-link'), opts), 403);
   // A symlink to a remembered file is allowed: its real path is the remembered one.
   fs.symlinkSync(rem, path.join(other, 'rem-link'));
-  assert.equal(secretcopy.checkReadable(path.join(other, 'rem-link'), opts).realPath, fs.realpathSync(rem));
+  if (sandbox) refusedWith(() => secretcopy.checkReadable(path.join(other, 'rem-link'), opts), 403);
+  else assert.equal(secretcopy.checkReadable(path.join(other, 'rem-link'), opts).realPath, fs.realpathSync(rem));
   // A remembered path that is later swapped for a symlink to /etc/passwd is refused.
   const swap = fileWith(other, 'swap.key', `SWAP-${rnd()}\n`);
   remembered.add(fs.realpathSync(swap));
@@ -249,7 +250,7 @@ test('a refused offer writes an audit line with no fingerprint, and makes no car
   assert.deepEqual(lines.map((l) => l.event), ['refuse', 'refuse']);
   assert.equal(lines[0].copied, false);
   assert.equal('fingerprint' in lines[0], false, 'no fingerprint when the file was never read');
-  assert.match(lines[0].reason, /not one that secret_box wrote/);
+  assert.match(lines[0].reason, sandbox ? /private secrets folder/ : /not one that secret_box wrote/);
 });
 
 test('a guest turn refuses the offer with 423, and a PM that refuses the card leaves no grant', () => {

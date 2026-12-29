@@ -135,7 +135,7 @@ after(async () => {
   if (S.handle) await S.handle.close();
   if (S.sock) spawnSync('tmux', ['-S', S.sock, 'kill-server'], { stdio: 'ignore' });
   if (S.runDir) fs.rmSync(S.runDir, { recursive: true, force: true });
-  if (S.root) fs.rmSync(S.root, { recursive: true, force: true });
+  if (S.root) fs.rmSync(S.root, { recursive: true, force: true, maxRetries: 6 });
 });
 
 test('headed codex: argv, env and hook token; hooks drive session id, working, finished with the last message', async () => {
@@ -181,7 +181,7 @@ test('headed codex: argv, env and hook token; hooks drive session id, working, f
   }
   assert.equal(cs.filter((c) => c.startsWith('hooks.')).length, EVENTS.length);
   // The agent's own folder is trusted for this session only, so Codex does not ask (and save) a trust question in a git folder.
-  assert.ok(cs.includes(`projects={"${S.alpha}"={trust_level="trusted"}}`), 'inline trust override for the project folder');
+  assert.ok(cs.includes(`projects={${JSON.stringify(S.alpha)}={trust_level="trusted"}}`), 'inline trust override for the project folder');
   assert.equal(a[a.length - 1], 'PLAIN first', 'the task is the last argument');
   assert.equal(a.includes('--'), false, 'no -- when the task does not start with a dash');
   // env: exactly the allowed set, and ANVIL_TOKEN is the narrow hook token.

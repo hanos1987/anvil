@@ -160,7 +160,7 @@ test('wake spawns the project PM in its folder, with its own mcp.json and token'
   assert.equal(anvil.env.ANVIL_TOKEN, 'token-puzzlebox');
   assert.notEqual(anvil.env.ANVIL_TOKEN, env.ctx.pmToken, 'not the main PM token');
   assert.equal(anvil.env.ANVIL_URL, 'http://127.0.0.1:11999');
-  assert.equal(fs.statSync(path.join(dir, 'mcp.json')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'mcp.json')).mode & 0o777, 0o600);
   const launchEnv = JSON.parse(fs.readFileSync(path.join(dir, 'launch-env.jsonl'), 'utf8').split('\n')[0]);
   assert.equal(launchEnv.ANVIL_TOKEN, 'token-puzzlebox');
   // No --effort flag for a project PM, and the model is the settings model.
@@ -338,10 +338,10 @@ test('the project PM may not read the main folder, any mcp.json, or another proj
   await until(idleOf(main), 'main idle');
   await until(idleOf(proj), 'project idle');
   const projDeny = denyOf(launchesIn(dirOf(env, 'puzzlebox'))[0]);
-  assert.ok(projDeny.includes(`Read(/${env.home}/pm/**)`), 'the main PM folder');
-  assert.ok(projDeny.includes(`Read(/${env.home}/**/mcp.json)`), 'every mcp.json');
-  assert.ok(projDeny.includes(`Read(/${env.home}/ppm/demo-city/**)`), 'the other project folder');
-  assert.equal(projDeny.includes(`Read(/${env.home}/ppm/puzzlebox/**)`), false, 'its own folder stays readable');
+  assert.ok(projDeny.includes(`Read(${require('../server/programs').rulePath(env.home)}/pm/**)`), 'the main PM folder');
+  assert.ok(projDeny.includes(`Read(${require('../server/programs').rulePath(env.home)}/**/mcp.json)`), 'every mcp.json');
+  assert.ok(projDeny.includes(`Read(${require('../server/programs').rulePath(env.home)}/ppm/demo-city/**)`), 'the other project folder');
+  assert.equal(projDeny.includes(`Read(${require('../server/programs').rulePath(env.home)}/ppm/puzzlebox/**)`), false, 'its own folder stays readable');
   // The main PM keeps the rules it had before: the same list as denyReadRules for its home.
   assert.deepEqual(denyOf(launchesIn(path.join(env.home, 'pm'))[0]), pmModule.denyReadRules(env.home));
 });

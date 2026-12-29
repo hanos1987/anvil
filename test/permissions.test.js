@@ -255,10 +255,15 @@ test('muse: all on builds the same argv as without switches; runCommands and int
 
 test('the main PM: all on gives the argv before the switches; the safe defaults give the same; runCommands off denies Bash', async () => {
   const before = readFixture('permissions-pm-argv-before.json');
-  assert.deepEqual(await pmArgv({ settings: { permissions: ALL_ON } }), before);
+  const all = await pmArgv({ settings: { permissions: ALL_ON } });
+  // Windows denies reads under the user profile instead of /var/lib. Check its rules separately.
+  const flags = (argv) => process.platform === 'win32'
+    ? argv.map((arg, i) => argv[i - 1] === '--settings' ? JSON.parse(arg).hooks : arg)
+    : argv;
+  assert.deepEqual(flags(all), flags(before));
   // The safe defaults change only the desktop notes (desktop is off by default), so the rest of the argv is the same.
   const defaults = await pmArgv({ settings: { permissions: P.DEFAULTS } });
-  assert.deepEqual(defaults.slice(0, -1), before.slice(0, -1));
+  assert.deepEqual(defaults.slice(0, -1), all.slice(0, -1));
   assert.equal(defaults.at(-1).includes('with the desktop_* tools'), false);
   const off = await pmArgv({ settings: { permissions: { ...P.DEFAULTS, runCommands: 'off', internet: false } } });
   assert.deepEqual(valuesAfter(off, '--disallowedTools'), ['Edit', 'Write', 'NotebookEdit', 'Bash', 'WebFetch', 'WebSearch']);

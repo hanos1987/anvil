@@ -101,6 +101,41 @@ jobs:
           path: ${{ runner.temp }}/platform-results
           retention-days: 14
 
+  # A separate, disposable VM with no existing checkout dependencies or Anvil service.
+  linux-install:
+    name: Fresh Linux install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Install from source and check the service as the desktop user
+        run: |
+          set -euo pipefail
+          test ! -e node_modules
+          test ! -e /etc/systemd/system/anvil.service
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          sudo mkdir -p /etc/systemd/system/anvil.service.d
+          printf '%s\n' '[Service]' 'Environment=ANVIL_PORT=18763 ANVIL_GUEST_PORT=off ANVIL_VOICE=off ANVIL_USAGE=off' |
+            sudo tee /etc/systemd/system/anvil.service.d/test.conf >/dev/null
+          sudo env PATH="$PATH" ./scripts/install.sh
+          systemctl is-enabled --quiet anvil
+          test "$(systemctl show -p User --value anvil)" = "$(id -un)"
+          test -x node_modules/electron/dist/electron
+          test -u node_modules/electron/dist/chrome-sandbox
+          grep -Fx "Exec=$PWD/bin/anvil-app" /usr/share/applications/anvil.desktop
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 2 http://127.0.0.1:18763/api/health |
+            node -e "if (JSON.parse(require('fs').readFileSync(0)).ok !== true) process.exit(1)"
+          systemctl is-active --quiet anvil
+
   # Install the files from the test zip under a fresh, non-administrator account in parallel with the desktop job.
   profile:
     name: Standard user on ${{ matrix.os }}
@@ -159,16 +194,16 @@ jobs:
           path: ${{ runner.temp }}/platform-results
           retention-days: 14
 
-  # These tests include Linux-specific fixtures. Report each quarter separately from the Windows checks.
+  # Run the long integration suites separately. Keep a partial TAP log even if one file times out.
   units:
-    name: Windows unit tests ${{ matrix.part }} of 4
+    name: Windows tests ${{ matrix.part }}
     runs-on: windows-2025
     timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, core, agents, pm, web]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,10 +222,25 @@ jobs:
           ANVIL_LOCAL_FILE: /nonexistent-anvil-local
           ANVIL_CLAUDE2_DIR: /nonexistent-anvil-test
           OUT: ${{ runner.temp }}/platform-results
+          PART: ${{ matrix.part }}
         run: |
           mkdir -p "$OUT"
           status=0
-          node --test --test-shard=${{ matrix.part }}/4 --test-concurrency=1 --test-timeout=60000 --test-force-exit --test-reporter=tap test/*.test.js > "$OUT/npm-test.log" 2>&1 || status=$?
+          files=()
+          shard=()
+          for file in test/*.test.js; do
+            case "$file" in
+              test/core.test.js) group=core ;;
+              test/agents-*.test.js) group=agents ;;
+              test/pm*.test.js|test/ppm*.test.js) group=pm ;;
+              test/web.test.js) group=web ;;
+              *) group=other ;;
+            esac
+            if [[ "$group" == "$PART" || ( "$PART" =~ ^[1-4]$ && "$group" == other ) ]]; then files+=("$file"); fi
+          done
+          if [[ "$PART" =~ ^[1-4]$ ]]; then shard=("--test-shard=$PART/4"); fi
+          test "${#files[@]}" -gt 0
+          node --test "${shard[@]}" --test-concurrency=1 --test-timeout=60000 --test-force-exit --test-reporter=tap "${files[@]}" > "$OUT/npm-test.log" 2>&1 || status=$?
           { echo '### Unit tests on Windows'; grep -E '^# (tests|pass|fail|cancelled|skipped) ' "$OUT/npm-test.log" || echo 'no counts: see npm-test.log'; } | tee "$OUT/npm-test-counts.txt" >> "$GITHUB_STEP_SUMMARY"
           cat "$OUT/npm-test-counts.txt"
           exit $status

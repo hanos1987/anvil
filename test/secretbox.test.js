@@ -170,7 +170,7 @@ test('an existing file is kept as <path>.bak-<time>, with its content and mode, 
   fs.writeFileSync(file, 'OLD SECRET\n', { mode: 0o640 });
   fs.chmodSync(file, 0o640);
   const r = sb.save(openAt(sb, file).id, { content: 'NEW SECRET' });
-  assert.match(r.backup, /\/old\.key\.bak-\d{14}(-\d+)?$/, 'the backup name carries the time');
+  assert.match(path.basename(r.backup), /^old\.key\.bak-\d{14}(-\d+)?$/, 'the backup name carries the time');
   assert.equal(fs.readFileSync(r.backup, 'utf8'), 'OLD SECRET\n', 'the backup keeps the old content');
   if (process.platform !== 'win32') assert.equal(fs.statSync(r.backup).mode & 0o777, 0o640, 'the backup keeps the old mode');
   assert.equal(fs.readFileSync(file, 'utf8'), 'NEW SECRET\n', 'the new secret is in place');
@@ -357,9 +357,11 @@ test('the file rules are checked again when the owner saves, not only when the b
   const file = path.join(dir, 'k');
   const { id } = openAt(sb, file);
   // The file's own name is now a symlink to a file outside the roots: the save is refused and the box is closed.
-  fs.symlinkSync('/etc/hostname', file);
+  const target = path.join(S.tmp, 'outside');
+  fs.writeFileSync(target, 'unchanged');
+  fs.symlinkSync(target, file);
   refused(() => sb.save(id, { content: 'x' }), 400);
-  assert.equal(fs.readlinkSync(file), '/etc/hostname', 'the link is left as it was');
+  assert.equal(fs.readlinkSync(file), target, 'the link is left as it was');
   assert.throws(() => sb.save(id, { content: 'again' }), (err) => err.status === 410);
 });
 
@@ -434,7 +436,7 @@ test('the backend: the PM opens a box, the owner saves it, and each route answer
   assert.equal(ownerOpen.status, 403, 'Sam cannot open a box for the PM');
   const badOpen = await api('POST', '/api/pm/secret', { path: '/tmp/route.key', label: 'route key' }, pmToken);
   assert.equal(badOpen.status, 400);
-  assert.match(badOpen.body.error, /the file must be under /);
+  assert.match(badOpen.body.error, process.platform === 'win32' ? /^use an existing folder under / : /the file must be under /);
   const opened = await api('POST', '/api/pm/secret', { path: file, label: 'route key', mode: '600' }, pmToken);
   assert.equal(opened.status, 200);
   assert.match(opened.body.id, /^[0-9a-f]{24}$/);

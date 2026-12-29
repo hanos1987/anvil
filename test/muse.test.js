@@ -220,7 +220,7 @@ test('muse PM: a turn runs muse exec with a session id; the next turn continues 
     assert.ok(first.argv.includes('--disable-shell'));
     assert.ok(first.argv.includes('mcpServers.anvil.env.ANVIL_HOME="${ANVIL_HOME}"'));
     assert.ok(first.effort === null || effort.MUSE_EFFORTS.includes(first.effort), 'an effort Muse takes, or none');
-    assert.ok(first.env.every((k) => ['PATH', 'HOME', 'LANG', 'TMPDIR'].includes(k) || k.startsWith('ANVIL_')), first.env.join(','));
+    assert.ok(first.env.every((k) => ['PATH', 'HOME', 'LANG', 'TMPDIR', ...Object.keys(require('../server/programs').baseEnv()).map((k) => k.toUpperCase())].includes(k.toUpperCase()) || k.startsWith('ANVIL_')), first.env.join(','));
     const saved = JSON.parse(fs.readFileSync(path.join(h.home, 'pm', 'state.json'), 'utf8'));
     assert.match(saved.museSessionId, /^[0-9a-f-]{36}$/, 'the session id is saved');
     assert.equal(h.pm.status().sessionId, saved.museSessionId);
@@ -359,7 +359,7 @@ after(async () => {
   if (S.runDir) fs.rmSync(S.runDir, { recursive: true, force: true });
   if (S.oldHome === undefined) delete process.env.HOME;
   else process.env.HOME = S.oldHome;
-  if (S.root) fs.rmSync(S.root, { recursive: true, force: true });
+  if (S.root) fs.rmSync(S.root, { recursive: true, force: true, maxRetries: 6 });
 });
 
 test('headless muse worker: runs to done with the task after --, a session id, the project folder, and a follow-up continues the session', async () => {

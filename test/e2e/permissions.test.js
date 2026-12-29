@@ -147,6 +147,27 @@ test('push to talk still sends the microphone to the backend', async () => {
   await page.mouse.up();
 });
 
+test('turning voice off closes the audio connection until the service and permission are both back', async () => {
+  await page.evaluate(() => {
+    const { state, emit } = window.A;
+    state.voice = { ready: false, error: 'off' };
+    emit('snapshot');
+  });
+  await until(() => mock.audioOpen() === 0, 'audio socket closed');
+  assert.equal(await page.evaluate(() => {
+    const { state, emit, voice } = window.A;
+    state.settings.permissions = { ...state.settings.permissions, voice: false };
+    state.voice = { ready: true, error: null };
+    emit('snapshot');
+    return voice.socket === null && !voice.enabled();
+  }), true);
+  await page.evaluate(() => {
+    window.A.state.settings.permissions.voice = true;
+    window.A.emit('settings', window.A.state.settings);
+  });
+  await until(() => mock.audioOpen() === 1, 'audio socket reconnected');
+});
+
 test('a reload keeps the page and its bridge', async () => {
   await page.evaluate(() => { window.__before = true; location.reload(); });
   await until(() => page.evaluate(() => !window.__before).catch(() => false), 'the reload');

@@ -337,7 +337,7 @@ test('opencode.json allows only the anvil tools, and is private (mode 0600)', ()
     assert.equal(ocConfig.permission['anvil_*'], 'allow', 'the anvil tools are allowed');
     assert.equal(ocConfig.tools['*'], false, 'every built-in tool is off');
     assert.equal(ocConfig.tools['anvil_*'], true, 'the anvil tools are on');
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'only the owner can read the file');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'only the owner can read the file');
   } finally {
     h.cleanup();
   }

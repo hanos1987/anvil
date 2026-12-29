@@ -147,10 +147,18 @@ test('asset_add_file: a file that does not start like its extension, or is empty
   assert.equal(copies(), before);
 });
 
-test('asset_add_file: a folder, a pipe, a device and a missing file are refused, and a pipe does not hang the read', { timeout: 20000 }, async () => {
+test('asset_add_file: a folder and a missing file are refused', { timeout: 20000 }, async () => {
   const before = copies();
   fs.mkdirSync(path.join(S.root, 'folder.glb'));
   await assert.rejects(act('asset_add_file', { path: path.join(S.root, 'folder.glb') }), /not a regular file/);
+  await assert.rejects(act('asset_add_file', { path: path.join(S.root, 'missing.glb') }), /No file is there/);
+  assert.equal(copies(), before);
+});
+
+test('asset_add_file: a pipe and a device are refused without hanging', {
+  timeout: 20000, skip: process.platform === 'win32' && 'Needs a POSIX FIFO and /dev/zero',
+}, async () => {
+  const before = copies();
   const pipe = path.join(S.root, 'pipe.glb');
   assert.equal(spawnSync('mkfifo', [pipe]).status, 0, 'mkfifo is needed for this test');
   await assert.rejects(act('asset_add_file', { path: pipe }), /not a regular file/);

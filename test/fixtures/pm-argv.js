@@ -40,6 +40,18 @@ async function pmArgv(opts = {}) {
     }
     const argv = JSON.parse(fs.readFileSync(file, 'utf8').split('\n')[0]);
     // The real home folder (the module reads it when it loads) is written as the fixed neutral one, the same on both sides.
+    if (process.platform === 'win32') {
+      // Normalize native paths, Git Bash paths in hooks and drive roots in Claude's deny rules.
+      return argv.map((arg) => {
+        let text = arg.replace(/\r\n/g, '\n');
+        for (const [native, label] of [[home, '<HOME>'], [REPO, '<REPO>'], [process.execPath, '<NODE>'], [REAL_HOME, NEUTRAL_HOME]]) {
+          const slash = native.replaceAll('\\', '/');
+          text = text.replaceAll(native, label).replaceAll(slash, label)
+            .replaceAll('//' + slash[0].toLowerCase() + slash.slice(2), '/' + label);
+        }
+        return text.replaceAll('\\', '/');
+      });
+    }
     const text = JSON.stringify(argv).split(REPO).join('<REPO>').split(process.execPath).join('<NODE>').split(home).join('<HOME>');
     return JSON.parse(text.split(`${REAL_HOME}/`).join(`${NEUTRAL_HOME}/`).split(REAL_HOME).join(NEUTRAL_HOME));
   } finally {

@@ -54,6 +54,12 @@ function fakeTabs() {
   const agents = {
     async openShell({ name, argv, cwd }) {
       const tab = { id: `tab-${tabs.length + 1}`, name, argv, cwd, text: '', open: true };
+      // The double-click test needs only the tab lifecycle. Never start a vendor installer on Windows.
+      if (process.platform === 'win32') {
+        tab.proc = { kill() { tab.open = false; } };
+        tabs.push(tab);
+        return { id: tab.id, tmuxSession: 'anvil-' + tab.id };
+      }
       tab.proc = pty.spawn(argv[0], argv.slice(1), { cols: 120, rows: 30, cwd, env: process.env });
       tab.proc.onData((d) => { tab.text += d; });
       tab.proc.onExit(() => { tab.open = false; });
@@ -125,7 +131,7 @@ afterEach(() => {
 
 after(() => {
   Object.assign(process.env, ORIGINAL);
-  fs.rmSync(ROOT, { recursive: true, force: true });
+  fs.rmSync(ROOT, { recursive: true, force: true, maxRetries: 8 });
 });
 
 const signIn = (name) => { world.install(name); fs.writeFileSync(world.state(`${name}-in`), ''); };
@@ -605,7 +611,7 @@ test('the first run on a real server: a fresh home shows the nine switches at th
   t.after(async () => {
     await handle.close();
     spawnSync('tmux', ['-S', sock, 'kill-server'], { stdio: 'ignore' });
-    fs.rmSync(runDir, { recursive: true, force: true });
+    fs.rmSync(runDir, { recursive: true, force: true, maxRetries: 8 });
   });
   const base = `http://127.0.0.1:${port}`;
   const send = async (method, p, body) => {

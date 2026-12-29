@@ -306,7 +306,7 @@
   // Voice models can finish loading after we connect, and nothing pushes that, so poll while not ready.
   function watchVoice() {
     setInterval(async () => {
-      if (!A.state.connected || (A.state.voice && A.state.voice.ready)) return;
+      if (!A.state.connected || !A.voice.enabled() || A.state.voice?.ready) return;
       try {
         const r = await A.get('/api/state');
         if (r && r.voice) { A.state.voice = r.voice; A.emit('voice.status'); }

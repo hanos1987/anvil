@@ -208,7 +208,7 @@
   // ---- hands-free -----------------------------------------------------------------------------
   // Hands-free lives in settings.voice.handsFree; this applies it to the mic and socket.
   V.syncHandsFree = async () => {
-    const want = !!voiceSettings().handsFree;
+    const want = V.enabled() && !!voiceSettings().handsFree;
     V.ui.handsFree = want;
     emitUI();
     if (want === hfActive) return;
@@ -219,7 +219,8 @@
         V.setHandsFree(false);
         return;
       }
-      if (!voiceSettings().handsFree) return;
+      if (!V.enabled()) { V.resetMic(); return; }
+      if (!V.connected() || !voiceSettings().handsFree) return;
       hfActive = true;
       V.socket.sendJson({ type: 'handsfree', on: true });
       setSending(true);
@@ -374,12 +375,29 @@
     ['pointerdown', 'keydown', 'touchstart', 'focus'].forEach((n) => window.addEventListener(n, () => sendActive(false), { capture: true, passive: true }));
   };
 
+  // Wait for the first snapshot. An unavailable audio service would otherwise reconnect forever.
+  V.enabled = () => A.state.voice?.error !== 'off' && A.state.settings?.permissions?.voice !== false;
+  function syncConnection() {
+    if (V.enabled()) {
+      if (!V.socket && A.state.connected) V.connect();
+      return;
+    }
+    if (!V.socket) return;
+    V.pttCancel(true);
+    hfActive = false;
+    setSending(false);
+    V.resetMic();
+    V.socket.close();
+    V.socket = null;
+  }
+
   V.init = () => {
-    V.connect();
+    A.on('snapshot', syncConnection);
+    A.on('voice.status', syncConnection);
     V.bindKeys();
     V.bindActivity();
     if (window.anvil.web) unlockAudio();
-    A.on('settings', () => V.syncHandsFree());
+    A.on('settings', () => { syncConnection(); V.syncHandsFree(); });
     if (window.anvil.onVoiceToggle) window.anvil.onVoiceToggle(() => V.pttToggle());
   };
 })(window.A);

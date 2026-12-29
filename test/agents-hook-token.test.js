@@ -101,7 +101,7 @@ before(async () => {
 
 after(async () => {
   if (S.handle) await S.handle.close();
-  if (S.root) fs.rmSync(S.root, { recursive: true, force: true });
+  if (S.root) fs.rmSync(S.root, { recursive: true, force: true, maxRetries: 6 });
 });
 
 test('hookToken is HMAC-SHA256 of "anvil-hook:<id>" keyed with the backend token, and differs per agent', () => {

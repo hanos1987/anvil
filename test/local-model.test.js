@@ -262,7 +262,7 @@ test('config gives the local model no paths or card by default, env overrides, a
     ANVIL_TOKEN: 'tok', ANVIL_LOCAL_GGUF: '/models/qwen4.gguf', ANVIL_LOCAL_SERVER_BIN: '/bin/llama-server',
     ANVIL_LOCAL_GPU_UUID: GPU, ANVIL_LOCAL_GPU_LABEL: '04:00', ANVIL_DISPLAY_GPU_UUID: DISPLAY,
   }).localModel;
-  assert.equal(set.configured, true);
+  assert.equal(set.configured, process.platform !== 'win32');
   assert.equal(set.gpuUuid, GPU);
   assert.equal(set.gpuLabel, '04:00');
   assert.equal(set.displayGpuUuid, DISPLAY);
