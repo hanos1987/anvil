@@ -40,7 +40,7 @@ A graphics card is not needed.
 
 ## Install
 
-You need Node 22, git, tmux, curl and a C compiler. [INSTALL.md](INSTALL.md) section 1.1 has the commands for Ubuntu.
+You need Node 22.12 or later, git, tmux, curl and a C compiler. [INSTALL.md](INSTALL.md) section 1.1 has the commands for Ubuntu.
 
 Copy the HTTPS address from the green **Code** button on this page, then:
 

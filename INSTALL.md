@@ -24,7 +24,7 @@ Contents
 ### 1.1 What you need
 
 - **curl.** The next step and the agent installs use it. A new desktop Ubuntu does not have it: `sudo apt install curl`
-- **Node 22, on your PATH.** Check with `node --version`. It must say v22 or later. The install script uses the `node`
+- **Node 22, on your PATH.** Check with `node --version`. It must say v22.12 or later. The install script uses the `node`
   it finds on PATH, and the service runs that one. Ubuntu 24.04's own `nodejs` package is Node 18, which is too old. On
   Ubuntu, get Node 22 from NodeSource:
 
@@ -91,7 +91,8 @@ from nvm is not found under plain `sudo`. In that case run `sudo env PATH="$PATH
 The script is safe to run again. Each step checks what is already there. It does this:
 
 1. Runs `npm ci` to install the packages in `package-lock.json`. It skips this when `node_modules/ws` and
-   `node_modules/electron` are already there.
+   `node_modules/electron` are already there. `npm ci` also downloads Electron, the program that draws the window. If the
+   packages are there without it, the script downloads it.
 2. Makes Electron's sandbox helper owned by root and setuid (`node_modules/electron/dist/chrome-sandbox`).
 3. Creates the data folder `/var/lib/anvil`, mode 0700. It belongs to the user the service runs as.
 4. Creates the token files `/etc/anvil/token` and `/etc/anvil/client-token` if they are missing. The first is the
@@ -337,6 +338,7 @@ checks its sha256. The server reads those folders at fixed paths.
 cd anvil
 git pull
 npm ci                       # only if package-lock.json changed
+sudo ./scripts/install.sh    # after npm ci: sets up the window's sandbox helper again
 sudo systemctl restart anvil
 ```
 

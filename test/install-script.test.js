@@ -98,3 +98,29 @@ test('install.sh: the service gets the desktop user the script picked, and no li
     assert.match(text, /^Environment=MUSE_CONTRIBUTOR_MODE=0$/m);
   }
 });
+
+// Electron 42 downloads its program from a script of its own, which the repo's postinstall runs. The launcher and install.sh
+// run and check the file that script writes.
+const root = path.join(__dirname, '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const PROGRAM = 'node_modules/electron/dist/electron';
+const fetchStep = script.slice(script.indexOf('if [ ! -f node_modules/electron/dist/electron ]'), script.indexOf("# 2. Electron's sandbox helper"));
+
+test('package.json: npm ci fetches the Electron program that the launcher and install.sh use', () => {
+  assert.equal(pkg.scripts.postinstall, 'node node_modules/electron/install.js');
+  assert.ok(fs.existsSync(path.join(root, 'node_modules/electron/install.js')), 'the installer is in the pinned Electron package');
+  assert.ok(fs.readFileSync(path.join(root, 'bin', 'anvil-app'), 'utf8').includes(`exec "$REPO/${PROGRAM}"`));
+  if (process.platform !== 'linux') return;
+  assert.equal(fs.readFileSync(path.join(root, 'node_modules/electron/path.txt'), 'utf8'), path.basename(PROGRAM));
+  assert.ok(fs.existsSync(path.join(root, PROGRAM)), 'the program the launcher runs is there after npm ci');
+});
+
+test('install.sh: the Electron program is fetched only when it is missing', () => {
+  assert.ok(fetchStep.includes('install.js'), 'the lines are found in the script');
+  const run = (dir) => execFileSync('/bin/bash', ['-c', `set -euo pipefail\nchown() { echo "chown $*"; }\nNODE_BIN=echo\n${fetchStep}`], { cwd: dir, encoding: 'utf8' });
+  const dir = tempDir('anvil-electron-');
+  assert.equal(run(dir), 'node_modules/electron/install.js\nchown -R --reference=node_modules/electron node_modules/electron/dist node_modules/electron/path.txt\n');
+  fs.mkdirSync(path.join(dir, path.dirname(PROGRAM)), { recursive: true });
+  fs.writeFileSync(path.join(dir, PROGRAM), '');
+  assert.equal(run(dir), '');
+});

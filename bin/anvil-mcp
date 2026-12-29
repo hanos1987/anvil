@@ -129,19 +129,43 @@ function liteRange(noun, min, max) {
   return max !== undefined ? `at most ${max} ${noun}` : `at least ${min} ${noun}`;
 }
 
-/** A JSON schema with the LITE_DROP keys removed at every level, and their limits written into its description. */
-function liteSchema(node) {
-  if (Array.isArray(node)) return node.map(liteSchema);
+/** A copy of a JSON schema with each of its schemas passed through change. */
+function mapSchema(node, change) {
+  if (Array.isArray(node)) return node.map((n) => mapSchema(n, change));
   if (node === null || typeof node !== 'object') return node;
   const out = {};
   for (const [key, value] of Object.entries(node)) {
-    if (LITE_DROP.has(key)) continue;
     if (SCHEMA_MAPS.has(key) && value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      out[key] = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, liteSchema(sub)]));
+      out[key] = Object.fromEntries(Object.entries(value).map(([name, sub]) => [name, mapSchema(sub, change)]));
     } else {
-      out[key] = DATA_KEYS.has(key) ? value : liteSchema(value);
+      out[key] = DATA_KEYS.has(key) ? value : mapSchema(value, change);
     }
   }
+  return change(out);
+}
+
+/**
+ * zod 4 writes JSON schema a little differently from what agents and local runners are used to here: put it back. An object with
+ * named fields says it takes no others, a whole number gets no 2^53 limit of its own, and a map does not say its keys are strings.
+ */
+function plainSchema(schema) {
+  return mapSchema(schema, (node) => {
+    if (node.maximum === Number.MAX_SAFE_INTEGER) delete node.maximum;
+    if (node.minimum === Number.MIN_SAFE_INTEGER) delete node.minimum;
+    delete node.propertyNames;
+    if (node.type === 'object' && Object.keys(node.properties || {}).length && node.additionalProperties === undefined) node.additionalProperties = false;
+    return node;
+  });
+}
+
+/** A JSON schema with the LITE_DROP keys removed at every level, and their limits written into its description. */
+function liteSchema(schema) {
+  return mapSchema(schema, liteNode);
+}
+
+/** One schema of liteSchema. */
+function liteNode(node) {
+  const out = Object.fromEntries(Object.entries(node).filter(([key]) => !LITE_DROP.has(key)));
   const hints = [];
   if (node.minItems !== undefined || node.maxItems !== undefined) hints.push(liteRange('items', node.minItems, node.maxItems));
   if (node.minLength !== undefined || node.maxLength !== undefined) hints.push(liteRange('characters', node.minLength, node.maxLength));
@@ -169,7 +193,7 @@ function configureToolList(mcp, lite) {
       const list = await handler(request, extra);
       const models = list.tools.some((t) => t.name === 'set_pm_model') ? await pmModels() : [];
       return { ...list, tools: list.tools.map((t) => {
-        let inputSchema = t.inputSchema;
+        let inputSchema = plainSchema(t.inputSchema);
         if (t.name === 'set_pm_model') {
           const props = inputSchema.properties;
           inputSchema = { ...inputSchema, properties: { ...props, model: { type: 'string', description: props.model.description, enum: models } } };
@@ -178,6 +202,11 @@ function configureToolList(mcp, lite) {
       }) };
     });
   };
+}
+
+/** A string of at most max characters as .length counts them, so an emoji is two (zod 4's max alone counts it as one). */
+function capped(max) {
+  return z.string().max(max, { abort: true }).refine((s) => s.length <= max, `String must contain at most ${max} character(s)`);
 }
 
 const server = new McpServer({ name: 'anvil', version: '0.1.0' });
@@ -602,7 +631,7 @@ tool(
   `Open a secret box on ${ownerName()}'s screen: a box where he pastes a secret (an API key, a token, a password, a private key) and it is written straight into a file. The text never shows on screen and never reaches you. Use it for ANY secret; never ask ${ownerName()} to paste one in chat. Tell ${ownerName()} in one line what the box is for before you call it. This waits until ${ownerName()} saves or cancels (up to 10 minutes). It returns only whether it was saved, the byte count, a short fingerprint and the backup path, never the content.`,
   {
     path: z.string().describe('Absolute path of the file to write. It must be under /root, /home or /etc, and its folder must exist.'),
-    label: z.string().min(1).max(120).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
+    label: capped(120).min(1).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
     mode: z.string().optional().describe('Octal file mode, default 600'),
     owner: z.string().optional().describe('"user" or "user:group" to own the file, e.g. "nobody"'),
   },
@@ -626,7 +655,7 @@ tool(
   `Hand ${ownerName()} a key or token he can copy: a card in his chat with a Copy button, which puts the value on his clipboard. The value never reaches you and never shows in chat. Use it instead of reading a secret file or pasting a key. Tell ${ownerName()} in one line what it is before you call it. It returns only the byte count and a short fingerprint, never the content.`,
   {
     path: z.string().describe('Absolute path of the file. It must be a file secret_box wrote, or be inside the configured secrets folder. At most 64 KB.'),
-    label: z.string().min(1).max(120).describe(`What the key is, in a few words, for ${ownerName()} to read, e.g. "my-app deploy token"`),
+    label: capped(120).min(1).describe(`What the key is, in a few words, for ${ownerName()} to read, e.g. "my-app deploy token"`),
     doc: z.string().optional().describe('The chat to show it in: a doc id or title, or "pm" for the PM tab. Default: the chat this turn is for'),
   },
   async ({ path: file, label, doc }) => {
@@ -708,7 +737,7 @@ if (HAS_DESKTOP) {
     'desktop_type',
     `Type text into the focused window on ${ownerName()}'s desktop. For a password field, set password to true and owner_said to ${ownerName()}'s own words from this task that ask for it. A password is never logged.`,
     {
-      text: z.string().min(1).max(2000).describe('The text to type'),
+      text: capped(2000).min(1).describe('The text to type'),
       password: z.boolean().optional().describe('true only when typing a password'),
       owner_said: z.string().optional().describe(`${ownerName()}'s own words, quoted, that ask for the password (needed with password)`),
       [LEGACY_SAID_KEY]: z.string().optional().describe('The same as owner_said (the older name, still accepted).'),
@@ -1058,7 +1087,7 @@ tool(
     page_id: z.string().describe('The page the note goes on, from guest_list_pages'),
     block_id: z.string().optional().describe('The block (such as b7) the note is about, from guest_read_page'),
     quote: z.string().optional().describe('The exact words inside that block the note is about'),
-    text: z.string().max(1000).describe('The note text, at most 1000 characters'),
+    text: capped(1000).describe('The note text, at most 1000 characters'),
   },
   async ({ page_id: pageId, block_id: blockId, quote, text }) => {
     await api('POST', '/api/guest/pm/note', { page_id: pageId, block_id: blockId, quote, text });
@@ -1069,7 +1098,7 @@ tool(
 tool(
   'guest_reply',
   'Only during a guest turn (a message from a guest, marked [Guest: ...]): send your reply to the guest. Every answer to the guest goes through this tool. Keep it short and plain.',
-  { text: z.string().max(2000).describe('The reply to the guest, at most 2000 characters') },
+  { text: capped(2000).describe('The reply to the guest, at most 2000 characters') },
   async ({ text }) => {
     await api('POST', '/api/guest/pm/reply', { text });
     return 'Sent your reply to the guest.';
@@ -1083,7 +1112,7 @@ tool(
   `Send a report to the main PM, which passes it on to ${ownerName()}. kind: milestone = a stage of this project is done and ${ownerName()} would want to know; decision = ${ownerName()} must decide something; failure = something you cannot fix; conflict = this project and another project or agent collide. Routine progress never goes up, so do not report every step. Say what happened and what is needed, in plain words. picture (optional): absolute path to a PNG or JPEG file to show with the report.`,
   {
     kind: z.enum(['milestone', 'decision', 'failure', 'conflict']).describe('What kind of report this is'),
-    text: z.string().max(1200).describe('The report in plain words, at most 1200 characters'),
+    text: capped(1200).describe('The report in plain words, at most 1200 characters'),
     picture: z.string().optional().describe('Absolute path to a PNG or JPEG file to show with the report'),
   },
   async ({ kind, text, picture }) => {
@@ -1095,7 +1124,7 @@ tool(
 tool(
   'set_state_card',
   "Replace this project's state card: the short card the main PM reads about the project. Say what the project is, what is running, and what is open, in a few plain lines. Keep it current by writing it again whenever one of those changes. It replaces the whole card, so do not paste a log into it.",
-  { text: z.string().max(3000).describe('The whole card, at most 3000 characters') },
+  { text: capped(3000).describe('The whole card, at most 3000 characters') },
   async ({ text }) => {
     await api('POST', '/api/ppm/state', { text });
     return 'State card saved.';

@@ -7,7 +7,7 @@
 #   ANVIL_GROUP         the group that may read the client token (default: that user's primary group)
 #   ANVIL_USER          the user the backend service runs as (default: the user an installed service already has, else the user who
 #                       ran sudo, else root). ANVIL_USER=root runs it as root, see INSTALL.md
-# Node 22 or later must be on PATH when you run this (with sudo, see INSTALL.md section 1.3).
+# Node 22.12 or later must be on PATH when you run this (with sudo, see INSTALL.md section 1.3).
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -59,7 +59,7 @@ if [ -z "$GROUP" ] && [ -n "$DESKTOP_USER" ]; then
   GROUP="$(id -gn "$DESKTOP_USER" 2>/dev/null || true)"
 fi
 
-# The Node that runs the backend: the one on PATH, at version 22 or later. The unit runs it by this path.
+# The Node that runs the backend: the one on PATH, at version 22.12 or later (Electron's installer needs it). The unit runs it by this path.
 NODE_BIN="$(command -v node || true)"
 case "$NODE_BIN" in
   /*) ;;
@@ -70,15 +70,20 @@ if ! [[ "$NODE_BIN" =~ ^/[A-Za-z0-9._/+-]+$ ]]; then
   exit 1
 fi
 NODE_VERSION="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || true)"
-NODE_MAJOR="${NODE_VERSION%%.*}"
-if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 22 ]; then
-  echo "Anvil needs Node 22 or later, but $NODE_BIN is ${NODE_VERSION:-not working}. Put Node 22 first on PATH and run this again." >&2
+if ! [[ "$NODE_VERSION" =~ ^([0-9]+)\.([0-9]+) ]] || (( BASH_REMATCH[1] < 22 || (BASH_REMATCH[1] == 22 && BASH_REMATCH[2] < 12) )); then
+  echo "Anvil needs Node 22.12 or later, but $NODE_BIN is ${NODE_VERSION:-not working}. Put Node 22 first on PATH and run this again." >&2
   exit 1
 fi
 
 # 1. Dependencies (skipped when they are already installed).
 if [ ! -d node_modules/ws ] || [ ! -d node_modules/electron ]; then
   npm ci
+fi
+# npm ci downloads Electron's program too (the postinstall in package.json). Fetch it here when node_modules is there without it,
+# and give it to the owner of node_modules/electron, so a later npm ci as that user can remove it.
+if [ ! -f node_modules/electron/dist/electron ]; then
+  "$NODE_BIN" node_modules/electron/install.js
+  chown -R --reference=node_modules/electron node_modules/electron/dist node_modules/electron/path.txt
 fi
 
 # 2. Electron's sandbox helper must be root-owned and setuid.
