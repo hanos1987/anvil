@@ -28,8 +28,18 @@ async function until(fn, what, ms = 8000) {
   assert.fail('timed out waiting for: ' + what);
 }
 
-// What a page or a frame gets when it asks.
-const ask = (target) => target.evaluate(async () => ({
+// Pointer lock is refused (WrongDocumentError) to a window that is not on screen and in front. The app shows a new window
+// only once it is ready to show, which can be after its page has loaded, and there is no window manager here. Playwright
+// makes document.hasFocus() say yes whatever the truth is, so the window itself is asked.
+async function front(target) {
+  const win = await app.browserWindow(target);
+  await until(() => win.evaluate((w) => w.isVisible()), 'the window on screen');
+  await win.evaluate((w) => w.focus());
+  await until(() => win.evaluate((w) => w.isFocused()), 'the window in front');
+}
+
+// Runs in a page or a frame: what it gets when it asks.
+const inPage = async () => ({
   notifications: Notification.permission,
   askNotifications: await Notification.requestPermission(),
   microphone: await navigator.mediaDevices.getUserMedia({ audio: true }).then((s) => { s.getTracks().forEach((t) => t.stop()); return 'stream'; }, (e) => e.name),
@@ -43,7 +53,13 @@ const ask = (target) => target.evaluate(async () => ({
     c.remove();
     return locked ? 'locked' : 'not locked';
   })(),
-}));
+});
+
+// A page or a frame asks, with its window in front.
+async function ask(target) {
+  await front(target.page ? target.page() : target);
+  return target.evaluate(inPage);
+}
 
 function assertAll(got, who) {
   assert.equal(got.notifications, 'granted', who + ': notifications');
@@ -58,7 +74,8 @@ function assertNothing(got, who) {
   assert.equal(got.askNotifications, 'denied', who + ': asking for notifications');
   assert.notEqual(got.microphone, 'stream', who + ': microphone');
   assert.equal(got.namedDevices, 0, who + ': device names');
-  assert.notEqual(got.pointerLock, 'locked', who + ': pointer lock');
+  // SecurityError is the sandbox or the permission saying no. A window that is only out of front says WrongDocumentError.
+  assert.equal(got.pointerLock, 'SecurityError', who + ': pointer lock');
 }
 
 // What the bridge gives the page now in a window: the token, and an answer from the backend.
