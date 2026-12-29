@@ -1220,14 +1220,14 @@ describe('voice child process and device restarts (no GPU touched)', { concurren
     const prev = process.env.ANVIL_VOICE_DEVICE;
     process.env.ANVIL_VOICE_DEVICE = 'auto';
     const logs = [];
-    let smiCalls = 0;
+    // The guard starts when the process spawns. Keep the card free until the child actually reports ready.
+    let overloaded = false;
     const hooks = {
       libsReady: true,
       systemd: false,
       guardMs: 50,
       runSmi: async () => {
-        smiCalls += 1;
-        return smiCalls === 1 ? `${GPU}, 1000, 24576\n` : `${GPU}, 24000, 24576\n`;
+        return !overloaded ? `${GPU}, 1000, 24576\n` : `${GPU}, 24000, 24576\n`;
       },
       plan: (dev) =>
         dev === 'cuda'
@@ -1237,6 +1237,7 @@ describe('voice child process and device restarts (no GPU touched)', { concurren
     const v = voiceMod.create(ctxFor(logs), hooks);
     try {
       await waitFor(() => v.status().device === 'cuda' && v.status().ready, 30000, 'the fake CUDA child to load');
+      overloaded = true;
       await waitFor(() => v.status().device === 'cpu' && v.status().ready, 180000, 'voice to move to the CPU');
       assert.ok(logs.some((m) => /over the desktop limit/.test(m)), 'guard logged: ' + logs.join(' | '));
     } finally {
