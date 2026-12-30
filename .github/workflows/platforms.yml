@@ -185,7 +185,7 @@ jobs:
           ! grep -q '"proxy"' /etc/anvil/web.json
           # Step 1: turn on Guest page and outside access via Anvil's real API, then start anvil-web.
           TOKEN="$(cat /etc/anvil/client-token)"
-          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+          curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
             -d '{"permissions":{"outside":true}}' http://127.0.0.1:18763/api/settings >/dev/null
           sudo systemctl start anvil-web
           for i in $(seq 1 20); do [ -S /run/anvil-web/ts.sock ] && break; sleep 0.5; done
@@ -222,12 +222,12 @@ jobs:
               assert.strictEqual((await req("GET", "/app/renderer/", { ...okHdr, "Tailscale-Funnel-Request": "1" })).status, 403);
               assert.strictEqual((await req("GET", "/app/renderer/", { "Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "100.64.0.99" })).status, 403);
               assert.strictEqual((await req("GET", "/app/renderer/", { "Tailscale-User-Login": "stranger@example.com", "X-Forwarded-For": "100.64.0.2" })).status, 403);
-              assert.strictEqual((await req("POST", "/api/settings", { ...okHdr, "X-Anvil-Token": token, Origin: "https://evil.example" })).status, 403);
+              assert.strictEqual((await req("PUT", "/api/settings", { ...okHdr, "X-Anvil-Token": token, Origin: "https://evil.example" })).status, 403);
               console.log("WEB GATEWAY CHECKS PASSED");
             })().catch((e) => { console.error(e); process.exit(1); });
           '
           # Turning off and removing (exact commands from docs/WEB.md)
-          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+          curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
             -d '{"permissions":{"outside":false}}' http://127.0.0.1:18763/api/settings >/dev/null
           sudo systemctl stop anvil-web
           sudo tailscale serve --https=11460 off
