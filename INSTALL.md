@@ -268,8 +268,7 @@ Environment=ANVIL_PORT=<port>
 Then `sudo systemctl restart anvil`. Start the window with the same address:
 `ANVIL_URL=http://127.0.0.1:<port> ./bin/anvil-app`.
 
-The web gateway (`server/web.js`, `deploy/anvil-web.service`, `scripts/install-web.sh`) puts Anvil on a website. This
-guide does not cover it.
+To open Anvil in a browser from your phone or another device over Tailscale (Linux only), see [docs/WEB.md](docs/WEB.md).
 
 ## 5. Optional voice
 

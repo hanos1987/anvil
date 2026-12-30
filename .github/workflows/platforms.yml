@@ -136,6 +136,111 @@ jobs:
             node -e "if (JSON.parse(require('fs').readFileSync(0)).ok !== true) process.exit(1)"
           systemctl is-active --quiet anvil
 
+      - name: Follow docs/WEB.md with a stand-in tailscale (no real tailnet)
+        run: |
+          set -euo pipefail
+          # Stand-in tailscale on PATH: no real tailnet, account or domain.
+          sudo tee /usr/local/bin/tailscale >/dev/null <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [ "${1:-}" = "status" ] && [ "${2:-}" = "--json" ]; then
+            echo '{"Self":{"UserID":1,"DNSName":"test-pc.example.ts.net."},"User":{"1":{"LoginName":"owner@example.com"}}}'
+            exit 0
+          fi
+          if [ "${1:-}" = "whois" ] && [ "${2:-}" = "--json" ]; then
+            if [ "${3:-}" = "100.64.0.2" ]; then
+              echo '{"UserProfile":{"LoginName":"owner@example.com"}}'
+            else
+              echo '{"UserProfile":{"LoginName":"stranger@example.com"}}'
+            fi
+            exit 0
+          fi
+          if [ "${1:-}" = "serve" ]; then
+            echo "$*" >> /tmp/fake-ts-serve.log
+            exit 0
+          fi
+          echo "unexpected tailscale args: $*" >&2
+          exit 1
+          SH
+          sudo chmod 0755 /usr/local/bin/tailscale
+          # Step 2 snippet from docs/WEB.md
+          OUT=$(tailscale status --json | node -e '
+            const s = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const me = s.User[String(s.Self.UserID)];
+            const dns = s.Self.DNSName.replace(/\.$/, "");
+            console.log("ANVIL_OWNER_LOGIN=" + me.LoginName);
+            console.log("ANVIL_WEB_TAILSCALE_ORIGIN=https://" + dns + ":11460");
+          ')
+          echo "$OUT" | grep -Fx 'ANVIL_OWNER_LOGIN=owner@example.com'
+          echo "$OUT" | grep -Fx 'ANVIL_WEB_TAILSCALE_ORIGIN=https://test-pc.example.ts.net:11460'
+          # Step 3 while outside switch is still OFF: gateway must refuse to stay up.
+          sudo env PATH="$PATH" ANVIL_OWNER_LOGIN=owner@example.com \
+            ANVIL_WEB_TAILSCALE_ORIGIN=https://test-pc.example.ts.net:11460 \
+            ANVIL_PORT=18763 ./scripts/install-web.sh
+          sleep 2
+          ! systemctl is-active --quiet anvil-web
+          ! test -S /run/anvil-web/ts.sock
+          grep -Fx 'serve --bg --https=11460 unix:/run/anvil-web/ts.sock' /tmp/fake-ts-serve.log
+          ! grep -q 'funnel' /tmp/fake-ts-serve.log
+          ! grep -q '"proxy"' /etc/anvil/web.json
+          # Step 1: turn on Guest page and outside access via Anvil's real API, then start anvil-web.
+          TOKEN="$(cat /etc/anvil/client-token)"
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"permissions":{"outside":true}}' http://127.0.0.1:18763/api/settings >/dev/null
+          sudo systemctl start anvil-web
+          for i in $(seq 1 20); do [ -S /run/anvil-web/ts.sock ] && break; sleep 0.5; done
+          systemctl is-active --quiet anvil-web
+          test "$(systemctl show -p User --value anvil-web)" = "$(id -un)"
+          test "$(stat -c '%a' /run/anvil-web)" = "700"
+          test "$(stat -c '%a' /run/anvil-web/ts.sock)" = "600"
+          # Confirm no TCP port was opened by anvil-web (no 11462 or wildcard bind).
+          ! ss -tln | grep -E '(:11462\b|0\.0\.0\.0:1146|\[::\]:1146)'
+          # Exercise the real Unix socket as tailscaled does: owner allowed, funnel/stranger/bad-origin/missing-token refused.
+          sudo env PATH="$PATH" node -e '
+            const http = require("http");
+            const assert = require("assert");
+            const req = (method, p, headers = {}) => new Promise((resolve, reject) => {
+              const r = http.request({ socketPath: "/run/anvil-web/ts.sock", path: p, method, headers }, (res) => {
+                const chunks = [];
+                res.on("data", (c) => chunks.push(c));
+                res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+              });
+              r.on("error", reject);
+              r.end();
+            });
+            (async () => {
+              const okHdr = { "Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "100.64.0.2" };
+              const page = await req("GET", "/app/renderer/", okHdr);
+              assert.strictEqual(page.status, 200);
+              const m = /<meta name="anvil-web" content="([^"]+)"/.exec(page.body);
+              assert.ok(m, "meta tag present");
+              const { token } = JSON.parse(m[1].replace(/&quot;/g, "\""));
+              const health = await req("GET", "/api/health", { ...okHdr, "X-Anvil-Token": token });
+              assert.strictEqual(health.status, 200);
+              assert.strictEqual(JSON.parse(health.body).ok, true);
+              assert.strictEqual((await req("GET", "/api/health", okHdr)).status, 401);
+              assert.strictEqual((await req("GET", "/app/renderer/", { ...okHdr, "Tailscale-Funnel-Request": "1" })).status, 403);
+              assert.strictEqual((await req("GET", "/app/renderer/", { "Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "100.64.0.99" })).status, 403);
+              assert.strictEqual((await req("GET", "/app/renderer/", { "Tailscale-User-Login": "stranger@example.com", "X-Forwarded-For": "100.64.0.2" })).status, 403);
+              assert.strictEqual((await req("POST", "/api/settings", { ...okHdr, "X-Anvil-Token": token, Origin: "https://evil.example" })).status, 403);
+              console.log("WEB GATEWAY CHECKS PASSED");
+            })().catch((e) => { console.error(e); process.exit(1); });
+          '
+          # Turning off and removing (exact commands from docs/WEB.md)
+          curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+            -d '{"permissions":{"outside":false}}' http://127.0.0.1:18763/api/settings >/dev/null
+          sudo systemctl stop anvil-web
+          sudo tailscale serve --https=11460 off
+          sudo systemctl start anvil-web
+          sleep 2
+          ! systemctl is-active --quiet anvil-web
+          sudo systemctl disable --now anvil-web
+          sudo rm -f /etc/systemd/system/anvil-web.service /etc/anvil/web.json
+          sudo systemctl daemon-reload
+          ! test -e /etc/anvil/web.json
+          ! test -S /run/anvil-web/ts.sock
+          systemctl is-active --quiet anvil
+
   # These tests need the streaming browser and a separate client on the same VM.
   linux-stream:
     name: Linux streaming

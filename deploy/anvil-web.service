@@ -25,7 +25,7 @@ RestartSec=3
 NoNewPrivileges=yes
 # The filesystem is read-only except the runtime folder above. Only the repo and /etc/anvil are read.
 ProtectSystem=strict
-ProtectHome=yes
+@PROTECT_HOME@
 PrivateTmp=yes
 
 [Install]

@@ -66,9 +66,92 @@ window.A = window.A || {};
   }, TICK_MS);
   setInterval(poll, POLL_MS);
 
+  // ---- stylesheet self-recovery ---------------------------------------------------------------
+  // If one of index.html's stylesheets fails to load (e.g. a 502 or dropped connection during a
+  // restart or proxy hiccup), the browser leaves link.sheet === null forever even after the server
+  // is healthy again. Watch the initial page stylesheets and retry any failed one in place
+  // (preserving cascade order) with a cache-busting query param.
+  const CSS_MAX_RETRIES = 4;
+  const pageSheets = new Set(document.querySelectorAll('link[rel="stylesheet"]'));
+  const cssRetries = new Map(); // baseHref -> { tries, timer }
+  const cssBase = (href) => String(href || '').replace(/([?&])_r=\d+(&|$)/, (_, a, b) => (b === '&' ? a : '')).replace(/[?&]$/, '');
+
+  function sameOriginSheet(link) {
+    const raw = link.getAttribute('href');
+    if (!raw || raw.startsWith('data:')) return false;
+    try {
+      const u = new URL(raw, location.href);
+      return u.origin === location.origin || u.protocol === 'file:';
+    } catch { return false; }
+  }
+
+  function sheetLoaded(link) {
+    if (!link.sheet) return false;
+    try { return link.sheet.cssRules.length > 0; } catch { return true; }
+  }
+
+  function retryDelay(tries) {
+    const base = typeof window.__ANVIL_CSS_RETRY_MS === 'number' && window.__ANVIL_CSS_RETRY_MS > 0
+      ? window.__ANVIL_CSS_RETRY_MS
+      : (A.buildWatch.cssRetryMs || 1500);
+    return base * Math.min(8, 1 << Math.max(0, tries - 1));
+  }
+
+  function retryLink(link) {
+    if (!link || !link.isConnected || !sameOriginSheet(link) || sheetLoaded(link)) return;
+    const base = cssBase(link.getAttribute('href'));
+    let st = cssRetries.get(base);
+    if (!st) { st = { tries: 0, timer: null }; cssRetries.set(base, st); }
+    if (st.timer || st.tries >= CSS_MAX_RETRIES) return;
+    st.tries += 1;
+    const attempt = st.tries;
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      if (!link.isConnected || sheetLoaded(link)) { cssRetries.delete(base); return; }
+      const sep = base.includes('?') ? '&' : '?';
+      const fresh = document.createElement('link');
+      fresh.rel = 'stylesheet';
+      fresh.href = `${base}${sep}_r=${attempt}`;
+      fresh.addEventListener('load', () => {
+        if (sheetLoaded(fresh)) {
+          cssRetries.delete(base);
+          pageSheets.delete(link);
+          pageSheets.add(fresh);
+          if (link.isConnected) link.remove();
+        } else {
+          fresh.remove();
+          retryLink(link);
+        }
+      }, { once: true });
+      fresh.addEventListener('error', () => {
+        fresh.remove();
+        retryLink(link);
+      }, { once: true });
+      link.after(fresh);
+    }, retryDelay(attempt));
+  }
+
+  function repairStylesheets() {
+    for (const link of [...pageSheets]) {
+      if (!link.isConnected) { pageSheets.delete(link); continue; }
+      if (!sheetLoaded(link)) retryLink(link);
+    }
+  }
+
+  if (document.readyState === 'complete') repairStylesheets();
+  else window.addEventListener('load', repairStylesheets, { once: true });
+  window.addEventListener('online', repairStylesheets);
+  if (A.on) {
+    A.on('snapshot', () => {
+      for (const st of cssRetries.values()) { if (!st.timer) st.tries = 0; }
+      if (document.readyState === 'complete') repairStylesheets();
+    });
+  }
+
   A.buildWatch.seen = seen;
   A.buildWatch.poll = poll;
   A.buildWatch.busy = busy;
   A.buildWatch.isStale = () => stale;
+  A.buildWatch.repairStylesheets = repairStylesheets;
   poll();
 })(window.A);

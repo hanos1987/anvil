@@ -149,3 +149,57 @@ test('install.sh: npm ci runs with no node_modules and after package-lock.json c
   fs.rmdirSync(path.join(dir, 'node_modules/ws'));
   assert.equal(run(), 'npm ci\n', 'a package is gone');
 });
+
+// scripts/install-web.sh: user lookup, Tailscale-only config (no TCP proxy), and ProtectHome handling for repos under /home.
+const webScript = fs.readFileSync(path.join(root, 'scripts', 'install-web.sh'), 'utf8');
+const webPicks = webScript.slice(webScript.indexOf("# The gateway's user and group:"), webScript.indexOf('# 1. The gateway runs'));
+const webUnitFill = webScript.slice(webScript.indexOf('sed_escape() {'), webScript.indexOf('install -m 0644 "$UNIT_TMP"'));
+
+function pickWeb(env, { first = 'first', backendUnit = null } = {}) {
+  const dir = tempDir('anvil-web-install-');
+  const file = path.join(dir, 'anvil.service');
+  if (backendUnit !== null) fs.writeFileSync(file, backendUnit);
+  const stubs = `set -euo pipefail
+BACKEND_UNIT='${file}'
+getent() {
+  if [ "$2" = 1000 ]; then [ -n '${first}' ] || return 2; echo '${first}:x:1000:1000::/home/${first}:/bin/bash'; return; fi
+  echo "$2:x:1001:1001::/home/$2:/bin/bash"
+}
+id() { echo "$2-group"; }
+`;
+  const r = spawnSync('/bin/bash', ['-c', `${stubs}${webPicks}printf '%s\\n' "$DESKTOP_USER" "$GROUP"`], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const [desktop, group] = r.stdout.split('\n');
+  return { desktop, group };
+}
+
+test('install-web.sh: picks ANVIL_DESKTOP_USER, else anvil.service user (not root), else SUDO_USER, else uid 1000', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
+  assert.deepEqual(pickWeb({ ANVIL_DESKTOP_USER: 'desk', SUDO_USER: 'sam' }, { backendUnit: '[Service]\nUser=kim\n' }), { desktop: 'desk', group: 'desk-group' });
+  assert.deepEqual(pickWeb({ SUDO_USER: 'sam' }, { backendUnit: '[Service]\nUser=kim\n' }), { desktop: 'kim', group: 'kim-group' });
+  assert.deepEqual(pickWeb({ SUDO_USER: 'sam' }, { backendUnit: '[Service]\nUser=root\n' }), { desktop: 'sam', group: 'sam-group' });
+  assert.deepEqual(pickWeb({}), { desktop: 'first', group: 'first-group' });
+});
+
+test('install-web.sh: ProtectHome stays yes outside /home and /root, and uses tmpfs + BindReadOnlyPaths inside /home', { skip: process.platform === 'win32' && 'Requires Bash and the Linux service installer' }, () => {
+  const render = (repoPath) => {
+    const env = { PATH: process.env.PATH, TMPDIR: os.tmpdir(), REPO: root, ROOT_HOME: '/root', DESKTOP_USER: 'sam', GROUP: 'sam-group', NODE_BIN: '/usr/bin/node' };
+    const stub = `realpath() { printf '%s\\n' '${repoPath}'; }\n`;
+    return execFileSync('/bin/bash', ['-c', `set -euo pipefail\n${stub}${webUnitFill}cat "$UNIT_TMP"\nrm -f "$UNIT_TMP"`], { env, encoding: 'utf8' });
+  };
+  const optUnit = render('/opt/anvil');
+  assert.match(optUnit, /^ProtectHome=yes$/m);
+  assert.doesNotMatch(optUnit, /BindReadOnlyPaths=/);
+  assert.doesNotMatch(optUnit, /@[A-Z_]+@/);
+
+  const homeUnit = render('/home/sam/anvil');
+  assert.match(homeUnit, /^ProtectHome=tmpfs$/m);
+  assert.match(homeUnit, /^BindReadOnlyPaths=\/home\/sam\/anvil$/m);
+  assert.match(homeUnit, /^WorkingDirectory=\/home\/sam\/anvil$/m);
+  assert.doesNotMatch(homeUnit, /@[A-Z_]+@/);
+});
+
+test('install-web.sh: never uses tailscale funnel and supports Tailscale-only setup without a TCP proxy', () => {
+  assert.doesNotMatch(webScript, /tailscale\s+funnel\s+--bg/i);
+  assert.ok(webScript.includes('tailscale serve --bg --https=11460 unix:/run/anvil-web/ts.sock'));
+  assert.ok(webScript.includes('ANVIL_WEB_TAILSCALE_ORIGIN is not set'));
+});
