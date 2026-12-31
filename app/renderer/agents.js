@@ -280,6 +280,37 @@
     A.$('#agents-title').textContent = proj ? `Agents · ${proj.name}` : 'Agents';
     const unsure = unsureAgents();
     if (unsure.length) box.append(checkLine(unsure));
+    const queued = Array.isArray(A.state.carrierQueue) ? A.state.carrierQueue : [];
+    if (queued.length) {
+      const qWrap = A.el('div', { class: 'queue-box', id: 'agent-queue', role: 'region', 'aria-label': 'Queued starts and messages' },
+        A.el('div', { class: 'queue-head', text: `Queued (${queued.length})` }));
+      for (const item of queued) {
+        const who = item.kind === 'send' ? `Message → ${item.agentName || item.agentId}` : `Start ${item.name || item.projectName || 'agent'}`;
+        const cancelBtn = A.el('button', {
+          class: 'queue-cancel',
+          type: 'button',
+          title: 'Cancel queued item',
+          'aria-label': `Cancel ${who}`,
+          text: 'Cancel',
+        });
+        cancelBtn.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          cancelBtn.disabled = true;
+          try {
+            await A.del('/api/carriers/queue/' + A.enc(item.id));
+          } catch (ex) {
+            cancelBtn.disabled = false;
+            A.toast('error', ex.message);
+          }
+        });
+        qWrap.append(A.el('div', { class: 'queue-row', dataset: { qid: item.id } },
+          A.el('div', { class: 'queue-row-top' },
+            A.el('span', { class: 'queue-who', text: `${who} · ${item.carrier}` }),
+            cancelBtn),
+          item.preview ? A.el('div', { class: 'queue-preview', text: item.preview }) : null));
+      }
+      box.append(qWrap);
+    }
     const list = A.state.agents
       .filter((a) => !sel || a.projectPath === sel)
       .sort((a, b) => (RANK[a.status] ?? 9) - (RANK[b.status] ?? 9) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
@@ -535,9 +566,11 @@
     const set = A.state.settings;
     const proj = A.el('select', { class: 'input', id: 'na-project' }, projects.map((p) => A.el('option', { value: p.path, text: p.name })));
     proj.value = preselect || A.state.selectedProject || projects[0].path;
-    const model = A.el('select', { class: 'input', id: 'na-model' }, A.MODELS.map((x) => A.el('option', { value: x, text: x })));
+    const model = A.el('select', { class: 'input', id: 'na-model', 'aria-label': 'Agent model' },
+      A.PM_MODELS.filter(([id]) => !/^(local|opencode)\//.test(id)).map(([value, label]) => A.el('option', { value, text: label })));
     A.selectModel(model, (set.agents && set.agents.model) || A.MODELS[0]);
     let mode = (set.agents && set.agents.defaultMode) || 'headed';
+    const picker = A.modelPicker.attach(model, { showEffort: true, available: id => mode === 'headless' || !id.startsWith('muse/') });
     const headed = A.el('button', { class: 'seg', type: 'button', id: 'na-headed' }, A.icon('terminal', 18), 'Headed');
     const headless = A.el('button', { class: 'seg', type: 'button', id: 'na-headless' }, A.icon('cog', 18), 'Headless');
     const modeHint = A.el('div', { class: 'field-hint' });
@@ -546,6 +579,7 @@
     const go = A.el('button', { class: 'btn primary', type: 'submit' }, 'Start agent');
     const setMode = (v) => {
       mode = v;
+      if (mode === 'headed' && model.value.startsWith('muse/')) { model.value = A.MODELS[0]; picker.refresh(); }
       headed.classList.toggle('on', v === 'headed'); headless.classList.toggle('on', v === 'headless');
       modeHint.textContent = v === 'headed' ? 'A normal interactive Claude Code session in a terminal tab. The task is optional.' : 'Runs in the background and reports back to the Project Manager. A task is required.';
     };
@@ -555,7 +589,7 @@
     const form = A.el('form', { class: 'modal-body', novalidate: true },
       A.field('Project', proj),
       A.el('div', { class: 'field' }, A.el('span', { class: 'field-label', text: 'Mode' }), A.el('div', { class: 'segmented' }, headed, headless), modeHint),
-      A.field('Model', model), A.field('Task', task),
+      A.field('Model', picker.node), A.field('Task', task),
       A.el('div', { class: 'modal-actions' }, err, A.el('button', { class: 'btn', type: 'button', onclick: () => m.close() }, 'Cancel'), go));
     const m = A.modal({ title: 'Start an agent', body: form, wide: false });
     task.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
@@ -569,8 +603,11 @@
       go.disabled = true;
       try {
         const pr = A.state.projects.find((p) => p.path === proj.value);
-        const agent = await A.post('/api/agents', { project: pr ? pr.path : proj.value, task: task.value.trim(), mode, model: model.value });
-        if (agent && agent.id) {
+        const agent = await A.post('/api/agents', { project: pr ? pr.path : proj.value, task: task.value.trim(), mode, model: model.value, effort: A.modelPicker.variant(model.value) ? '' : A.modelPicker.saved(model.value) });
+        if (agent && agent.queued) {
+          A.toast('info', `Queued, ${agent.ahead || 0} ahead — will start when a ${agent.carrier || ''} slot frees.`, 5000);
+          G.renderAgents();
+        } else if (agent && agent.id) {
           if (!A.state.agents.find((a) => a.id === agent.id)) A.state.agents.push(agent);
           G.renderAgents(); G.renderProjects();
           // Starting an agent is not an explicit open: in a Studio mode its tab opens in Home, out of sight, and the owner stays where they are.
@@ -615,12 +652,11 @@
     A.$('#archived-toggle').addEventListener('click', () => { A.local.set('archivedOpen', !A.local.get('archivedOpen', false)); G.renderProjects(); });
     A.on('settings', () => afterPress(G.renderProjects));
     // A project PM's state changes its drawer chip (asleep, awake, working).
-    A.on('ppm.status', () => afterPress(G.renderProjects));
-    A.on('projects', () => afterPress(G.renderProjects, G.renderAgents));
-    A.on('agents', () => afterPress(G.renderProjects, G.renderAgents));
-    A.on('snapshot', () => afterPress(G.renderProjects, G.renderAgents));
-    A.on('tabs', () => afterPress(G.renderAgents));
-    A.$('#drawer').addEventListener('pointerdown', (e) => { if (e.button === 0) press(2000); }, true);
-    for (const t of ['pointerup', 'pointercancel']) window.addEventListener(t, () => { if (pressTimer) press(50); }, true);
+    A.on('ppm.status', () => G.renderProjects());
+    A.on('projects', () => { G.renderProjects(); G.renderAgents(); });
+    A.on('agents', () => { G.renderProjects(); G.renderAgents(); });
+    A.on('agents.queue', () => G.renderAgents());
+    A.on('snapshot', () => { G.renderProjects(); G.renderAgents(); });
+    A.on('tabs', () => G.renderAgents());
   };
 })(window.A);

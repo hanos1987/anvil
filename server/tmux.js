@@ -30,6 +30,20 @@ const ENTER_TRIES = 3;
 
 // A numbered option in a menu, such as "❯ 1. Yes", "> 1. Yes" or "2. No".
 const MENU_OPTION_RE = /^([❯>]\s*)?\d+\.\s/;
+// Indicators that a busy CLI (Claude Code, Codex, agy) accepted the message into its input queue.
+const QUEUED_SCREEN_RE = /press\s+(?:up|↑)\s+to\s+edit\s+queued|\bqueued\s+messages?\b|\b\d+\s+queued\b|\bmessage\s+queued\b|\bqueue\s*\(\d+\)|\[queued\]|\btab\s+to\s+queue\b/i;
+// Indicators that a headed CLI is actively running a turn (spinner or interrupt hint).
+const BUSY_SCREEN_RE = /esc\s+to\s+(?:interrupt|cancel)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✶✻✽✢]\s+\S.*?(?:\(\d+[smh]|…|\.\.\.)/i;
+
+/** True when the captured screen shows that a message was queued on a busy agent. */
+function isQueuedScreen(screen) {
+  return QUEUED_SCREEN_RE.test(String(screen || ''));
+}
+
+/** True when the captured screen shows the agent is actively working on a turn. */
+function isBusyScreen(screen) {
+  return BUSY_SCREEN_RE.test(String(screen || ''));
+}
 
 // The text in Claude Code's or agy's input box on a captured screen. Returns null when there is no input box to read:
 // no box on screen, or a menu or dialog drawn between the rules. Those must never get extra Enters, since an
@@ -158,22 +172,24 @@ function create(ctx) {
     }
   }
 
-  // After an Enter, polls the box until it is empty or checkMs has passed. Returns the text last seen,
-  // or null when the box is no longer on screen.
+  // After an Enter, polls the box until it is empty, queued, or checkMs has passed. Returns { left, screen }.
   async function boxAfterEnter(name, t) {
     const end = Date.now() + t.checkMs;
     let box = '';
+    let lastScreen = '';
     do {
       await sleep(t.pollMs);
-      box = promptBoxText(await capture(name));
-      if (box === '' || box === null) return box;
+      lastScreen = await capture(name);
+      if (isQueuedScreen(lastScreen)) return { left: '', screen: lastScreen, queued: true };
+      box = promptBoxText(lastScreen);
+      if (box === '' || box === null) return { left: box, screen: lastScreen, queued: false };
     } while (Date.now() < end);
-    return box;
+    return { left: box, screen: lastScreen, queued: false };
   }
 
   // Types text into the session as one bracketed paste, then presses Enter. If the input box is on screen, checks
-  // that Enter cleared it, and presses Enter again (ENTER_TRIES in all) while the text is still there.
-  // If the text is still in the box after the last try, throws an error with `unsent` set.
+  // that Enter cleared or queued it, and presses Enter again (ENTER_TRIES in all) while the text is still there.
+  // If the text is still in the box after the last try, throws an error with `unsent` set (and `busy` if the agent is mid-turn).
   // With no box on screen (an unknown screen) there is nothing to check: one Enter, as before.
   async function sendText(name, text, timing = {}) {
     const t = { ...TIMING, ...timing };
@@ -181,19 +197,23 @@ function create(ctx) {
     await tmux(['load-buffer', '-b', buffer, '-'], String(text));
     await tmux(['paste-buffer', '-p', '-d', '-b', buffer, '-t', name]);
     await waitForPaste(name, t);
-    if (promptBoxText(await capture(name)) === null) {
+    const beforeEnter = await capture(name);
+    if (promptBoxText(beforeEnter) === null) {
       if (t.enterDelayMs > 0) await sleep(t.enterDelayMs);
       await sendKeys(name, 'Enter');
       return;
     }
+    let lastScreen = beforeEnter;
     for (let tries = 1; tries <= ENTER_TRIES; tries++) {
       await sendKeys(name, 'Enter');
-      const left = await boxAfterEnter(name, t);
-      // Empty, or gone from the screen (cannot be checked any more): the message went in.
-      if (left === '' || left === null) return;
+      const res = await boxAfterEnter(name, t);
+      lastScreen = res.screen;
+      // Empty, queued on a busy agent, or gone from the screen (cannot be checked any more): the message went in.
+      if (res.queued || res.left === '' || res.left === null) return;
     }
     const err = new Error(`message left unsent in the prompt box after ${ENTER_TRIES} tries`);
     err.unsent = true;
+    err.busy = isBusyScreen(lastScreen);
     throw err;
   }
 
@@ -215,4 +235,4 @@ function create(ctx) {
   };
 }
 
-module.exports = { create, promptBoxText };
+module.exports = { create, promptBoxText, isQueuedScreen, isBusyScreen };

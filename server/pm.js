@@ -15,7 +15,8 @@ const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
 const { spawn } = require('child_process');
-const { sizeText } = require('./files');
+const { sizeText, mediaKindOf } = require('./files');
+const { questionsNote } = require('./questions');
 const events = require('./events');
 const chatOwner = require('./chat-owner');
 const pmMemory = require('./pm-memory');
@@ -223,6 +224,61 @@ function toolSummary(name, input) {
  * The text the PM receives for an agent event. Format fixed by SPEC section 1. title is the name of the agent's owner chat
  * (null when it has none, or the chat is gone); with a title the line names the chat.
  */
+function extractPmMedia(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const items = [];
+  const seen = new Set();
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const e = list[i];
+    if (!e || e.role !== 'pm' || e.guest || e.pm || !e.id) continue;
+    const caption = String(e.text || '').trim();
+    const ts = e.ts || null;
+    const docId = e.docId || null;
+    if (Array.isArray(e.images)) {
+      e.images.forEach((p, idx) => {
+        if (!p || !p.id) return;
+        const key = `${e.id}:img:${idx}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        items.push({
+          key,
+          kind: 'image',
+          entryId: e.id,
+          ts,
+          caption,
+          docId,
+          image: { id: p.id, type: p.type || 'image/png' },
+        });
+      });
+    }
+    if (Array.isArray(e.files)) {
+      e.files.forEach((f, idx) => {
+        if (!f || !f.id) return;
+        const key = `${e.id}:file:${idx}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        const mk = mediaKindOf(f.name, f.type);
+        const kind = mk === 'video' ? 'video' : mk === 'audio' ? 'audio' : 'file';
+        items.push({
+          key,
+          kind,
+          entryId: e.id,
+          ts,
+          caption,
+          docId,
+          file: {
+            id: f.id,
+            name: f.name || 'file',
+            type: f.type || 'application/octet-stream',
+            bytes: Number.isFinite(f.bytes) ? f.bytes : null,
+          },
+        });
+      });
+    }
+  }
+  return items;
+}
+
 function formatEvent(ev, title) {
   const a = ev.agent || {};
   const verb = EVENT_VERBS[ev.kind] || ev.kind;
@@ -655,6 +711,8 @@ function create(ctx, opts = {}) {
       if (current) current.lastPm = full;
       // The PM's words in a guest turn are not unread: they are a side chat, not a reply to the owner.
       if (ctx.unread && !full.guest && !isProject) ctx.unread.add(full);
+      // Automatically box questions asked by the PM in normal replies (not quiet, guest, or shown/pinned cards).
+      if (ctx.questions) ctx.questions.addFromEntry(full);
     }
     return full;
   }
@@ -2375,9 +2433,14 @@ function create(ctx, opts = {}) {
       if (fids.length > 0) throw Object.assign(new Error('the attached files are gone'), { status: 400 });
       throw new Error('message is empty');
     }
-    // The view and car notes go to claude only; the transcript entry keeps exactly what the owner said. The view note comes
-    // first, right after his text.
-    const notes = [viewNote(view, who, (id) => (ctx.studio ? ctx.studio.pointerText(id) : '')), carNote(source), imageNote(found, missing, !!clean), fileNote(foundFiles, missingFiles, !!clean)];
+    // note comes first, right after his text.
+    const notes = [
+      viewNote(view, who, (id) => (ctx.studio ? ctx.studio.pointerText(id) : ''), (line) => (ctx.studio ? ctx.studio.gameNoteText(line) : '')),
+      carNote(source),
+      imageNote(found, missing, !!clean),
+      fileNote(foundFiles, missingFiles, !!clean),
+      questionsNote(ctx.questions ? ctx.questions.openFor(isProject ? pmId : null) : [], ownerName()),
+    ];
     const wire = [clean, ...notes].filter(Boolean).join('\n\n');
     wakeForWork();
     // The owner's message is a reply: the replies so far are seen. Sticky ones (questions, pictures, files, flagged) stay unread.
@@ -2476,6 +2539,21 @@ function create(ctx, opts = {}) {
   }
 
   /**
+   * Posts a finished screen recording to the main PM transcript as a shown media entry so it appears in both the PM chat
+   * and the Recent media pane (playable in place, downloadable, and with its saved path ready to hand to an agent).
+   */
+  function addRecording({ file, text, durationSec, recovered } = {}) {
+    if (!file || !file.id) throw Object.assign(new Error('recording file is required'), { status: 400 });
+    return addEntry({
+      role: 'pm',
+      text: String(text || 'Screen recording').trim(),
+      files: [{ id: file.id, name: file.name, type: file.type, bytes: file.bytes }],
+      shown: true,
+      recording: { durationSec: Number(durationSec) || 0, recovered: !!recovered },
+    });
+  }
+
+  /**
    * A key the PM hands the owner to copy (the secret_copy tool, server/secretcopy.js): a card in the transcript with its label and
    * fingerprint, and a Copy button in the app. The card has no path and no value, and the text is empty so the voice does not
    * speak it. The entry goes with the chat it was made for, like a picture (shownDocTag).
@@ -2500,6 +2578,15 @@ function create(ctx, opts = {}) {
     if (current) current.attention = text;
     else settleTurn({ attention: text, lastPm: null });
     return { ok: true };
+  }
+
+
+  /**
+   * The PM closes open questions the owner has answered (the clear_questions tool); no ids only lists them.
+   * A project PM sees and closes only its own. Returns { cleared, open }.
+   */
+  function clearQuestions(ids) {
+    return ctx.questions ? ctx.questions.clear(ids, isProject ? pmId : null) : { cleared: [], open: [] };
   }
 
   /**
@@ -2556,6 +2643,13 @@ function create(ctx, opts = {}) {
    * Up to `limit` entries just before one entry (by id), oldest first, and whether any entry is older than those. Used for
    * "Show earlier messages". null when the id is not in the transcript.
    */
+  function recentMedia(limit) {
+    const all = extractPmMedia(store.readJsonlTail(transcriptFile, Infinity));
+    const n = Math.floor(Number(limit));
+    const max = Number.isFinite(n) && n > 0 ? Math.min(n, 2000) : 500;
+    return { items: all.slice(0, max), total: all.length };
+  }
+
   function transcriptBefore(id, limit) {
     const entries = store.readJsonlTail(transcriptFile, Infinity);
     const idx = entries.findIndex((e) => e && e.id === id);
@@ -2876,13 +2970,16 @@ function create(ctx, opts = {}) {
     currentChat,
     showImage,
     sendFile,
+    addRecording,
     secretCopy,
     needsAttention,
+    clearQuestions,
     pinMessage,
     entry: findEntry,
     transcriptFrom,
     transcriptTail,
     transcriptBefore,
+    recentMedia,
     stop,
     newConversation,
     restart,
@@ -2901,4 +2998,4 @@ function create(ctx, opts = {}) {
   };
 }
 
-module.exports = { create, formatEvent, gateCommand, denyReadRules, projectDenyReadRules, viewNote, GUEST_TURN_MS, GUEST_PREFACE };
+module.exports = { create, formatEvent, gateCommand, denyReadRules, projectDenyReadRules, viewNote, extractPmMedia, GUEST_TURN_MS, GUEST_PREFACE };

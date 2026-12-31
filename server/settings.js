@@ -5,12 +5,14 @@ const path = require('path');
 const store = require('./store');
 const { parseRange } = require('./place');
 const { cleanEffort } = require('./effort');
+const { DEFAULT_WEEKLY_ALERTS, validateMarks } = require('./carrier-usage');
 const { DEFAULT_FAILOVER, cleanFailover } = require('./pm-failover');
 const { carrierOf } = require('./carrier');
 const { isClaude2 } = require('./effort');
 const { claude2SignedIn } = require('./config');
 const local = require('./local');
 const permissions = require('./permissions');
+const { DEFAULT_MAX_PER_CARRIER, KNOWN_CARRIERS } = require('./usage-limits');
 
 const DEFAULTS = {
   // digestMinutes: how long routine agent check-ins are held before they reach the PM as one digest. 0 sends each one at once.
@@ -37,6 +39,8 @@ const DEFAULTS = {
   agents: {
     model: 'claude-sonnet-5-6', defaultMode: 'headed', projectsRoot: path.join(os.homedir(), 'anvil-projects'),
     carrierModels: { codex: 'codex/gpt-6.3-astra', agy: 'agy/gemini-4-neon-high' },
+    maxPerCarrier: { ...DEFAULT_MAX_PER_CARRIER },
+    approvedFallbackModels: [],
   },
   voice: {
     speak: false, speaker: 0, speed: 1.0, autoSend: false, handsFree: false,
@@ -45,7 +49,8 @@ const DEFAULTS = {
   // theme: 'system' (the default, follows the computer), 'light' or 'dark'.
   // usageProviders: the providers the top bar's usage strip shows, in this order. The page ignores ids it does not know.
   // linkOpen: what a link click does: 'ask' (show the popup), 'tab' (Anvil website tab) or 'browser' (default browser).
-  ui: { theme: 'system', fontSize: 15, terminalFontSize: 14, archiveAfterDays: 30, linkOpen: 'ask', usageProviders: ['codex', 'gemini', 'openrouter'] },
+  // claude2Usage: whether the usage strip shows the second Claude account (true or false).
+  ui: { theme: 'system', fontSize: 15, terminalFontSize: 14, archiveAfterDays: 30, linkOpen: 'ask', weeklyUsageAlerts: DEFAULT_WEEKLY_ALERTS, usageProviders: ['codex', 'gemini', 'openrouter'] },
   // places: names the user gives to IP ranges, e.g. { name: 'mobile data', range: '100.100.0.0/16' }. The PM's note and the place tag use them.
   places: [],
   // permissions: the switches (server/permissions.js): which folders the agents may use, and what they may run, start, read and reach.
@@ -212,6 +217,25 @@ function create(ctx) {
           }
         }
       }
+      // Per-carrier concurrency caps (agents.maxPerCarrier): known carrier keys, each a whole number 1..20 or null (unlimited).
+      const maxPer = isPlain(patch.agents) ? patch.agents.maxPerCarrier : undefined;
+      if (maxPer !== undefined) {
+        if (!isPlain(maxPer)) throw refuse('agents.maxPerCarrier must be an object mapping carrier names to limits');
+        for (const [key, val] of Object.entries(maxPer)) {
+          if (!KNOWN_CARRIERS.includes(key)) throw refuse(`agents.maxPerCarrier.${key} is not a known carrier`);
+          if (val !== null && (!Number.isInteger(val) || val < 1 || val > 20)) {
+            throw refuse(`agents.maxPerCarrier.${key} must be a whole number from 1 to 20, or null`);
+          }
+        }
+      }
+      // Approved fallback models for resuming usage-limited jobs (agents.approvedFallbackModels).
+      const approved = isPlain(patch.agents) ? patch.agents.approvedFallbackModels : undefined;
+      if (approved !== undefined) {
+        const ok = Array.isArray(approved) && approved.length <= 8
+          && approved.every((m) => typeof m === 'string' && ACCEPTED_PM_MODELS.includes(m) && carrierOf(m) !== 'local')
+          && new Set(approved).size === approved.length;
+        if (!ok) throw refuse('agents.approvedFallbackModels must be a list of up to 8 unique non-local PM models');
+      }
       // Claude 2 as the PM model: checked here so the choice is refused before anything changes. Only the folder's
       // .credentials.json is looked at (its existence); the file itself is never read.
       const pmModel = isPlain(patch.pm) ? patch.pm.model : undefined;
@@ -238,6 +262,8 @@ function create(ctx) {
       if (usage !== undefined && (!Array.isArray(usage) || usage.some((id) => typeof id !== 'string'))) {
         throw Object.assign(new Error('ui.usageProviders must be a list of provider ids'), { status: 400 });
       }
+      const weekly = isPlain(patch.ui) ? patch.ui.weeklyUsageAlerts : undefined;
+      if (weekly !== undefined && !validateMarks(weekly)) throw refuse('Weekly usage marks must be whole percentages from 1 to 100, or null to turn alerts off');
       // Link clicks: 'ask', 'tab' or 'browser'. Anything else is refused, so the page never gets a choice it cannot act on.
       const linkOpen = isPlain(patch.ui) ? patch.ui.linkOpen : undefined;
       if (linkOpen !== undefined && linkOpen !== 'ask' && linkOpen !== 'tab' && linkOpen !== 'browser') {

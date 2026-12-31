@@ -148,6 +148,7 @@ function buildChat() {
   const A = window.A;
   Object.assign(A, {
     PM_MODELS: [],
+    modelPicker: { attach: node => ({ node, refresh() {} }), levels: () => [], variant: () => null },
     state: { settings: { voice: {}, pm: {} }, pm: { status: 'idle' }, unread: { items: [] }, pins: { items: [] }, transcript: [], docs: [] },
     on() {}, post: async () => {}, toast() {}, clientId: 'test',
     voice: { ui: {} }, images: {}, files: { size: () => '', attach: () => {} }, media: { kindOf: () => null }, tabs: {}, docChat: null,

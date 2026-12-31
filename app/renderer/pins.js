@@ -64,6 +64,11 @@
         : A.el('div', { class: 'pins-preview', text: item.preview || '' }));
     return A.el('div', { class: 'pins-row', dataset: { id: item.id } }, main, A.el('div', { class: 'pins-actions' }, jump, unpin));
   }
+  PN.renderList = (host) => {
+    A.clear(host);
+    const items = A.state.pins.items || [];
+    host.append(...(items.length ? items.map(row) : [A.el('p', { class: 'pm-media-empty', text: 'No pinned messages.' })]));
+  };
   // Moves the chat to a pinned message and flashes it (A.pm.jump fetches it when the chat was not sent it). A message that is
   // no longer in the chat history cannot be shown, so the popover stays open with that row's whole text, and a toast says why.
   function jumpTo(item) {
@@ -72,6 +77,7 @@
       else if (res === 'gone') {
         expanded.add(item.id);
         if (open) paint();
+        A.emit('pm.pins');
         A.toast('info', A.pm.goneText, 6000);
       }
     });

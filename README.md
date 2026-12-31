@@ -21,6 +21,16 @@ It runs on your own AI account: Claude, Codex, Antigravity (Google Gemini) or Mu
 
 Name the project folder and what done looks like in one message, so the Project Manager can start each agent without back-and-forth. Use the model and effort menus under the message box to switch AIs mid-conversation without losing your place.
 
+### Usage and quick access
+
+Usage and System open from the header. The Usage panel puts the closest limits first and shows credit balances separately.
+
+![Usage panel with example quota readings and a credit balance](docs/screenshots/usage-panel.png)
+
+The right pane has Recent media, Projects, Pins and Questions. Open a project to tick goals or pin the project near the top. Projects start with no goals. To try an example, copy [the example goal list](examples/project-bars.json) to `bars.json` in your Anvil data directory, then reopen Projects.
+
+![Quick access pane showing an example project with three goals](docs/screenshots/quick-access.png)
+
 ### Watching an agent work
 
 ![Anvil agent tab showing live steps, passing tests, and a follow-up box](docs/screenshots/agent-tab.png)

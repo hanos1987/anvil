@@ -1,0 +1,226 @@
+/* Anvil screen recorder controls: top-bar button, red recording sign, popover, and PM request prompt.
+   Matches Anvil's light and dark themes (app.css tokens). Visible across every mode (Home + Studios). */
+
+.rec-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: .36rem;
+  height: 1.45rem;
+  padding: 0 .6rem;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: .7rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.rec-btn:hover { background: var(--card); border-color: var(--muted); }
+.rec-btn[aria-expanded="true"] { background: var(--card); border-color: var(--text); }
+
+.rec-dot {
+  width: .48rem;
+  height: .48rem;
+  border-radius: 50%;
+  background: #e11d48;
+  flex: none;
+}
+
+/* Active recording sign: unmistakable red pill with pulsing dot, live elapsed/limit timer, and Stop button. */
+.rec-active {
+  display: inline-flex;
+  align-items: center;
+  gap: .42rem;
+  height: 1.55rem;
+  padding: 0 .32rem 0 .58rem;
+  border: 1px solid rgba(239, 68, 68, 0.75);
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
+  font-size: .7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+html[data-theme="dark"] .rec-active {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.7);
+}
+.rec-active-dot {
+  width: .52rem;
+  height: .52rem;
+  border-radius: 50%;
+  background: #ef4444;
+  flex: none;
+  animation: rec-pulse 1.15s ease-in-out infinite;
+}
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.86); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-active-dot { animation: none; }
+}
+.rec-active-word {
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  font-size: .66rem;
+}
+.rec-active-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.rec-active-mic {
+  font-size: .64rem;
+  font-weight: 600;
+  opacity: .88;
+  padding: 0 .3rem;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.14);
+}
+.rec-active-status {
+  font-size: .64rem;
+  font-weight: 600;
+  color: var(--amber, #d97706);
+}
+.rec-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: .26rem;
+  height: 1.18rem;
+  padding: 0 .5rem;
+  border: 0;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: .66rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rec-stop-btn:hover { background: #b91c1c; }
+.rec-stop-btn:disabled { opacity: .6; cursor: default; }
+.rec-stop-sq {
+  width: .42rem;
+  height: .42rem;
+  border-radius: 1px;
+  background: currentColor;
+  flex: none;
+}
+
+/* Popover under the Record button (options + start). */
+.rec-pop {
+  position: fixed;
+  z-index: 95;
+  top: calc(var(--topbar-h, 71px) + 6px);
+  left: 18px;
+  width: 288px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rec-pop-title {
+  font-size: .82rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rec-pop-note {
+  margin: 0;
+  font-size: .74rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.rec-mic-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .76rem;
+  cursor: pointer;
+  user-select: none;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+}
+.rec-mic-row input {
+  margin: 0;
+  accent-color: #dc2626;
+}
+.rec-limits {
+  font-size: .7rem;
+  color: var(--muted);
+}
+.rec-pop-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.rec-start-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: #dc2626;
+  color: #fff;
+  font-size: .76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rec-start-btn:hover { background: #b91c1c; }
+.rec-start-btn:disabled { opacity: .6; cursor: default; }
+
+/* One-click prompt banner when the PM asks for a screen recording. */
+.rec-prompt {
+  position: fixed;
+  z-index: 96;
+  top: calc(var(--topbar-h, 71px) + 10px);
+  right: 18px;
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rec-prompt-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: .8rem;
+  font-weight: 700;
+}
+.rec-prompt-reason {
+  margin: 0;
+  font-size: .76rem;
+  line-height: 1.4;
+  color: var(--text);
+}
+.rec-prompt-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 820px) {
+  .rec-btn .rec-label { display: none; }
+  .rec-active-word { display: none; }
+}

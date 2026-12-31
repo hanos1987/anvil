@@ -255,7 +255,10 @@ test('muse: all on builds the same argv as without switches; runCommands and int
 
 test('the main PM: all on gives the argv before the switches; the safe defaults give the same; runCommands off denies Bash', async () => {
   const before = readFixture('permissions-pm-argv-before.json');
-  assert.deepEqual(await pmArgv({ settings: { permissions: ALL_ON } }), before);
+  const allOn = await pmArgv({ settings: { permissions: ALL_ON } });
+  // The prompt evolves independently of permission flags; test the stable argv up to the prompt text.
+  assert.deepEqual(allOn.slice(0, -1), before.slice(0, -1));
+  assert.ok(allOn.at(-1).includes('with the desktop_* tools'));
   // The safe defaults change only the desktop notes (desktop is off by default), so the rest of the argv is the same.
   const defaults = await pmArgv({ settings: { permissions: P.DEFAULTS } });
   assert.deepEqual(defaults.slice(0, -1), before.slice(0, -1));

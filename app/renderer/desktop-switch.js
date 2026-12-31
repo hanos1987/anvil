@@ -42,7 +42,8 @@
     D.btn.classList.toggle('hidden', !D.available);
     D.btn.classList.toggle('off', !on);
     D.btn.setAttribute('aria-pressed', String(on));
-    D.label.textContent = on ? 'Desktop on' : 'Desktop off';
+    D.label.textContent = on ? 'Computer on' : 'Computer off';
+    D.btn.setAttribute('aria-label', on ? 'Turn off computer use' : 'Turn on computer use');
     D.btn.title = on
       ? 'The Project Manager can see and control your desktop. Click to switch that off now.'
       : 'Computer use is off: the Project Manager cannot see or touch your desktop. Click to let it again.';
@@ -109,7 +110,7 @@
     // The button sits alone in the brand slot of the top bar's grid (the wordmark stays on the left, in the menu group).
     const brand = A.el('div', { class: 'desk-brand' });
     brand.append(D.btn);
-    bar.append(brand);
+    A.$('#system-summary-button').before(brand);
 
     // A desktop action in the PM transcript changes what the button should show, so check straight away.
     A.on('pm.entry', (entry) => {

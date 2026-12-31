@@ -9,9 +9,10 @@
 (function (A) {
   const P = (A.pm = {});
   let root, scroll, list, input, micBtn, micLabel, listenBar, listenText, meterFill, statusPill, statusText, queueText;
-  let modelSel, modelNote, pendingModel = null, pendingTimer = null;
+  let modelSel, modelPicker, modelNote, pendingModel = null, pendingTimer = null;
   let effortSel, effortNote, pendingEffort = null, effortTimer = null; // effort: the value waiting for pm.status (null: none)
-  let hfBtn, driveBtn, speakBtn, stopSpeakBtn, jumpBtn, jumpCount, downBanner, localBanner, restartBtn, stopBtn, newBtn, moreBtn, moreMenu;
+  let hfBtn, driveBtn, speakBtn, stopSpeakBtn, jumpBtn, jumpCount, qAboveBtn, qAboveText, downBanner, localBanner, restartBtn, stopBtn;
+  let aboveQuestions = [];
   let typing = null;           // the live "typing" bubble element
   let partialNow = null;       // the reply streaming in now: { text, docId } from pm.partial, or null (see P.partial)
   let stick = true;            // keep scrolled to the newest entry
@@ -455,8 +456,10 @@
     if (files.length) b.append(fileRow(files));
     if (copy) b.append(copy);
     // Text shows when there is any, or when the bubble has nothing else to show (no empty box).
+    let mdEl = null;
     if (mine) { if (entry.text || !media) b.append(A.el('div', { class: 'bubble-text', text: entry.text })); }
-    else if (entry.text || !media) b.append(A.markdown(entry.text));
+    else if (entry.text || !media) { mdEl = A.markdown(entry.text); b.append(mdEl); }
+    if (mdEl && !entry.guest && !entry.quiet && !entry.shown) applyQuestionBoxes(mdEl, questionsForEntry(entry.id));
     const meta = A.el('div', { class: 'bubble-meta' });
     if (mine && entry.source === 'voice') meta.append(A.icon('mic', 13), ' ');
     if (entry.guest) meta.append(guestLabel(entry), ' · ');
@@ -850,12 +853,203 @@
   }
   // How much of the chat is below the part on screen, in px.
   const below = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+  // ---- open questions: thin red outline around each open PM question, with dismiss × and above-fold jump ----
+  function allOpenQuestions() {
+    const q = A.state.questions;
+    return q && Array.isArray(q.items) ? q.items : [];
+  }
+
+  function questionsForEntry(entryId) {
+    if (!entryId) return [];
+    return allOpenQuestions().filter((q) => q && q.entryId === entryId);
+  }
+
+  function unwrapQuestionBoxes(mdEl) {
+    if (!mdEl) return;
+    const boxes = [...mdEl.querySelectorAll('.pm-q')];
+    for (const box of boxes) {
+      for (const extra of box.querySelectorAll(':scope > .sr, :scope > .pm-q-x')) extra.remove();
+      const parent = box.parentNode;
+      if (!parent) continue;
+      while (box.firstChild) parent.insertBefore(box.firstChild, box);
+      box.remove();
+      parent.normalize();
+    }
+  }
+
+  function collectTextMap(block) {
+    const nodes = [];
+    let full = '';
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        const p = n.parentElement;
+        if (!p || p.closest('.pm-q') || p.closest('button')) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let cur;
+    while ((cur = walker.nextNode())) {
+      const start = full.length;
+      const val = cur.nodeValue || '';
+      full += val;
+      nodes.push({ node: cur, start, end: full.length });
+    }
+    return { nodes, full };
+  }
+
+  function offsetToPoint(nodes, offset, isEnd) {
+    for (const item of nodes) {
+      if (isEnd ? offset <= item.end : offset < item.end) {
+        return { node: item.node, offset: Math.max(0, offset - item.start) };
+      }
+    }
+    const last = nodes[nodes.length - 1];
+    return last ? { node: last.node, offset: last.node.nodeValue.length } : null;
+  }
+
+  function applyQuestionBoxes(mdEl, listQs) {
+    unwrapQuestionBoxes(mdEl);
+    if (!mdEl || !Array.isArray(listQs) || !listQs.length) return;
+    const blocks = [...mdEl.querySelectorAll('p, li')];
+    for (const q of listQs) {
+      const target = String(q.plain || q.text || '').trim();
+      if (!target) continue;
+      for (const block of blocks) {
+        const { nodes, full } = collectTextMap(block);
+        if (!nodes.length) continue;
+        let idx = full.indexOf(target);
+        let matchLen = target.length;
+        if (idx < 0) {
+          const esc = target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+          const m = new RegExp(esc).exec(full);
+          if (m) { idx = m.index; matchLen = m[0].length; }
+        }
+        if (idx < 0) continue;
+        const p1 = offsetToPoint(nodes, idx, false);
+        const p2 = offsetToPoint(nodes, idx + matchLen, true);
+        if (!p1 || !p2) continue;
+        try {
+          const range = document.createRange();
+          range.setStart(p1.node, p1.offset);
+          range.setEnd(p2.node, p2.offset);
+          const frag = range.extractContents();
+          const wrap = A.el('span', { class: 'pm-q', dataset: { qid: q.id }, role: 'note', 'aria-label': 'Open question' });
+          wrap.append(A.el('span', { class: 'sr', text: 'Open question: ' }), frag);
+          const xBtn = A.el('button', {
+            class: 'pm-q-x',
+            type: 'button',
+            title: 'Dismiss open question',
+            'aria-label': 'Dismiss open question',
+            text: '×',
+          });
+          xBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            A.post('/api/pm/questions/' + A.enc(q.id) + '/dismiss', {}).catch(() => {});
+          });
+          wrap.append(xBtn);
+          range.insertNode(wrap);
+          break;
+        } catch { /* fallback if DOM range cannot wrap */ }
+      }
+    }
+  }
+
+  function questionInCurrentScope(q) {
+    if (!q) return false;
+    const curPm = source || null;
+    if ((q.pm || null) !== curPm) return false;
+    if (scoped() && q.docId !== scopeDoc) return false;
+    return true;
+  }
+
+  function updateQuestionsAbove() {
+    if (!qAboveBtn || !scroll) return;
+    // When the right-side pane is on screen, its Unanswered questions tab carries the count, replacing the separate red pill.
+    if (A.pmMedia && typeof A.pmMedia.isVisibleOnScreen === 'function' && A.pmMedia.isVisibleOnScreen()) {
+      aboveQuestions = [];
+      qAboveBtn.classList.add('hidden');
+      return;
+    }
+    const open = allOpenQuestions().filter(questionInCurrentScope);
+    if (!open.length) {
+      aboveQuestions = [];
+      qAboveBtn.classList.add('hidden');
+      return;
+    }
+    const sRect = scroll.getBoundingClientRect();
+    const above = [];
+    for (const q of open) {
+      const box = list ? list.querySelector(`.pm-q[data-qid="${CSS.escape(q.id)}"]`) : null;
+      const row = rendered.get(q.entryId);
+      if (box && row && !row.classList.contains('scope-hidden')) {
+        const r = box.getBoundingClientRect();
+        if (r.height > 0 && r.bottom < sRect.top + 4) above.push(q);
+      } else if (!row && A.state.transcriptMore) {
+        above.push(q);
+      }
+    }
+    aboveQuestions = above;
+    if (!above.length) {
+      qAboveBtn.classList.add('hidden');
+      return;
+    }
+    const n = above.length;
+    const label = `${n} open ${n === 1 ? 'question' : 'questions'} above`;
+    qAboveText.textContent = `↑ ${n} open ${n === 1 ? 'question' : 'questions'}`;
+    qAboveBtn.setAttribute('aria-label', `Jump to oldest open question (${label})`);
+    qAboveBtn.classList.remove('hidden');
+  }
+
+  async function jumpToQuestion(entryId, qid) {
+    const res = await P.jump(entryId);
+    if (res !== 'shown') return res;
+    const box = qid && list ? list.querySelector(`.pm-q[data-qid="${CSS.escape(qid)}"]`) : null;
+    if (box && scroll) {
+      const r = box.getBoundingClientRect();
+      const s = scroll.getBoundingClientRect();
+      scroll.scrollTo({ top: scroll.scrollTop + (r.top - s.top) - (scroll.clientHeight - r.height) / 2, behavior: 'auto' });
+      box.classList.remove('pm-q-flash');
+      void box.offsetWidth;
+      box.classList.add('pm-q-flash');
+      setTimeout(() => box.classList.remove('pm-q-flash'), 1200);
+    }
+    updateQuestionsAbove();
+    return res;
+  }
+  P.jumpToQuestion = jumpToQuestion;
+
+  async function jumpOldestQuestionAbove() {
+    const oldest = aboveQuestions[0];
+    if (!oldest) return;
+    await jumpToQuestion(oldest.entryId, oldest.id);
+  }
+
+  P.questionsRefresh = () => {
+    if (!list) return;
+    const byEntry = new Map();
+    for (const q of allOpenQuestions()) {
+      if (!q || !q.entryId) continue;
+      if (!byEntry.has(q.entryId)) byEntry.set(q.entryId, []);
+      byEntry.get(q.entryId).push(q);
+    }
+    for (const [id, row] of rendered) {
+      const mdEl = row.querySelector('.bubble.pm > .md');
+      if (!mdEl) continue;
+      const want = byEntry.get(id) || [];
+      const haveIds = [...mdEl.querySelectorAll('.pm-q')].map((el) => el.dataset.qid).join(',');
+      const wantIds = want.map((q) => q.id).join(',');
+      if (haveIds !== wantIds) applyQuestionBoxes(mdEl, want);
+    }
+    updateQuestionsAbove();
+  };
+
   // The Latest button shows whenever the chat is scrolled up, and its badge counts the new replies since then.
   function updateJump() {
     jumpBtn.classList.toggle('hidden', stick || below() < 2);
     jumpCount.textContent = unseen > 99 ? '99+' : String(unseen);
     jumpCount.classList.toggle('hidden', !unseen);
     jumpBtn.setAttribute('aria-label', unseen ? `Latest message, ${unseen} new` : 'Latest message');
+    updateQuestionsAbove();
   }
 
   // Draws the whole chat from the rows on show, without moving the scroll (P.renderAll and redrawKeepingPlace use it).
@@ -884,6 +1078,7 @@
     shownKey = pmKeyNow();
     P.agentsRefresh();
     P.unreadRefresh();   // paints every group too, and the dividers depend on which groups show
+    P.questionsRefresh();
     paintDays();
     paintHint();
     P.status();
@@ -1003,7 +1198,6 @@
     queueText.classList.toggle('hidden', !st.queue);
     syncModel(main ? st.model : null);
     syncEffort(main ? st.model : null, st.effort);
-    newBtn.classList.toggle('hidden', !main);
     // The banner (and the Restart PM button inside it) shows only while the PM is down.
     downBanner.classList.toggle('hidden', !main || s !== 'down');
     // The local model's one-line banner (waking, blocked, or up with paused jobs). Empty for every other model.
@@ -1040,6 +1234,7 @@
     clearTimeout(pendingTimer);
     pendingModel = model;
     modelSel.disabled = !!model;
+    modelPicker?.refresh();
     modelNote.classList.toggle('hidden', !model);
     if (model) {
       pendingTimer = setTimeout(() => {
@@ -1056,15 +1251,17 @@
       if (model !== pendingModel) return;   // still the old model: keep waiting
       setPending(null);
     }
-    if (!model) { modelSel.classList.add('hidden'); return; }
+    if (!model) { modelSel.classList.add('hidden'); modelPicker?.refresh(); return; }
     modelSel.classList.remove('hidden');
     A.selectModel(modelSel, model);
+    modelPicker?.refresh();
   }
   async function chooseModel() {
     const target = modelSel.value;
     if (!target || target === (A.state.pm || {}).model) return;
     setPending(target);
-    try { await A.put('/api/pm/model', { model: target }); } catch (err) {
+    const effort = A.modelPicker.saved(target, '');
+    try { await A.put('/api/pm/model', { model: target, effort: A.modelPicker.variant(target) ? '' : effort }); } catch (err) {
       A.toast('error', 'Could not switch the model: ' + err.message);
       setPending(null);
       syncModel((A.state.pm || {}).model);
@@ -1075,10 +1272,11 @@
   // The effort select sits next to the model. It shows the effort the PM runs at (pm.status's effort): Fable always has
   // one (low when Default), as do Opus and Sonnet 5.6 (medium). It is hidden for opencode models, which take no effort.
   // The models with no effort: opencode's and the local Qwen4 model (which runs on opencode).
-  const takesNoEffort = (m) => /^(opencode|local)\//.test(String(m || ''));
+
   // Match the server when the PM changes back to Default.
   function effectiveEffort(model, choice) {
     if (choice) return choice;
+    if (/^codex\//.test(model || '')) return 'high';
     if (/fable/i.test(model || '')) return 'low';
     return /^(?:claude2\/)?claude-(?:opus|sonnet)-5-6$/.test(model) ? 'medium' : '';
   }
@@ -1103,12 +1301,28 @@
       if ((effort || '') !== pendingEffort) return;   // still the old effort: keep waiting
       setEffortPending(null);
     }
-    if (!model || takesNoEffort(model)) { effortSel.classList.add('hidden'); return; }
+    const options = model ? A.modelPicker.levels(model) : [];
+    if (!options.length) {
+      effortSel.classList.add('hidden');
+      if (model && A.modelPicker.variant(model)) modelPicker?.refresh();
+      return;
+    }
+    if (effortSel.dataset.levels !== options.map(([key]) => key).join(',')) {
+      effortSel.dataset.levels = options.map(([key]) => key).join(',');
+      effortSel.replaceChildren(...options.map(([value, label]) => A.el('option', { value, text: label })));
+    }
     effortSel.classList.remove('hidden');
     effortSel.value = effort || '';
+    if (effort) A.modelPicker.remember(model, effort);
   }
   async function chooseEffort() {
     const st = A.state.pm || {};
+    if (A.modelPicker.variant(st.model)) {
+      modelSel.value = effortSel.value;
+      A.modelPicker.remember(st.model, A.modelPicker.variant(effortSel.value));
+      return chooseModel();
+    }
+    A.modelPicker.remember(st.model, effortSel.value);
     const expect = effectiveEffort(st.model, effortSel.value);
     // Only a visible change waits for pm.status. Picking the effort it already runs at (Default on Fable) just saves.
     const visible = expect !== (st.effort || '');
@@ -1607,24 +1821,14 @@
     stopBtn = A.el('button', { class: 'ghost-btn hidden', id: 'pm-stop', type: 'button', title: 'Stop what the PM is doing' }, A.icon('stop', 14), 'Stop');
     stopBtn.addEventListener('click', action('/api/pm/stop'));
 
-    // The More button opens a small menu. It holds "New conversation" (the same confirm as before) and closes on a pick,
-    // a click anywhere else, or Escape.
-    moreMenu = A.el('div', { class: 'pm-menu hidden', id: 'pm-more-menu', role: 'menu' });
-    moreBtn = A.el('button', { class: 'icon-toggle more-btn', id: 'pm-more', type: 'button', title: 'More', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, '⋯');
-    const setMore = (open) => {
-      moreMenu.classList.toggle('hidden', !open);
-      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    };
-    moreBtn.addEventListener('click', () => setMore(moreMenu.classList.contains('hidden')));
-    const moreWrap = A.el('div', { class: 'more-wrap' }, moreBtn, moreMenu);
-    document.addEventListener('pointerdown', (e) => { if (!moreWrap.contains(e.target)) setMore(false); });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setMore(false); });
-    newBtn = A.el('button', { class: 'pm-menu-item', id: 'pm-new', type: 'button', role: 'menuitem', title: 'Forget the conversation and start fresh' }, A.icon('plus', 16), 'New conversation');
-    newBtn.addEventListener('click', async () => {
-      setMore(false);
-      if (await A.confirm('Start a new conversation?', 'The Project Manager forgets this conversation. Your agents keep running.', 'Start new')) action('/api/pm/new')();
+    modelPicker = A.modelPicker.attach(modelSel, {
+      effort: effortSel, above: true, onPick: (model, effort) => {
+        if (model === (A.state.pm || {}).model && effort !== undefined && !A.modelPicker.variant(model)) {
+          effortSel.value = effort;
+          chooseEffort();
+        } else chooseModel();
+      },
     });
-    moreMenu.append(newBtn);
 
     // The restart button lives in the down banner at the top of the view. P.status shows the banner only when the PM is down.
     restartBtn = A.el('button', { class: 'btn primary small', id: 'pm-restart', type: 'button' }, A.icon('refresh', 16), 'Restart PM');
@@ -1657,6 +1861,10 @@
     jumpCount = A.el('span', { class: 'jump-count hidden', 'aria-hidden': 'true' });
     jumpBtn = A.el('button', { class: 'jump-latest hidden', type: 'button', title: 'Latest message', 'aria-label': 'Latest message' }, A.icon('arrowDown', 20), jumpCount);
     jumpBtn.addEventListener('click', () => scrollDown(true));
+    qAboveText = A.el('span', { class: 'q-above-text' });
+    qAboveBtn = A.el('button', { class: 'q-above hidden', id: 'pm-q-above', type: 'button', title: 'Jump to oldest open question above' },
+      A.el('span', { class: 'q-above-dot', 'aria-hidden': 'true' }), qAboveText);
+    qAboveBtn.addEventListener('click', () => jumpOldestQuestionAbove());
 
     // listening bar with live meter
     meterFill = A.el('i', { class: 'meter-fill' });
@@ -1736,7 +1944,7 @@
     const splitBtn = A.el('div', { class: 'split-btn' }, sendBtn, micBtn);
     const controlLeft = A.el('div', { class: 'control-left' }, splitBtn, attachGroup);
     const controlRight = A.el('div', { class: 'control-right' }, statusPill, stopBtn, driveBtn, hfBtn, speakBtn, stopSpeakBtn,
-      A.el('span', { class: 'ctl-div', 'aria-hidden': 'true' }), modelSel, modelNote, effortSel, effortNote, moreWrap);
+      A.el('span', { class: 'ctl-div', 'aria-hidden': 'true' }), modelPicker.node, modelNote, effortSel, effortNote);
     const controlRow = A.el('div', { class: 'control-row' }, controlLeft, controlRight);
     // On a phone Enter makes a new line and the Send button sends, so the hint says that (see A.enterSends).
     const hintWords = A.touchInput() ? 'Tap Send to send · Enter for a new line · ' : 'Enter to send · Shift+Enter for a new line · ';
@@ -1764,8 +1972,10 @@
     });
     updateSend();
 
-    root = A.el('div', { class: 'view pm-view', id: 'view-pm' }, downBanner, localBanner,
-      A.el('div', { class: 'transcript-wrap' }, scroll, jumpBtn), composer);
+    const main = A.el('div', { class: 'pm-main' }, downBanner, localBanner,
+      A.el('div', { class: 'transcript-wrap' }, qAboveBtn, scroll, jumpBtn), composer);
+    const mediaNodes = A.pmMedia && typeof A.pmMedia.build === 'function' ? A.pmMedia.build() : [];
+    root = A.el('div', { class: 'view pm-view', id: 'view-pm' }, main, mediaNodes);
     // The day dividers are worded again when midnight passes (see relabelDays).
     todayKey = P.dayKey(Date.now());
     setInterval(relabelDays, 30000);
@@ -1775,6 +1985,8 @@
     A.on('pm.entry', P.entry);
     A.on('pm.partial', P.partial);
     A.on('pm.unread', P.unreadRefresh);
+    A.on('pm.questions', P.questionsRefresh);
+    A.on('pmPane.layout', updateQuestionsAbove);
     A.on('pm.pins', P.pinsRefresh);
     A.on('agents', P.agentsRefresh);
     A.on('secret.open', P.secretOpen);

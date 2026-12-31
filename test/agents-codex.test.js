@@ -239,12 +239,12 @@ test('codex failures: turn.failed, usage limit, stderr limit, crash, and a recon
   assert.ok(S.events.some((e) => e.kind === 'error' && e.agent.id === fail.body.id));
 
   const limit = await startCodex('LIMIT');
-  const limited = await untilStatus(limit.body.id, 'error');
+  const limited = await untilStatus(limit.body.id, 'paused');
   assert.match(limited.lastMessage, /usage limit/i);
   assert.match(limited.lastMessage, /3 hours 20 minutes/);
 
   const errLimit = await startCodex('STDERR_LIMIT');
-  const errLimited = await untilStatus(errLimit.body.id, 'error');
+  const errLimited = await untilStatus(errLimit.body.id, 'paused');
   assert.match(errLimited.lastMessage, /usage limit/i);
 
   const crash = await startCodex('CRASH');

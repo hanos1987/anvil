@@ -217,8 +217,9 @@ test('headless agy worker: FAILED result, error event, crash, and empty agy/ mod
   assert.equal(failRes.status, 200);
   const failed = await waitFor('FAILED result', async () => {
     const a = await agentById(failRes.body.id);
-    return a && a.status === 'error' ? a : null;
+    return a && a.status === 'paused' ? a : null;
   });
+  assert.equal(failed.pausedReason, 'usage-limit');
   assert.equal(failed.lastMessage, 'quota exhausted');
 
   const errEv = await api('POST', '/api/agents', { project: 'alpha', mode: 'headless', model: 'agy/gemini-4-neon-medium', task: 'ERROR_EVENT' });
@@ -247,9 +248,9 @@ test('headless agy worker: FAILED result, error event, crash, and empty agy/ mod
 
   const q429 = await api('POST', '/api/agents', { project: 'alpha', mode: 'headless', model: 'agy/gemini-4-neon-medium', task: 'QUOTA_429' });
   assert.equal(q429.status, 200);
-  await waitFor('QUOTA_429 error', async () => {
+  await waitFor('QUOTA_429 paused', async () => {
     const a = await agentById(q429.body.id);
-    return a && a.status === 'error' ? a : null;
+    return a && a.status === 'paused' ? a : null;
   });
   const afterQuota = await api('GET', '/api/usage');
   const gemAfter = afterQuota.body.providers.find((p) => p.id === 'gemini');

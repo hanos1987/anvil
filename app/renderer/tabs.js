@@ -38,7 +38,7 @@
       icon: 'file',
       view: (e) => A.docView(e, T),
     },
-    // A project PM's chat (Demo City pilot, ppm.js): its name is "<project> PM", its dot is the PM's state, and its view shows the
+    // A project PM's chat (Harbor Demo pilot, ppm.js): its name is "<project> PM", its dot is the PM's state, and its view shows the
     // chat of that PM. Saved with the other tabs (kind 'ppm', with its project); a tab whose project is not in the pilot is closed.
     ppm: {
       label: (e) => `${e.project} PM`,
@@ -67,7 +67,7 @@
   }
 
   // Puts a new tab in the strip, just before the + button.
-  const place = (el) => plusBtn.before(el);
+  const place = (el) => bar.append(el);
 
   T.init = () => {
     bar = A.$('#tabbar');
@@ -83,7 +83,7 @@
     const t = tabEl('pm', 'Project Manager', { status: 'idle', unread: true });
     t.el.id = 'tab-pm';
     T.pmTab = t;
-    place(t.el);
+    A.$('#mode-switch').before(t.el);
     T.map.set('pm', { id: 'pm', kind: 'pm', entry: null, tab: t, view: { el: pmView, activate: A.pm.activate, deactivate() {}, update() {} } });
     reveal('pm');
     initMenu();
@@ -493,7 +493,6 @@
     }
     T.activeId = id;
     if (cur.kind === 'web') T.lastWeb = id;
-    cur.tab.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     cur.view.activate();
     persist();
     T.reportView();
@@ -547,9 +546,9 @@
   }
 
   // Shows the menu just under the + button, kept inside the window, with focus on its first item.
-  function menuShow() {
+  function menuShow(anchor = plusBtn) {
     menu.classList.remove('hidden');
-    const r = plusBtn.getBoundingClientRect();
+    const r = anchor.getBoundingClientRect();
     menu.style.top = r.bottom + 6 + 'px';
     menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
     plusBtn.setAttribute('aria-expanded', 'true');

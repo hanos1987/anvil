@@ -149,9 +149,10 @@
         // A.pm.joinRows (pm.js) says how many were kept, and the "more" flag follows the first row on show.
         const joined = A.pm.joinRows(S.transcript, m.transcript || []);
         Object.assign(S, {
-          projects: m.projects || [], agents: m.agents || [], pm: m.pm || S.pm, transcript: joined.rows,
+          projects: m.projects || [], agents: m.agents || [], carrierQueue: m.carrierQueue || [], pm: m.pm || S.pm, transcript: joined.rows,
           transcriptMore: joined.head > 0 ? !!S.transcriptMore : !!m.transcriptMore,
           settings: m.settings || S.settings, voice: m.voice || S.voice, usage: m.usage || null, unread: m.unread || S.unread,
+          questions: m.questions || S.questions || { items: [], count: 0 },
           pins: m.pins || S.pins, docs: m.docs || S.docs, secretBoxes: m.secretBoxes || [], secretCopies: m.secretCopies || {}, connected: true,
         });
         A.setExtras(m.extras);
@@ -187,10 +188,14 @@
         A.emit('agent.removed', { id: m.id });
         A.emit('agents');
         break;
+      case 'agents.queue':
+        S.carrierQueue = Array.isArray(m.queue) ? m.queue : [];
+        A.emit('agents.queue');
+        break;
       case 'usage': S.usage = m.usage; A.emit('usage'); break;
       case 'pm.status': S.pm = m.status; A.emit('pm.status'); break;
       case 'pm.entry':
-        // A project PM's row (Demo City pilot) is kept apart from the main PM's transcript (ppm.js); its chat draws it.
+        // A project PM's row (Harbor Demo pilot) is kept apart from the main PM's transcript (ppm.js); its chat draws it.
         if (m.entry.pm) { if (A.ppm.addRow(m.entry)) A.emit('pm.entry', m.entry); break; }
         if (!S.transcript.find((e) => e.id === m.entry.id)) {
           S.transcript.push(m.entry);
@@ -208,6 +213,7 @@
       // A project PM's state (asleep, waking, idle, thinking): its tab, its drawer chip and its chat's header (ppm.js).
       case 'ppm.status': A.ppm.setStatus(m.status); break;
       case 'pm.unread': S.unread = m.unread || S.unread; A.emit('pm.unread'); break;
+      case 'pm.questions': S.questions = m.questions || { items: [], count: 0 }; A.emit('pm.questions'); break;
       // Guest notes: the counts of unseen notes (guest-share.js draws them on the Share buttons and the doc tabs).
       case 'guest.notes': A.emit('guest.notes', m); break;
       case 'pm.pins': S.pins = m.pins || S.pins; A.emit('pm.pins'); break;
@@ -230,6 +236,9 @@
       // The open tabs changed on some device (this one included, as an echo). tabs.js opens and closes to match.
       case 'tabs': S.tabs = m.tabs; A.emit('tabs.list', m.tabs); break;
       case 'toast': A.toast(m.level || 'info', m.text); break;
+      case 'recording.request': A.emit('recording.request', m); break;
+      case 'recording.stop': A.emit('recording.stop', m); break;
+      case 'recording.state': A.emit('recording.state', m); break;
       // The Studio workspace changed (studio-web.js redraws), the PM switched the mode or a pane, or the preview key changed.
       case 'studio.state': A.emit('studio.state', m.state); break;
       case 'studio.mode': if (A.studio && typeof m.mode === 'string') A.studio.setMode(m.mode); break;

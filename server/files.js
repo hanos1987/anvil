@@ -543,7 +543,53 @@ function create(ctx) {
     return { id: rec.id, name: rec.name, type: rec.type, bytes: rec.bytes };
   }
 
-  return { start, chunk, meta, data, read, has, saveFile, raw };
+  /**
+   * Imports a finished local file into the file store with an optional higher size cap (used for screen recordings up to
+   * 100 MB). Unlike saveFile, it does not queue a background conversion (the caller already produced the final container).
+   */
+  function importLocal(file, opts = {}) {
+    if (typeof file !== 'string' || !path.isAbsolute(file)) throw fail(400, 'path must be an absolute path');
+    let stat;
+    try {
+      stat = fs.statSync(file);
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'ENOTDIR') throw fail(404, 'no such file');
+      throw e;
+    }
+    if (!stat.isFile()) throw fail(400, 'path is not a regular file');
+    const limit = Number.isInteger(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : MAX_FILE_BYTES;
+    if (stat.size > limit) throw fail(413, `file is ${sizeText(stat.size)}; the limit is ${sizeText(limit)}`);
+    sweepStale();
+    const name = safeName(opts.name || path.basename(file));
+    const type = opts.type ? cleanType(opts.type) : typeFor(name);
+    const rec = begin({
+      id: freshId(),
+      name,
+      type,
+      bytes: 0,
+      from: opts.from === 'owner' ? 'owner' : 'pm',
+      created: Date.now(),
+      done: false,
+      received: 0,
+    });
+    try {
+      fs.copyFileSync(file, partOf(rec));
+      fs.chmodSync(partOf(rec), 0o600);
+      rec.bytes = fs.statSync(partOf(rec)).size;
+      if (rec.bytes > limit) throw fail(413, `file is ${sizeText(rec.bytes)}; the limit is ${sizeText(limit)}`);
+      fs.renameSync(partOf(rec), finalOf(rec));
+      rec.done = true;
+      rec.received = rec.bytes;
+      writeMeta(rec);
+      prune(rec.id);
+    } catch (e) {
+      removeFile(rec.id);
+      throw e;
+    }
+    return { id: rec.id, name: rec.name, type: rec.type, bytes: rec.bytes };
+  }
+
+  return { start, chunk, meta, data, read, has, saveFile, importLocal, raw };
 }
 
 module.exports = { create, safeName, sizeText, mediaKindOf, parseRange, convertToMp4 };

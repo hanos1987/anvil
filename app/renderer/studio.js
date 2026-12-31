@@ -47,11 +47,7 @@
   function paint() {
     for (const t of tabs) {
       const on = t.dataset.mode === mode;
-      if (t.closest('#studios-menu')) t.setAttribute('aria-checked', on ? 'true' : 'false');
-      else {
-        t.setAttribute('aria-selected', on ? 'true' : 'false');
-        t.tabIndex = on ? 0 : -1;
-      }
+      t.setAttribute('aria-checked', String(on));
     }
     if (studiosBtn) {
       const inGroup = GROUP.has(mode);
@@ -206,25 +202,10 @@
     items[next].focus();
   }
 
-  // The arrow keys move along the bar (Home, Studios) and pick Home; the Studios button only takes the focus (Down opens its
-  // menu). Home and End go to the ends. Escape closes an open menu.
+  // Down opens Studios and focuses the current mode or the first menu item.
   function onKey(e) {
-    if (e.key === 'Escape' && menuOpen) { e.preventDefault(); closeMenu(true); return; }
-    const ring = [...A.$('#mode-tabs').children];
-    const i = ring.indexOf(e.target);
-    if (i < 0) return;
-    if (e.key === 'ArrowDown' && e.target === studiosBtn) { e.preventDefault(); openMenu(true); return; }
-    let next = null;
-    if (e.key === 'ArrowRight') next = (i + 1) % ring.length;
-    else if (e.key === 'ArrowLeft') next = (i + ring.length - 1) % ring.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = ring.length - 1;
-    if (next === null) return;
-    e.preventDefault();
-    ring[next].focus();
-    if (ring[next].dataset.mode) setMode(ring[next].dataset.mode);
+    if (e.key === 'ArrowDown' && e.target === studiosBtn) { e.preventDefault(); openMenu(true); }
   }
-
   // The left pane's tabs (Page, History, Commands) pick what its panel shows. On a phone the panel is folded away so the center
   // has the screen: a tap on a tab opens it over the top of the center, and a tap on the tab that is on folds it again.
   function initLeft() {

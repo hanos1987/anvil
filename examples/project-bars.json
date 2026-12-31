@@ -1,0 +1,5 @@
+[
+  {"bar":"Harbor demo","group":"Design","name":"Confirm the draft layout","status":"won"},
+  {"bar":"Harbor demo","group":"Design","name":"Check the empty state","status":"not tested"},
+  {"bar":"Harbor demo","group":"Release","name":"Test an upgrade from the previous version","status":"not tested"}
+]

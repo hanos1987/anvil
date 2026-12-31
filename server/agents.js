@@ -17,6 +17,9 @@ const carrier = require('./carrier');
 const chatOwner = require('./chat-owner');
 const { ownerName } = require('./local');
 const permissions = require('./permissions');
+const { clockText, UNKNOWN_RESET_MS } = require('./pm-failover');
+const usageLimits = require('./usage-limits');
+const { ACCEPTED_PM_MODELS } = require('./settings');
 
 const ID_RE = /^a-[0-9a-f]{6}$/;
 const AGY_PREFIX = 'agy/';
@@ -25,6 +28,8 @@ const agyModel = (model) => String(model || '').slice(AGY_PREFIX.length);
 const OVERRIDES_FILE = 'agent-chat-overrides.json';
 const OVERRIDES_APPLIED_FILE = 'agent-chat-overrides.applied.json';
 const TICK_MS = 500;
+const SCREEN_POLL_EVERY = 2; // ticks: headed agy idle prompts and usage-limit menus are checked every 1 s
+const AGY_IDLE_POLLS = 2; // consecutive idle polls required before declaring a headed agy turn finished
 const RECONCILE_EVERY = 10; // ticks: headed agents are checked every 5 s
 const MAX_TEXT = 4000;
 // The most of an agent's task and last message the control websocket's snapshot carries (snapshotCopy). The full text is
@@ -120,6 +125,8 @@ function create(ctx) {
   const { config, bus } = ctx;
   const log = (msg) => ctx.log(msg);
   const file = path.join(config.home, 'agents.json');
+  const limitsFile = path.join(config.home, 'carrier-limits.json');
+  const queueFile = path.join(config.home, 'carrier-queue.json');
   const settingsFile = path.join(config.home, 'agent-settings.json');
   const saved = store.readJson(file, { agents: [], made: {} });
   const agents = new Map();
@@ -128,6 +135,25 @@ function create(ctx) {
   const children = new Map(); // id -> ChildProcess started by this backend process
   const tails = new Map(); // id -> read position in stream.jsonl
   const sessionSeen = new Set(); // ids whose SessionStart hook arrived for the current launch
+  const agyTurns = new Map(); // headed agy id -> { baseline, seenChange, idlePolls }
+  const closingLimitMenu = new Set(); // headed agent ids currently dismissing a usage-limit menu
+  const nowMs = () => (typeof ctx.now === 'function' ? ctx.now() : Date.now());
+  const carrierLimits = new Map(); // carrier -> { carrier, since, resetAt, resetEstimated, reason, agentId }
+  try {
+    const savedLimits = store.readJson(limitsFile, { limits: {} });
+    for (const [c, lim] of Object.entries((savedLimits && savedLimits.limits) || {})) {
+      if (lim && Number.isFinite(lim.resetAt) && lim.resetAt > nowMs()) carrierLimits.set(c, lim);
+    }
+  } catch { /* start with empty limits on unreadable file */ }
+  // Persistent FIFO queue for send_to_agent and start_agent calls that arrive while a carrier is at its cap.
+  let carrierQueue = [];
+  let drainingQueue = false;
+  try {
+    const savedQueue = store.readJson(queueFile, { items: [] });
+    if (savedQueue && Array.isArray(savedQueue.items)) {
+      carrierQueue = savedQueue.items.filter((q) => q && typeof q.id === 'string' && (q.kind === 'send' || q.kind === 'start') && typeof q.carrier === 'string');
+    }
+  } catch { /* start with empty queue on unreadable file */ }
   let timer = null;
   let ticks = 0;
   let busy = false;
@@ -169,6 +195,38 @@ function create(ctx) {
 
   function save() {
     store.writeJson(file, { agents: [...agents.values()], made });
+  }
+
+  function saveLimits() {
+    try {
+      store.writeJson(limitsFile, { limits: Object.fromEntries(carrierLimits) });
+    } catch { /* best effort */ }
+  }
+
+  function allLimitedCarriers() {
+    const quiet = (fn) => {
+      try { return fn(); } catch { return null; }
+    };
+    const nowT = nowMs();
+    const out = carrier.limitedCarriers(
+      quiet(() => (ctx.pm && ctx.pm.failoverState ? ctx.pm.failoverState() : null)),
+      quiet(() => (ctx.usage && ctx.usage.snapshot ? ctx.usage.snapshot() : null)),
+      nowT,
+    );
+    for (const [c, lim] of carrierLimits) {
+      if (lim && Number.isFinite(lim.resetAt) && lim.resetAt > nowT) out.add(c);
+    }
+    return out;
+  }
+
+  function maxPerCarrierSetting() {
+    const s = ctx.settings && typeof ctx.settings.get === 'function' ? ctx.settings.get() : null;
+    return (s && s.agents && s.agents.maxPerCarrier) || usageLimits.DEFAULT_MAX_PER_CARRIER;
+  }
+
+  function approvedFallbackSetting() {
+    const s = ctx.settings && typeof ctx.settings.get === 'function' ? ctx.settings.get() : null;
+    return (s && s.agents && Array.isArray(s.agents.approvedFallbackModels)) ? s.agents.approvedFallbackModels : [];
   }
 
   // A copy of an agent for the clients. chatTitle is the name of its owner chat ("PM tab" for the PM tab, and for a chat
@@ -413,12 +471,381 @@ function create(ctx) {
   }
 
   // Marks a headless run as failed and tells the clients.
-  function failRun(a, text) {
+  function failRun(a, text, opts = {}) {
+    const lim = usageLimits.detectLimit(text, nowMs(), { payload: opts.payload });
+    if (lim) {
+      handleCarrierLimit(a, lim, { rawText: text }).catch((e) => log(`limit pause failed: ${e.message}`));
+      return;
+    }
     a.status = 'error';
     a.attention = '';
     a.lastMessage = clip(text);
     emitUpdate(a);
     emitEvent('error', a, text);
+  }
+
+  // Safely closes a usage-limit menu on a headed agent's screen without EVER choosing upgrade, credits, or billing options.
+  // Always presses Escape first; only if the menu stays open AND has an explicitly safe dismiss/wait option does it select it.
+  async function closeLimitMenu(a, session) {
+    if (!session || closingLimitMenu.has(a.id)) return { closed: false, method: 'skipped' };
+    closingLimitMenu.add(a.id);
+    try {
+      const firstScreen = await ctx.tmux.capture(session, CHOICE_LINES).catch(() => '');
+      const firstMenu = parseChoice(firstScreen);
+      if (!usageLimits.isLimitMenu(firstMenu, firstScreen)) return { closed: true, method: 'none' };
+
+      // Try Escape first — closes menus without selecting any option.
+      await ctx.tmux.sendKeys(session, 'Escape').catch(() => {});
+      await sleep(CHOICE_AFTER_MS);
+      const afterEsc = await ctx.tmux.capture(session, CHOICE_LINES).catch(() => '');
+      const stillMenu = parseChoice(afterEsc);
+      if (!usageLimits.isLimitMenu(stillMenu, afterEsc)) {
+        log(`agent ${a.name}: closed usage-limit menu with Escape`);
+        return { closed: true, method: 'escape' };
+      }
+
+      // Only if Escape left the menu up, look for an explicitly safe dismiss/wait option (never upgrade/credits).
+      const safe = usageLimits.safeDismissOption(stillMenu);
+      if (!safe || usageLimits.isForbiddenLimitOption(safe.label)) {
+        await ctx.tmux.sendKeys(session, 'Escape').catch(() => {});
+        log(`agent ${a.name}: usage-limit menu had no safe dismiss option; sent Escape only (never upgrade/credits)`);
+        return { closed: false, method: 'escape-only' };
+      }
+      const steps = safe.n - stillMenu.selected;
+      if (steps) await ctx.tmux.sendKeys(session, ...Array(Math.abs(steps)).fill(steps > 0 ? 'Down' : 'Up'));
+      await sleep(CHOICE_MOVE_MS);
+      const movedScreen = await ctx.tmux.capture(session, CHOICE_LINES).catch(() => '');
+      const moved = parseChoice(movedScreen);
+      const picked = moved && moved.options.find((o) => o.n === moved.selected);
+      if (moved && moved.selected === safe.n && picked && !usageLimits.isForbiddenLimitOption(picked.label)) {
+        await ctx.tmux.sendKeys(session, 'Enter');
+        log(`agent ${a.name}: closed usage-limit menu with safe option "${picked.label}"`);
+        await sleep(CHOICE_AFTER_MS);
+        return { closed: true, method: 'safe-option', label: picked.label };
+      }
+      await ctx.tmux.sendKeys(session, 'Escape').catch(() => {});
+      return { closed: false, method: 'escape-fallback' };
+    } finally {
+      closingLimitMenu.delete(a.id);
+    }
+  }
+
+  // Kills a headless child process cleanly without emitting an error event (used when pausing jobs on a limited carrier).
+  function killHeadlessQuiet(a) {
+    if (a.pid && isAlive(a)) {
+      try { process.kill(-a.pid, 'SIGTERM'); } catch {
+        try { process.kill(a.pid, 'SIGTERM'); } catch { /* already gone */ }
+      }
+    }
+    tails.delete(a.id);
+  }
+
+  // Records a carrier usage limit, safely closes any limit menu, pauses active jobs on that carrier, and immediately resumes
+  // on an owner-approved fallback model if one is configured in settings.agents.approvedFallbackModels.
+  async function handleCarrierLimit(sourceAgent, limitInfo, opts = {}) {
+    const c = carrier.carrierOf(sourceAgent.model);
+    const nowT = nowMs();
+    const resetAt = Number.isFinite(limitInfo.resetAt) && limitInfo.resetAt > nowT ? limitInfo.resetAt : nowT + UNKNOWN_RESET_MS;
+    const reason = String(limitInfo.reason || 'usage limit reached');
+    carrierLimits.set(c, {
+      carrier: c,
+      since: nowT,
+      resetAt,
+      resetEstimated: !!limitInfo.resetEstimated,
+      reason,
+      agentId: sourceAgent.id,
+    });
+    saveLimits();
+
+    // Pause the triggering agent plus any other currently working non-shell jobs on the same carrier.
+    const toPause = [sourceAgent];
+    for (const other of agents.values()) {
+      if (other.id === sourceAgent.id || other.shell) continue;
+      if (carrier.carrierOf(other.model) !== c) continue;
+      if (other.status === 'working' || other.status === 'starting') toPause.push(other);
+    }
+
+    const pausedIds = [];
+    for (const target of toPause) {
+      if (target.mode === 'headed' && target.tmuxSession && (await ctx.tmux.hasSession(target.tmuxSession).catch(() => false))) {
+        await closeLimitMenu(target, target.tmuxSession);
+      } else if (target.mode === 'headless' && target !== sourceAgent) {
+        killHeadlessQuiet(target);
+      }
+      agyTurns.delete(target.id);
+      target.status = 'paused';
+      target.pausedReason = 'usage-limit';
+      target.pausedCarrier = c;
+      target.resumeAt = resetAt;
+      target.pausedPrompt = target.pausedPrompt || (target === sourceAgent && opts.prompt ? opts.prompt : target.task);
+      target.attention = '';
+      if (target === sourceAgent && opts.rawText) target.lastMessage = clip(opts.rawText);
+      else if (!target.lastMessage) target.lastMessage = clip(reason);
+      emitUpdate(target);
+      pausedIds.push(target.id);
+    }
+
+    const label = carrier.CARRIER_LABEL[c] || c;
+    const resetStr = clockText(resetAt);
+    bus.emit('carrier.limit', { carrier: c, resetAt, resetEstimated: !!limitInfo.resetEstimated, reason, pausedIds });
+    emitEvent(
+      'paused',
+      sourceAgent,
+      `${label} hit a usage limit (${reason}). Paused ${pausedIds.length} ${pausedIds.length === 1 ? 'job' : 'jobs'} until ${resetStr}.`,
+    );
+
+    // If the owner has explicitly approved fallback models, try resuming each paused job on an approved non-limited model.
+    const approved = approvedFallbackSetting();
+    if (approved.length) {
+      const limitedSet = allLimitedCarriers();
+      const caps = maxPerCarrierSetting();
+      for (const target of toPause) {
+        const fb = usageLimits.pickApprovedFallback(c, approved, limitedSet, [...agents.values()], caps, target.id);
+        if (!fb) break;
+        try {
+          await resumeAgent(target, { model: fb, reason: 'approved-fallback' });
+        } catch (e) {
+          log(`agent ${target.name}: approved fallback resume to ${fb} failed: ${e.message}`);
+        }
+      }
+    }
+  }
+
+  // Resumes a paused agent (at reset time, or immediately on an owner-approved/explicit model).
+  async function resumeAgent(a, opts = {}) {
+    if (a.status !== 'paused') throw fail(400, `agent ${a.name} is not paused (status: ${a.status})`);
+    const nextModel = opts.model ? String(opts.model) : a.model;
+    if (opts.model) {
+      if (!ACCEPTED_PM_MODELS.includes(nextModel)) throw fail(400, `unknown model: ${nextModel}`);
+      if (isAgy(nextModel) && !agyModel(nextModel)) throw fail(400, 'agy model name is empty');
+      if (isCodex(nextModel)) codex.checkModel(nextModel);
+      if (isMuse(nextModel)) {
+        if (a.mode === 'headed') throw fail(400, 'Muse agents run headless for now');
+        museRun.checkModel(nextModel);
+      }
+      if (isClaude2(nextModel) && !claude2SignedIn(config.claude2Dir)) throw fail(400, 'Claude 2 is not signed in yet');
+    }
+
+    const nextCarrier = carrier.carrierOf(nextModel);
+    const capCheck = usageLimits.checkCarrierCap(nextCarrier, [...agents.values()], maxPerCarrierSetting(), a.id);
+    if (capCheck.capped) throw fail(429, capCheck.message);
+
+    const prevModel = a.model;
+    const switchedCarrier = carrier.carrierOf(prevModel) !== nextCarrier;
+    if (opts.model && nextModel !== prevModel) {
+      a.resumedFromModel = prevModel;
+      a.model = nextModel;
+      a.effort = effortFor(nextModel, cleanEffort(opts.effort !== undefined ? opts.effort : null, nextModel));
+      if (switchedCarrier) a.sessionId = isMuse(nextModel) ? museRun.newSessionId() : null;
+    }
+
+    const basePrompt = a.pausedPrompt || a.task || 'Continue where you left off.';
+    const prompt = switchedCarrier
+      ? `Continuing task paused by a usage limit on ${prevModel}. Original task:\n${basePrompt}`
+      : (a.sessionId ? 'The usage limit has reset. Please continue where you left off.' : basePrompt);
+
+    a.pausedReason = null;
+    a.pausedCarrier = null;
+    a.resumeAt = null;
+    a.pausedPrompt = null;
+    a.attention = '';
+
+    if (a.mode === 'headless') {
+      const argv = isMuse(a.model)
+        ? museRun.museArgs({ model: a.model, effort: a.effort, sessionId: a.sessionId, prompt, perms: permissions.of(ctx.settings) })
+        : isCodex(a.model)
+          ? codex.codexArgs(a, prompt, a.sessionId, permissions.of(ctx.settings))
+          : isAgy(a.model)
+            ? agyHeadlessArgs(a, prompt, a.sessionId)
+            : [...headlessArgs(a, a.sessionId ? ['--resume', a.sessionId] : []), ...positional(prompt)];
+      spawnRun(a, argv, fileSize(streamFile(a.id)));
+    } else {
+      const live = !switchedCarrier && a.tmuxSession && (await ctx.tmux.hasSession(a.tmuxSession).catch(() => false));
+      if (live) {
+        a.status = 'working';
+        emitUpdate(a);
+        if (isAgy(a.model)) {
+          const baseline = await ctx.tmux.capture(a.tmuxSession, 80).catch(() => null);
+          agyTurns.set(a.id, { baseline, seenChange: false, idlePolls: 0 });
+        }
+        await ctx.tmux.sendText(a.tmuxSession, prompt, isCodex(a.model) ? { enterDelayMs: CODEX_ENTER_DELAY_MS } : undefined);
+      } else {
+        if (a.tmuxSession) await ctx.tmux.kill(a.tmuxSession).catch(() => {});
+        a.status = 'starting';
+        await startHeaded(a, a.model, prompt);
+      }
+    }
+    const via = opts.model && nextModel !== prevModel ? ` on ${nextModel}` : '';
+    emitEvent('resumed', a, `Resumed ${a.name}${via}.`);
+    return clone(a);
+  }
+
+  // Resumes one paused agent by id/name, optionally on an owner-approved model.
+  async function resume(idOrName, opts = {}) {
+    return resumeAgent(must(idOrName), opts);
+  }
+
+  // Clears a carrier's limit and resumes all paused agents on that carrier (optionally on an explicit model).
+  async function resumeCarrier(carrierName, opts = {}) {
+    const c = String(carrierName || '').trim();
+    if (!usageLimits.KNOWN_CARRIERS.includes(c)) throw fail(400, `unknown carrier: ${c}`);
+    carrierLimits.delete(c);
+    saveLimits();
+    const paused = [...agents.values()].filter((a) => a.status === 'paused' && a.pausedCarrier === c);
+    const resumed = [];
+    const stillPaused = [];
+    for (const a of paused) {
+      try {
+        resumed.push(await resumeAgent(a, opts));
+      } catch (e) {
+        stillPaused.push({ id: a.id, name: a.name, reason: e.message });
+      }
+    }
+    return { carrier: c, resumed, stillPaused };
+  }
+
+  function saveQueue() {
+    store.writeJson(queueFile, { items: carrierQueue });
+    bus.emit('agents.queue', queueSnapshot());
+  }
+
+  function queueSnapshot() {
+    const perCarrier = {};
+    return carrierQueue.map((item) => {
+      const ahead = perCarrier[item.carrier] || 0;
+      perCarrier[item.carrier] = ahead + 1;
+      return {
+        id: item.id,
+        kind: item.kind,
+        carrier: item.carrier,
+        ahead,
+        agentId: item.agentId || null,
+        agentName: item.agentName || null,
+        projectName: item.projectName || item.project || null,
+        name: item.name || null,
+        mode: item.mode || null,
+        model: item.model || null,
+        preview: clip(item.kind === 'send' ? item.text : item.task, 140),
+        createdAt: item.createdAt,
+      };
+    });
+  }
+
+  function newQueueId() {
+    let id;
+    do {
+      id = `cq-${crypto.randomBytes(4).toString('hex')}`;
+    } while (carrierQueue.some((q) => q.id === id));
+    return id;
+  }
+
+  function enqueueItem(item) {
+    const ahead = carrierQueue.filter((q) => q.carrier === item.carrier).length;
+    carrierQueue.push(item);
+    saveQueue();
+    log(`carrier ${item.carrier}: queued ${item.kind} ${item.id} (${ahead} ahead)`);
+    return ahead;
+  }
+
+  function cancelQueued(id) {
+    const idx = carrierQueue.findIndex((q) => q.id === id);
+    if (idx < 0) throw fail(404, `no queued item "${id}"`);
+    const [removed] = carrierQueue.splice(idx, 1);
+    saveQueue();
+    log(`carrier ${removed.carrier}: cancelled queued ${removed.kind} ${removed.id}`);
+    return { ok: true, cancelled: removed.id, queue: queueSnapshot() };
+  }
+
+  // Drains queued starts and messages oldest-first whenever a carrier has a free slot.
+  async function drainCarrierQueue() {
+    if (drainingQueue || carrierQueue.length === 0) return;
+    drainingQueue = true;
+    try {
+      let progressed = true;
+      while (progressed && carrierQueue.length > 0) {
+        progressed = false;
+        const caps = maxPerCarrierSetting();
+        const nowT = nowMs();
+        for (let i = 0; i < carrierQueue.length; i += 1) {
+          const item = carrierQueue[i];
+          const lim = carrierLimits.get(item.carrier);
+          if (lim && Number.isFinite(lim.resetAt) && lim.resetAt > nowT) continue;
+          const excludeId = item.kind === 'send' ? item.agentId : null;
+          const capCheck = usageLimits.checkCarrierCap(item.carrier, [...agents.values()], caps, excludeId);
+          if (capCheck.capped) continue;
+
+          // Pull item out before dispatching so a slow start never dispatches it twice.
+          carrierQueue.splice(i, 1);
+          saveQueue();
+          progressed = true;
+
+          if (item.kind === 'send') {
+            const target = agents.get(item.agentId);
+            if (!target || target.status === 'stopped') {
+              log(`carrier ${item.carrier}: dropped queued send ${item.id} (agent gone or stopped)`);
+              break;
+            }
+            try {
+              await send(item.agentId, item.text, { _fromQueue: true });
+              log(`carrier ${item.carrier}: dispatched queued send ${item.id} to ${target.name}`);
+            } catch (e) {
+              log(`carrier ${item.carrier}: queued send ${item.id} to ${target.name} failed: ${e.message}`);
+            }
+          } else if (item.kind === 'start') {
+            try {
+              const started = await start({ ...(item.opts || {}), _fromQueue: true });
+              log(`carrier ${item.carrier}: dispatched queued start ${item.id} as ${started.name} [${started.id}]`);
+            } catch (e) {
+              log(`carrier ${item.carrier}: queued start ${item.id} failed: ${e.message}`);
+            }
+          }
+          break;
+        }
+      }
+    } finally {
+      drainingQueue = false;
+    }
+  }
+
+  // Current carrier limits, running counts vs caps, paused agents, and queued starts/messages.
+  function carrierLimitsStatus() {
+    const nowT = nowMs();
+    const limits = {};
+    for (const [c, lim] of carrierLimits) {
+      if (lim && Number.isFinite(lim.resetAt) && lim.resetAt > nowT) limits[c] = { ...lim };
+    }
+    const list = [...agents.values()];
+    const counts = usageLimits.countRunningByCarrier(list);
+    const caps = { ...usageLimits.DEFAULT_MAX_PER_CARRIER, ...maxPerCarrierSetting() };
+    const paused = list
+      .filter((a) => a.status === 'paused')
+      .map((a) => ({ id: a.id, name: a.name, model: a.model, carrier: a.pausedCarrier, resumeAt: a.resumeAt, reason: a.pausedReason }));
+    return { limits, counts, caps, paused, queue: queueSnapshot(), approvedFallbackModels: approvedFallbackSetting() };
+  }
+
+  // Checks if any carrier's usage limit has reached its reset time, resumes paused jobs, and drains any queued work.
+  async function tickLimits() {
+    const nowT = nowMs();
+    let changed = false;
+    for (const [c, lim] of [...carrierLimits]) {
+      if (lim && Number.isFinite(lim.resetAt) && nowT >= lim.resetAt) {
+        carrierLimits.delete(c);
+        changed = true;
+        log(`carrier ${c}: usage limit reset reached; resuming paused jobs`);
+      }
+    }
+    if (changed) saveLimits();
+    for (const a of [...agents.values()]) {
+      if (a.status !== 'paused' || a.pausedReason !== 'usage-limit') continue;
+      if (a.pausedCarrier && carrierLimits.has(a.pausedCarrier)) continue;
+      if (Number.isFinite(a.resumeAt) && nowT < a.resumeAt) continue;
+      try {
+        await resumeAgent(a, { reason: 'reset' });
+      } catch (e) {
+        if (e.status !== 429) log(`agent ${a.name}: auto-resume failed: ${e.message}`);
+      }
+    }
+    await drainCarrierQueue();
   }
 
   // Records a completed headless agy worker turn's token/turn usage into the local usage tracker.
@@ -576,7 +1003,7 @@ function create(ctx) {
         const stderr = stderrTail(a.id);
         const errText = (typeof r.error === 'string' && r.error.trim()) || text || stderr || `agy failed (${r.status || 'error'})`;
         recordAgyError(a, { payload: r, error: errText, stderr });
-        failRun(a, errText);
+        failRun(a, errText, { payload: r });
       } else {
         recordAgyTurn(a, { usage: r.usage || ev.usage, numTurns: r.num_turns });
         if (text) a.lastMessage = clip(text);
@@ -658,15 +1085,78 @@ function create(ctx) {
   }
 
   // Headed agents whose tmux session has gone become done.
-  async function tickHeaded() {
+  async function tickHeaded(checkLiveness) {
     for (const a of [...agents.values()]) {
-      if (a.mode !== 'headed' || !a.tmuxSession) continue;
-      if (a.status === 'done' || a.status === 'stopped' || a.status === 'starting') continue;
-      if (!(await ctx.tmux.hasSession(a.tmuxSession))) {
-        a.status = 'done';
-        a.attention = '';
-        emitUpdate(a);
-        emitEvent('exited', a, a.lastMessage);
+      if (a.mode !== 'headed' || !a.tmuxSession || a.shell) continue;
+      if (a.status === 'done' || a.status === 'stopped' || a.status === 'starting' || a.status === 'paused') continue;
+      const alive = await ctx.tmux.hasSession(a.tmuxSession);
+      if (!alive) {
+        if (checkLiveness) {
+          agyTurns.delete(a.id);
+          a.status = 'done';
+          a.attention = '';
+          emitUpdate(a);
+          emitEvent('exited', a, a.lastMessage);
+        }
+        continue;
+      }
+      if (a.status !== 'working' && a.status !== 'attention') continue;
+      const screen = await ctx.tmux.capture(a.tmuxSession, 80).catch(() => '');
+      if (!screen) continue;
+      // 1. Detect a usage-limit menu on screen: close it safely (never upgrade/credits) and pause carrier jobs.
+      const menu = parseChoice(screen);
+      if (usageLimits.isLimitMenu(menu, screen)) {
+        const lim = usageLimits.detectLimit(`${menu.question}\n${screen}`, nowMs()) || {
+          limited: true,
+          resetAt: nowMs() + UNKNOWN_RESET_MS,
+          resetEstimated: true,
+          reason: menu.question || 'usage limit reached',
+        };
+        await handleCarrierLimit(a, lim);
+        continue;
+      }
+      // 1b. An agent whose screen only waits on a background job (empty prompt, no foreground spinner) does not count against the carrier cap.
+      if (a.status === 'working') {
+        const bgWait = usageLimits.isBackgroundWaitScreen(screen);
+        if (bgWait !== !!a.backgroundOnly) {
+          a.backgroundOnly = bgWait;
+          emitUpdate(a);
+          if (bgWait) drainCarrierQueue().catch(() => {});
+        }
+      }
+      // 2. Headed agy has no Stop hook: detect when its idle '>' prompt returns after a turn and report 'finished'.
+      if (a.status === 'working' && isAgy(a.model)) {
+        const tailText = screen.split('\n').slice(-18).join('\n');
+        const agyLim = usageLimits.detectLimit(tailText, nowMs());
+        if (agyLim && !usageLimits.isAgyBusyScreen(screen)) {
+          await handleCarrierLimit(a, agyLim, { rawText: agyLim.reason });
+          continue;
+        }
+        let turn = agyTurns.get(a.id);
+        if (!turn) {
+          turn = { baseline: null, seenChange: true, idlePolls: 0 };
+          agyTurns.set(a.id, turn);
+        }
+        if (usageLimits.isAgyIdleScreen(screen)) {
+          if (turn.seenChange || turn.baseline === null || screen !== turn.baseline) {
+            turn.idlePolls += 1;
+            if (turn.idlePolls >= AGY_IDLE_POLLS) {
+              agyTurns.delete(a.id);
+              const reply = usageLimits.extractAgyLastReply(screen);
+              if (reply) a.lastMessage = clip(reply);
+              a.status = 'waiting';
+              a.attention = '';
+              a.backgroundOnly = false;
+              const reportText = a.lastMessage;
+              emitUpdate(a);
+              emitEvent('finished', a, reportText);
+              drainCarrierQueue().catch(() => {});
+            }
+          }
+        } else {
+          turn.seenChange = true;
+          turn.idlePolls = 0;
+        }
       }
     }
   }
@@ -674,10 +1164,13 @@ function create(ctx) {
   function tick() {
     if (busy) return;
     busy = true;
+    const t = ticks++;
     Promise.resolve()
       .then(async () => {
         tickHeadless();
-        if (ticks++ % RECONCILE_EVERY === 0) await tickHeaded();
+        await tickLimits();
+        if (t % RECONCILE_EVERY === 0) await tickHeaded(true);
+        else if (t % SCREEN_POLL_EVERY === 0) await tickHeaded(false);
       })
       .catch((e) => ctx.log(`agent check failed: ${e.message}`))
       .finally(() => {
@@ -755,6 +1248,7 @@ function create(ctx) {
     }
     // Hooks may already have moved the status while tmux started; only fill in a status that is still starting.
     if (agent.status === 'starting') agent.status = task ? 'working' : 'waiting';
+    if (agy && task) agyTurns.set(agent.id, { baseline: null, seenChange: false, idlePolls: 0 });
     emitUpdate(agent);
     // agy gets trustedWorkspaces via --settings (and does not emit Claude's SessionStart hook), so Claude's trust watcher only runs for claude.
     if (!agy && !cdx) watchTrust(agent).catch((e) => log(`trust watch failed: ${e.message}`));
@@ -907,6 +1401,51 @@ function create(ctx) {
     if (mode === 'headless' && !task) throw fail(400, 'a headless agent needs a task');
     // The owner chat is checked here too, before anything is made (a chat that does not exist is a 400).
     const owner = ownerFor(opts, project);
+    // Per-carrier concurrency cap: when at cap, queue the whole start (with task and options) instead of failing & losing it.
+    if (!opts._fromQueue && (mode === 'headless' || task)) {
+      const targetCarrier = carrier.carrierOf(model);
+      const capCheck = usageLimits.checkCarrierCap(targetCarrier, [...agents.values()], maxPerCarrierSetting());
+      if (capCheck.capped) {
+        const cleanOpts = {
+          project: project.path,
+          task,
+          mode,
+          model,
+          ...(opts.name ? { name: opts.name } : {}),
+          ...(opts.effort !== undefined ? { effort: opts.effort } : {}),
+          ...(opts.chat !== undefined ? { chat: opts.chat } : {}),
+          ...(opts.from ? { from: opts.from } : {}),
+        };
+        const qItem = {
+          id: newQueueId(),
+          kind: 'start',
+          carrier: targetCarrier,
+          project: project.name,
+          projectName: project.name,
+          name: opts.name || project.name,
+          mode,
+          model,
+          task,
+          opts: cleanOpts,
+          createdAt: now(),
+        };
+        const ahead = enqueueItem(qItem);
+        return {
+          id: qItem.id,
+          queued: true,
+          queueId: qItem.id,
+          ahead,
+          carrier: targetCarrier,
+          projectName: project.name,
+          name: qItem.name,
+          mode,
+          model,
+          status: 'queued',
+          task,
+          ...(opts.from === 'pm' && modelNote ? { modelNote } : {}),
+        };
+      }
+    }
     const name = pickName(project, opts.name);
     const id = newId();
     const stamp = now();
@@ -1006,15 +1545,41 @@ function create(ctx) {
   }
 
   // Sends text to a running headed agent (bracketed paste), or starts a headless follow-up run with --resume.
-  async function send(idOrName, text) {
+  async function send(idOrName, text, sendOpts = {}) {
     const a = must(idOrName);
     const message = String(text == null ? '' : text);
     if (!message.trim()) throw fail(400, 'message is empty');
+    // Enforce per-carrier cap when waking an idle/done/paused agent into working:
+    // - Short answers to a permission prompt or a question ALWAYS go through immediately.
+    // - Otherwise, if the carrier is at its cap, queue the message FIFO on the server so it is never lost.
+    if (!sendOpts._fromQueue && !a.shell && a.status !== 'working' && a.status !== 'starting' && !usageLimits.isShortAnswerToPrompt(a, message)) {
+      const targetCarrier = carrier.carrierOf(a.model);
+      const capCheck = usageLimits.checkCarrierCap(targetCarrier, [...agents.values()], maxPerCarrierSetting(), a.id);
+      if (capCheck.capped) {
+        if (a.mode === 'headed' && (!a.tmuxSession || !(await ctx.tmux.hasSession(a.tmuxSession)))) throw fail(400, 'agent is not running');
+        if (a.mode !== 'headed' && !a.sessionId) throw fail(400, 'agent has no session to continue');
+        const qItem = {
+          id: newQueueId(),
+          kind: 'send',
+          carrier: targetCarrier,
+          agentId: a.id,
+          agentName: a.name,
+          projectName: a.projectName,
+          text: message,
+          createdAt: now(),
+        };
+        const ahead = enqueueItem(qItem);
+        return { ...clone(a), queued: true, queueId: qItem.id, ahead, carrier: targetCarrier };
+      }
+    }
     if (a.mode === 'headed') {
       if (!a.tmuxSession || !(await ctx.tmux.hasSession(a.tmuxSession))) throw fail(400, 'agent is not running');
       const before = a.status;
+      const agyBaseline = isAgy(a.model) ? await ctx.tmux.capture(a.tmuxSession, 80).catch(() => null) : null;
       a.status = 'working';
       a.attention = '';
+      a.backgroundOnly = false;
+      if (isAgy(a.model)) agyTurns.set(a.id, { baseline: agyBaseline, seenChange: false, idlePolls: 0 });
       emitUpdate(a);
       try {
         // A Codex TUI has no input box tmux.js can read, and it treats Enter that follows text at once as part of a paste, so
@@ -1022,10 +1587,16 @@ function create(ctx) {
         await ctx.tmux.sendText(a.tmuxSession, message, isCodex(a.model) ? { enterDelayMs: CODEX_ENTER_DELAY_MS } : undefined);
       } catch (e) {
         if (e.unsent) {
-          // Enter never took the message: it sits in the agent's prompt box, so the owner has to send it from the tab.
+          // A message queued on an already-busy agent must NOT be reported as "needs permission".
+          if (before === 'working' && e.busy) {
+            log(`agent ${a.name}: message queued while busy (staying working, not attention)`);
+            return { ...clone(a), queued: true };
+          }
+          // Enter never took the message on an idle agent: it sits in the prompt box, so the owner has to send it from the tab.
           emitAttention(a, "Message not sent: it is still in the agent's prompt box. Press Enter in the agent's tab.");
         } else {
           a.status = before;
+          if (isAgy(a.model)) agyTurns.delete(a.id);
           emitUpdate(a);
         }
         throw fail(500, `could not send: ${e.message}`);
@@ -1133,10 +1704,14 @@ function create(ctx) {
     const num = Number(n);
     if (!Number.isInteger(num) || num < 1) throw fail(400, 'n must be an option number');
     const session = await runningSession(a);
-    const menu = session ? await screenChoice(session) : null;
+    const screen = session ? await ctx.tmux.capture(session, CHOICE_LINES).catch(() => '') : '';
+    const menu = screen ? parseChoice(screen) : null;
     if (!menu) throw fail(409, 'no choice is pending');
     const option = menu.options.find((o) => o.n === num);
     if (!option) throw fail(409, `option ${num} is not on the screen`);
+    if (usageLimits.isLimitMenu(menu, screen) && usageLimits.isForbiddenLimitOption(option.label)) {
+      throw fail(403, `refused: Anvil never chooses upgrade or credits options ("${option.label}")`);
+    }
     if (label !== undefined && label !== null && String(label).trim() !== option.label) {
       throw fail(409, 'that choice is gone; the screen changed');
     }
@@ -1197,7 +1772,9 @@ function create(ctx) {
     tails.delete(a.id);
     a.status = 'stopped';
     a.attention = '';
+    a.backgroundOnly = false;
     emitUpdate(a);
+    drainCarrierQueue().catch(() => {});
     return clone(a);
   }
 
@@ -1355,6 +1932,7 @@ function create(ctx) {
     if (event === 'UserPromptSubmit') {
       a.status = 'working';
       a.attention = '';
+      a.backgroundOnly = false;
       emitUpdate(a);
     } else if (event === 'Stop') {
       const said = typeof data.last_assistant_message === 'string' ? data.last_assistant_message.trim() : '';
@@ -1364,6 +1942,7 @@ function create(ctx) {
       if (!msg && isCodex(a.model)) msg = codex.lastRolloutText(data.transcript_path, config.codexHome);
       a.status = 'waiting';
       a.attention = '';
+      a.backgroundOnly = false;
       if (msg) a.lastMessage = clip(msg);
       emitUpdate(a);
       emitEvent('finished', a, a.lastMessage);
@@ -1388,14 +1967,17 @@ function create(ctx) {
       emitUpdate(a);
     } else if (event === 'Notification') {
       const msg = String(data.message || '');
+      if (data.notification_type !== 'permission_prompt' && /\bqueued\b/i.test(msg)) return;
       if (data.notification_type === 'permission_prompt' || msg.toLowerCase().includes('permission')) {
         emitAttention(a, clip(msg), msg);
       }
     } else if (event === 'SessionEnd') {
       a.status = 'done';
       a.attention = '';
+      a.backgroundOnly = false;
       emitUpdate(a);
       emitEvent('exited', a, a.lastMessage);
+      drainCarrierQueue().catch(() => {});
     }
   }
 
@@ -1422,7 +2004,11 @@ function create(ctx) {
   timer = setInterval(tick, TICK_MS);
   timer.unref();
 
-  return { list, get, hookToken, hookAgentFor, start, openShell, send, setEffort, setChat, stop, remove, read, promote, show, handleHook, reconcile, close, choice, choose, cancelChoice, migrateChats };
+  return {
+    list, get, hookToken, hookAgentFor, start, openShell, send, setEffort, setChat,
+    stop, remove, read, promote, show, handleHook, reconcile, close, choice, choose, cancelChoice, migrateChats,
+    resume, resumeCarrier, carrierLimits: carrierLimitsStatus, carrierQueue: queueSnapshot, cancelQueued, drainCarrierQueue, tickLimits,
+  };
 }
 
 /**

@@ -24,7 +24,7 @@ const AGENT_ONE = {
 const AGENT_TWO = {
   id: 'a-222222', name: 'anvil-2', projectName: 'anvil', mode: 'headless', status: 'done',
   task: 'Check', attention: '', lastMessage: 'Did: fix',
-  chat: 'doc-city', chatSource: 'migrated-started-in', chatTitle: 'Demo City', chatConfirmed: false,
+  chat: 'doc-city', chatSource: 'migrated-started-in', chatTitle: 'Harbor Demo', chatConfirmed: false,
 };
 const AGENT_NEW = {
   id: 'a-333333', name: 'anvil-3', projectName: 'anvil', mode: 'headless', status: 'working',
@@ -356,7 +356,7 @@ function route(method, pathname, query, body) {
   if (method === 'POST' && pathname === '/api/agents/anvil-2/show') return { status: 200, json: { ok: true } };
   if (method === 'POST' && /^\/api\/agents\/[^/]+\/chat$/.test(pathname)) {
     if (body.chat === 'no such doc') return { status: 400, json: { error: 'no doc "no such doc"' } };
-    const title = body.chat === 'pm' ? 'PM tab' : 'Demo City';
+    const title = body.chat === 'pm' ? 'PM tab' : 'Harbor Demo';
     return { status: 200, json: { ...AGENT_TWO, chat: body.chat === 'pm' ? null : 'doc-city', chatSource: 'explicit', chatTitle: title, chatConfirmed: true } };
   }
   if (method === 'POST' && pathname === '/api/projects/chat') {
@@ -485,20 +485,20 @@ const STUDIO_TOOLS = [
   'web_set_page_css', 'web_set_style', 'web_set_text', 'web_set_title',
 ].map((name) => `studio_${name}`);
 
-test('the server offers exactly the fifty-six Anvil tools, plus the sixty-seven Studio tools', async () => {
+test('the server offers exactly the Anvil tools, plus the sixty-seven Studio tools', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).filter((n) => n.startsWith('studio_')).sort(), [...STUDIO_TOOLS].sort());
   assert.deepEqual(
     tools.map((t) => t.name).filter((n) => !n.startsWith('studio_')).sort(),
     [
-      'add_todo', 'archive_project', 'create_project', 'desktop_click', 'desktop_double_click', 'desktop_key',
+      'add_todo', 'archive_project', 'carrier_limits', 'clear_questions', 'create_project', 'desktop_click', 'desktop_double_click', 'desktop_key',
       'desktop_move', 'desktop_open', 'desktop_save_clipboard', 'desktop_screenshot', 'desktop_scroll', 'desktop_type',
       'doc_add_block', 'doc_add_image', 'doc_add_video', 'doc_comment', 'doc_create', 'doc_import_markdown', 'doc_link_folder', 'doc_list', 'doc_move', 'doc_open', 'doc_read', 'doc_remove_block', 'doc_tick',
       'doc_update_block',
       'guest_add_note', 'guest_list_pages', 'guest_read_page', 'guest_reply',
       'iteration_view_list', 'iteration_view_remove', 'iteration_view_set', 'iteration_view_show',
-      'list_agents', 'list_projects', 'memory_list', 'memory_read', 'memory_save', 'needs_attention', 'pin_message', 'project_brief', 'project_todos', 'read_agent',
-      'secret_box', 'secret_copy', 'send_file', 'send_to_agent', 'set_agent_chat', 'set_agent_effort', 'set_owner_name', 'set_pm_model', 'set_project_chat', 'show_agent', 'show_image', 'start_agent', 'stop_agent', 'update_todo',
+      'list_agents', 'list_projects', 'memory_list', 'memory_read', 'memory_save', 'needs_attention', 'pin_message', 'project_brief', 'project_todos', 'read_agent', 'request_screen_recording', 'resume_agent',
+      'secret_box', 'secret_copy', 'send_file', 'send_to_agent', 'set_agent_chat', 'set_agent_effort', 'set_owner_name', 'set_pm_model', 'set_project_chat', 'show_agent', 'show_image', 'start_agent', 'stop_agent', 'stop_screen_recording', 'update_todo',
     ].sort(),
   );
 });
@@ -1111,7 +1111,7 @@ test('list_agents with a project: GET /api/agents?project=', async () => {
   assert.equal(last().query, '?project=anvil');
   assert.equal(r.text,
     '- anvil-1 [a-111111] in anvil, headed, attention, chat: PM tab: Claude needs your permission to use Bash\n'
-    + '- anvil-2 [a-222222] in anvil, headless, done, chat: Demo City (guessed): Did: fix');
+    + '- anvil-2 [a-222222] in anvil, headless, done, chat: Harbor Demo (guessed): Did: fix');
 });
 
 test('list_agents without a project: GET /api/agents with no query', async () => {
@@ -1534,14 +1534,14 @@ test('start_agent: an effort is sent to POST /api/agents, and the reply names it
 });
 
 test('start_agent: a chat is passed on, and the call says it came from the PM', async () => {
-  const r = await call('start_agent', { project: 'anvil', task: 'Look', chat: 'Demo City' });
-  assert.deepEqual(last().body, { project: 'anvil', task: 'Look', chat: 'Demo City', from: 'pm' });
+  const r = await call('start_agent', { project: 'anvil', task: 'Look', chat: 'Harbor Demo' });
+  assert.deepEqual(last().body, { project: 'anvil', task: 'Look', chat: 'Harbor Demo', from: 'pm' });
   assert.equal(r.isError, false);
 });
 
 test('show_image: a doc is passed on when given, and left out when not', async () => {
-  await call('show_image', { path: '/home/user/shot.png', doc: 'Demo City' });
-  assert.deepEqual(last().body, { path: '/home/user/shot.png', caption: '', doc: 'Demo City' });
+  await call('show_image', { path: '/home/user/shot.png', doc: 'Harbor Demo' });
+  assert.deepEqual(last().body, { path: '/home/user/shot.png', caption: '', doc: 'Harbor Demo' });
   await call('send_file', { path: '/home/user/build.log', doc: 'pm' });
   assert.deepEqual(last().body, { path: '/home/user/build.log', caption: '', doc: 'pm' });
   await call('show_image', { path: '/home/user/shot.png' });
@@ -1565,12 +1565,12 @@ test('start_agent: the schema takes all five efforts', async () => {
 });
 
 test('set_agent_chat: POST /api/agents/:id/chat with {chat}; the reply says where its reports go now', async () => {
-  const r = await call('set_agent_chat', { agent: 'anvil-2', chat: 'Demo City' });
+  const r = await call('set_agent_chat', { agent: 'anvil-2', chat: 'Harbor Demo' });
   assert.equal(last().method, 'POST');
   assert.equal(last().path, '/api/agents/anvil-2/chat');
-  assert.deepEqual(last().body, { chat: 'Demo City' });
+  assert.deepEqual(last().body, { chat: 'Harbor Demo' });
   assert.equal(r.isError, false);
-  assert.equal(r.text, "anvil-2's reports, pictures and files now go to Demo City.");
+  assert.equal(r.text, "anvil-2's reports, pictures and files now go to Harbor Demo.");
 });
 
 test('set_agent_chat: "pm" is the PM tab, and a chat that does not exist is an error with the backend message', async () => {
@@ -1593,12 +1593,12 @@ test('set_agent_chat and set_project_chat: the schema asks for the agent or proj
 });
 
 test('set_project_chat: POST /api/projects/chat with {project, chat}; the reply names the default', async () => {
-  const r = await call('set_project_chat', { project: 'anvil', chat: 'Demo City' });
+  const r = await call('set_project_chat', { project: 'anvil', chat: 'Harbor Demo' });
   assert.equal(last().method, 'POST');
   assert.equal(last().path, '/api/projects/chat');
-  assert.deepEqual(last().body, { project: 'anvil', chat: 'Demo City' });
+  assert.deepEqual(last().body, { project: 'anvil', chat: 'Harbor Demo' });
   assert.equal(r.isError, false);
-  assert.equal(r.text, 'Agents started in anvil with no chat of their own now go to "Demo City".');
+  assert.equal(r.text, 'Agents started in anvil with no chat of their own now go to "Harbor Demo".');
   const tab = await call('set_project_chat', { project: 'anvil', chat: 'pm' });
   assert.equal(tab.text, 'Agents started in anvil with no chat of their own now go to the PM tab.');
   const bad = await call('set_project_chat', { project: 'anvil', chat: 'no such doc' });

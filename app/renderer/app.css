@@ -793,3 +793,20 @@ div.proj { cursor: pointer; }
   .desk-brand .desk-label { display: none; }
 }
 
+/* Carrier-cap queue section inside the Agents drawer (#agent-list). */
+.queue-box { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; padding: 8px; border: 1px solid var(--line-2); border-radius: var(--radius); background: var(--card); }
+.queue-head { font-size: .68rem; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--amber); }
+.queue-row { display: flex; flex-direction: column; gap: 3px; padding: 6px 7px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.queue-row-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.queue-who { font-size: .74rem; font-weight: 600; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-preview { font-size: .7rem; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-cancel { flex: none; padding: 2px 7px; border: 1px solid var(--line-2); border-radius: 999px; background: transparent; color: var(--dim); font-size: .64rem; font-weight: 600; cursor: pointer; }
+.queue-cancel:hover { background: var(--card-hi); color: var(--text); }
+
+/* Settings: compact per-carrier "Agents at once" grid (settings.js). */
+.cap-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cap-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); font-size: .78rem; }
+.cap-label { color: var(--text); font-weight: 500; white-space: nowrap; }
+.cap-item .input { width: 64px; text-align: center; padding: 4px 6px; }
+@media (max-width: 600px) { .cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+

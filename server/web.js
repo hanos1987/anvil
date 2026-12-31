@@ -44,6 +44,9 @@ const RAW_PATHS = [RAW_FILE_RE, DOC_ASSET_RAW_RE, FOLDER_RAW_RE, STUDIO_IMG_RE, 
 // A Studio media upload is the raw file, up to 50 MB (the backend's limit too). Only this path and POST get it.
 const STUDIO_UPLOAD_BYTES = 50 * 1024 * 1024;
 const STUDIO_UPLOAD_PATH = '/api/studio/upload';
+// Screen recording chunks: up to 4 MB per chunk so each upload stays small behind proxies.
+const RECORDING_CHUNK_BYTES = 4 * 1024 * 1024;
+const RECORDING_CHUNK_RE = /^\/api\/recordings\/[^/]+\/chunk$/;
 // Image mode's answer and commit carry layer PNGs as base64 in JSON: up to 64 MB (the backend's limit too).
 const STUDIO_IMAGE_BYTES = 64 * 1024 * 1024;
 const STUDIO_IMAGE_PATHS = ['/api/studio/image/answer', '/api/studio/image/commit'];
@@ -679,6 +682,7 @@ async function relayApi(app, kind, req, res) {
   if (req.method === 'POST' && VIDEO_PATH_RE.test(urlPath)) limit = VIDEO_BODY_BYTES;
   if (req.method === 'POST' && ORIGINAL_PATH_RE.test(urlPath)) limit = ORIGINAL_BODY_BYTES;
   if (req.method === 'POST' && urlPath === STUDIO_UPLOAD_PATH) limit = STUDIO_UPLOAD_BYTES;
+  if (req.method === 'POST' && RECORDING_CHUNK_RE.test(urlPath)) limit = RECORDING_CHUNK_BYTES;
   if (req.method === 'POST' && STUDIO_IMAGE_PATHS.includes(urlPath)) limit = STUDIO_IMAGE_BYTES;
   let body;
   try {

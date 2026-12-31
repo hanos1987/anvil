@@ -63,7 +63,8 @@ function isLimitError(text) {
 
 /**
  * The time (ms since epoch) a limit message says the limit resets, or null. Reads "|<epoch seconds>" (Claude's old text), "resets
- * at <ISO time>", and "in N hours/minutes" (also "N hours M minutes"). A time in the past or more than 8 days away is ignored.
+ * at <ISO time>", "in/after N hours/minutes/seconds" (also "2h15m"), and local clock times like "resets 4pm" or "try again at 4:30 PM".
+ * A time in the past or more than 8 days away is ignored.
  */
 function parseResetAt(text, nowMs) {
   const s = String(text || '');
@@ -75,10 +76,34 @@ function parseResetAt(text, nowMs) {
     const t = ok(Date.parse(m[1]));
     if (t) return t;
   }
-  for (const hit of s.matchAll(/\bin (?:(\d+) ?(?:days?|d)\b)?[ ,and]*(?:(\d+) ?(?:hours?|hrs?|h)\b)?[ ,and]*(?:(\d+) ?(?:minutes?|mins?|m)\b)?/gi)) {
-    if (!hit[1] && !hit[2] && !hit[3]) continue;
-    const ms = ((Number(hit[1] || 0) * 24 + Number(hit[2] || 0)) * 60 + Number(hit[3] || 0)) * 60000;
-    return ok(nowMs + ms);
+  for (const hit of s.matchAll(/\b(?:in|after)\s+(?:(\d+)\s*(?:days?|d)\b)?[ ,and]*(?:(\d+)\s*(?:hours?|hrs?|h)\b)?[ ,and]*(?:(\d+)\s*(?:minutes?|mins?|m)\b)?[ ,and]*(?:(\d+)\s*(?:seconds?|secs?|s)\b)?/gi)) {
+    if (!hit[1] && !hit[2] && !hit[3] && !hit[4]) continue;
+    const ms = (((Number(hit[1] || 0) * 24 + Number(hit[2] || 0)) * 60 + Number(hit[3] || 0)) * 60 + Number(hit[4] || 0)) * 1000;
+    const t = ok(nowMs + ms);
+    if (t) return t;
+  }
+  // Compact duration like "after 2h15m" or "in 1h30m20s" where units have no space between them.
+  m = s.match(/\b(?:in|after)\s+(\d+)h(\d+)m(?:(\d+)s)?\b/i);
+  if (m) {
+    const ms = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0)) * 1000;
+    const t = ok(nowMs + ms);
+    if (t) return t;
+  }
+  // Local clock time like "resets 4pm", "resets at 4:30 PM", "try again at 16:00".
+  m = s.match(/\b(?:resets?|try again|available|back)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/i);
+  if (m && (m[2] !== undefined || m[3] !== undefined)) {
+    let hour = Number(m[1]);
+    const min = Number(m[2] || 0);
+    const ap = m[3] ? m[3].toLowerCase() : null;
+    if (ap === 'pm' && hour >= 1 && hour <= 11) hour += 12;
+    else if (ap === 'am' && hour === 12) hour = 0;
+    if (hour >= 0 && hour <= 23 && min >= 0 && min <= 59) {
+      const d = new Date(nowMs);
+      d.setHours(hour, min, 0, 0);
+      if (d.getTime() <= nowMs) d.setDate(d.getDate() + 1);
+      const t = ok(d.getTime());
+      if (t) return t;
+    }
   }
   return null;
 }

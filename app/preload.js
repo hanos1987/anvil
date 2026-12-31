@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('anvil', {
   openPath: (p) => ipcRenderer.invoke('anvil:open-path', p),
   // Opens a web address in the default browser. Resolves true when it was sent; main refuses anything but http and https.
   openExternal: (url) => ipcRenderer.invoke('anvil:open-external', url),
+  // Media source id of the Anvil desktop window itself, for the built-in screen recorder.
+  screenSourceId: () => ipcRenderer.invoke('anvil:screen-source-id'),
   setToggleShortcut: (acc) => ipcRenderer.invoke('anvil:set-shortcut', acc),
   onVoiceToggle: (cb) => {
     ipcRenderer.on('anvil:voice-toggle', () => cb());

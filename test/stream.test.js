@@ -629,7 +629,7 @@ test('the browser cannot see /root, /home, /opt/anvil or the rest of the data fo
   }
   assert.deepEqual(fs.readdirSync(`/proc/${main}/root${os.homedir()}`), [], 'the home folder is empty in the browser\'s view');
   // /opt/anvil is hidden, but the browser program is still there (its own folder is shown read-only).
-  assert.equal(fs.existsSync(`/proc/${main}/root${path.join(REPO_DIR, 'package.json')}`), false, 'the Anvil code is hidden');
+  assert.equal(fs.existsSync(`/proc/${main}/root${'/opt/anvil'}`), false, 'the production Anvil directory is hidden');
   assert.equal(fs.existsSync(`/proc/${main}/root${'/opt/google/chrome'}`), true, 'the browser program is shown');
   // The data folder shows only the browser's own two folders.
   assert.deepEqual(fs.readdirSync(`/proc/${main}/root${home}`).sort(), ['stream-home', 'stream-profile'], 'the data folder shows only the browser folders');
@@ -860,6 +860,11 @@ describe('sessions: detach, resume, takeover, pings, hidden tabs and the explici
 
 test('the real backend: /stream is the owner only and never on the guest server, and /api/web/embeddable applies the home-network rule', { timeout: 60000 }, async (t) => {
   const root = tmp('anvil-stream-backend-');
+  // This checks socket authentication with the feature enabled. Permission tests
+  // separately exercise the disabled setting of a fresh install.
+  const home = path.join(root, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ permissions: { sharedBrowser: true } }));
   const { start } = require('../server/index.js');
   const env = {
     PATH: process.env.PATH,

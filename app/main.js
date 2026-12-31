@@ -364,6 +364,18 @@ ipcMain.handle('anvil:open-external', async (e, url) => {
   try { await shell.openExternal(url); return true; } catch { return false; }
 });
 
+// Returns the Electron media source id of the Anvil main window so the desktop screen recorder captures Anvil itself.
+// Only the app's own page may ask.
+ipcMain.handle('anvil:screen-source-id', (e) => {
+  if (!fromAppPage(e)) return null;
+  if (!win || win.isDestroyed()) return null;
+  try {
+    return typeof win.getMediaSourceId === 'function' ? win.getMediaSourceId() : null;
+  } catch {
+    return null;
+  }
+});
+
 // Global "talk" shortcut. The renderer sends the accelerator from settings; returns true if registered.
 ipcMain.handle('anvil:set-shortcut', (e, acc) => {
   if (!fromAppPage(e)) return false;

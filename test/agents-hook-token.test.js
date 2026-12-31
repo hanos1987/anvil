@@ -97,6 +97,15 @@ before(async () => {
     assert.equal(r.status, 200);
     S.ids.push(r.body.id);
   }
+  // Their fake initial SessionStart and stream records must finish before the
+  // authentication checks inject a different SessionStart for the same agent.
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    const rows = (await call('GET', '/api/agents')).body;
+    if (S.ids.every(id => rows.some(row => row.id === id && row.status === 'done'))) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.fail('the fake agent runs did not finish');
 });
 
 after(async () => {

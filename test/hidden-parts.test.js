@@ -13,7 +13,7 @@ const read = (name) => fs.readFileSync(path.join(__dirname, '..', 'app', 'render
 
 /**
  * Opens the Settings dialog on index.html with these settings and this usage snapshot. Returns the words of its fields, the
- * "Usage strip shows" switches as { label: checkbox }, and save(), which gives the patch the dialog sends.
+ * "Usage button alerts" switches as { label: checkbox }, and save(), which gives the patch the dialog sends.
  */
 async function settingsDialog({ pm = {}, ui = {}, usage } = {}) {
   const { window, document } = parseHTML(read('index.html'));
@@ -34,13 +34,14 @@ async function settingsDialog({ pm = {}, ui = {}, usage } = {}) {
   Object.assign(A, {
     state: { settings: { pm, ui, agents: {}, voice: {} }, projects: [], usage },
     on() {}, emit() {}, toast() {}, get: async () => ({}), voice: {},
+    modelPicker: { attach: node => ({ node }), saved: () => null, variant: () => false },
     put: async (url, body) => { sent.push(body); return null; },
   });
   load('settings.js');
   await A.settings.open();
   const modal = document.querySelector('.modal.wide');
   const labels = [...modal.querySelectorAll('.field-label')].map((e) => e.textContent);
-  const strip = [...modal.querySelectorAll('.field')].find((f) => f.querySelector('.field-label').textContent === 'Usage strip shows');
+  const strip = [...modal.querySelectorAll('.field')].find((f) => f.querySelector('.field-label').textContent === 'Usage button alerts');
   const switches = Object.fromEntries([...strip.querySelectorAll('.switch-row')].map((r) => [r.querySelector('.switch-text > span').textContent, r.querySelector('input')]));
   const save = async () => {
     [...modal.querySelectorAll('.modal-actions button')].find((b) => b.textContent === 'Save').click();
@@ -92,8 +93,8 @@ test('a usage switch that is not listed keeps its saved value, and with none of 
   assert.deepEqual((await none.save()).ui.usageProviders, [], 'the strip then shows the usual ones');
 });
 
-/** The provider ids and texts of the usage strip's items, drawn from these providers with these settings. */
-function strip(providers, ui = {}) {
+/** Draw the usage panel from these readings with the same controls as the app. */
+function panel(providers, ui = {}) {
   const { document } = parseHTML(read('index.html'));
   const window = { A: {}, anvil: {}, matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} };
   const ready = [];
@@ -102,15 +103,17 @@ function strip(providers, ui = {}) {
   for (const name of ['util.js', 'settings.js', 'usage.js']) new Function('window', 'document', 'setInterval', read(name))(window, document, () => 0);
   window.A.state = { settings: { ui }, usage: { providers } };
   for (const fn of ready) fn();
-  return [...document.querySelectorAll('#usage-strip .usage-seg')].map((e) => [e.dataset.provider, e.textContent]);
+  window.A.usage.setOpen(true);
+  return document.querySelector('#usage-detail').textContent;
 }
 
-test('the usage strip has no item for RunPod or ElevenLabs without a key, ticked or not', () => {
-  const codex = { id: 'codex', name: 'Codex', state: 'ok', windows: [{ label: '7d', percent: 40, resetsAt: null, severity: null }] };
+test('the usage panel lists available readings for keyed carriers', () => {
+  const codex = { id: 'codex', name: 'Codex', state: 'ok', windows: [{ label: '7d', percent: 31 }] };
   const runpod = { id: 'runpod', name: 'RunPod', state: 'ok', windows: [], money: { balance: 12.4, currency: 'USD' } };
-  assert.deepEqual(strip([codex], { usageProviders: ['codex', 'runpod', 'elevenlabs'] }).map(([id]) => id), ['codex']);
-  assert.deepEqual(strip([codex]).map(([id]) => id), ['codex'], 'the usual ones');
-  assert.deepEqual(strip([codex, runpod]).at(-1), ['runpod', 'RP $12']);
+  const withoutKey = panel([codex], { usageProviders: ['codex', 'runpod', 'elevenlabs'] });
+  assert.match(withoutKey, /Codex/);
+  assert.doesNotMatch(withoutKey, /RunPod|ElevenLabs/);
+  assert.match(panel([codex, runpod]), /RunPod\$12\.40 left/);
 });
 
 test('a doc has the Export button only where the server has the wrappit command', () => {

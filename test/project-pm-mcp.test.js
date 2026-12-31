@@ -14,17 +14,17 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 
 const BIN = path.join(__dirname, '..', 'bin', 'anvil-mcp');
 const PROMPTS = path.join(__dirname, '..', 'server', 'prompts');
-const PPM_TOKEN = 'demo-city-pm-token';
+const PPM_TOKEN = 'harbor-demo-pm-token';
 const MAIN_TOKEN = 'main-pm-token';
-const PROJECT_ENV = { ANVIL_PM_ROLE: 'project', ANVIL_PM_PROJECT: 'demo-city' };
+const PROJECT_ENV = { ANVIL_PM_ROLE: 'project', ANVIL_PM_PROJECT: 'harbor-demo' };
 
 const DOC_TOOLS = [
   'doc_add_block', 'doc_add_image', 'doc_add_video', 'doc_comment', 'doc_create', 'doc_import_markdown', 'doc_link_folder',
   'doc_list', 'doc_move', 'doc_open', 'doc_read', 'doc_remove_block', 'doc_tick', 'doc_update_block',
 ];
-// The whole project PM set: 13 named tools and every doc tool.
+// The whole project PM set: 14 named tools and every doc tool.
 const PROJECT_SET = [
-  'list_agents', 'needs_attention', 'pin_message', 'read_agent', 'report_up', 'send_file', 'send_to_agent', 'set_agent_chat',
+  'clear_questions', 'list_agents', 'needs_attention', 'pin_message', 'read_agent', 'report_up', 'send_file', 'send_to_agent', 'set_agent_chat',
   'set_agent_effort', 'set_state_card', 'show_image', 'start_agent', 'stop_agent', ...DOC_TOOLS,
 ].sort();
 
@@ -47,7 +47,7 @@ function route(method, pathname, search, body) {
   }
   if (method === 'GET' && pathname === '/api/ppm/state') {
     const project = new URLSearchParams(search).get('project');
-    const text = project === 'Empty Project' ? '' : 'Demo City is the 3D game.\nOne agent is running.';
+    const text = project === 'Empty Project' ? '' : 'Harbor Demo is the 3D game.\nOne agent is running.';
     return { status: 200, json: { project, text } };
   }
   return { status: 404, json: { error: `no route ${method} ${pathname}` } };
@@ -133,7 +133,7 @@ after(async () => {
 test('a project PM (ANVIL_PM_ROLE=project) is offered exactly the project set, with report_up and set_state_card', async () => {
   const names = await withServer(PROJECT_ENV, PPM_TOKEN, toolNames);
   assert.deepEqual(names, PROJECT_SET);
-  assert.equal(names.length, 27);
+  assert.equal(names.length, 28);
   assert.ok(names.includes('report_up'));
   assert.ok(names.includes('set_state_card'));
 });
@@ -152,15 +152,15 @@ test('a project PM is offered every doc tool, and none of the desktop, secret, g
 test('a project PM that calls ask_project_pm is refused, and the backend is not called', async () => {
   await withServer(PROJECT_ENV, PPM_TOKEN, async (client) => {
     const count = requests.length;
-    assert.equal(await refused(client, 'ask_project_pm', { project: 'demo-city', question: 'What is open?' }), true);
+    assert.equal(await refused(client, 'ask_project_pm', { project: 'harbor-demo', question: 'What is open?' }), true);
     assert.equal(requests.length, count, 'the backend must not be called');
   });
 });
 
-test('the main PM with ANVIL_PM_PROJECTS unset is offered the same 58 tools as before (with set_owner_name) and the 76 Studio tools, without ask_project_pm or project_state', async () => {
+test('the main PM with ANVIL_PM_PROJECTS unset is offered the 63 Anvil tools and the 76 Studio tools, without ask_project_pm or project_state', async () => {
   await withServer({}, MAIN_TOKEN, async (client) => {
     const names = await toolNames(client);
-    assert.equal(names.length, 134);
+    assert.equal(names.length, 139);
     assert.equal(names.filter((n) => n.startsWith('studio_')).length, 76);
     assert.ok(names.includes('iteration_view_set'));
     assert.ok(names.includes('set_project_chat'));
@@ -177,7 +177,7 @@ test('the main PM with ANVIL_PM_PROJECTS unset is offered the same 58 tools as b
 test('the main PM with ANVIL_PM_PROJECTS=1 is also offered ask_project_pm and project_state', async () => {
   await withServer({ ANVIL_PM_PROJECTS: '1' }, MAIN_TOKEN, async (client) => {
     const names = await toolNames(client);
-    assert.equal(names.length, 136);
+    assert.equal(names.length, 141);
     assert.ok(names.includes('ask_project_pm'));
     assert.ok(names.includes('project_state'));
     assert.ok(!names.includes('report_up'));
@@ -226,12 +226,12 @@ test('report_up: a backend refusal comes back as an isError result with its mess
 
 test('set_state_card: POST /api/ppm/state with the text; a card over 3000 characters is refused before the backend', async () => {
   await withServer(PROJECT_ENV, PPM_TOKEN, async (client) => {
-    const r = await callOn(client, 'set_state_card', { text: 'Demo City is the 3D game.\nTwo agents are running.' });
+    const r = await callOn(client, 'set_state_card', { text: 'Harbor Demo is the 3D game.\nTwo agents are running.' });
     assert.equal(r.isError, false);
     assert.equal(r.text, 'State card saved.');
     assert.equal(last().path, '/api/ppm/state');
     assert.equal(last().auth, `Bearer ${PPM_TOKEN}`);
-    assert.deepEqual(last().body, { text: 'Demo City is the 3D game.\nTwo agents are running.' });
+    assert.deepEqual(last().body, { text: 'Harbor Demo is the 3D game.\nTwo agents are running.' });
     const count = requests.length;
     assert.equal(await refused(client, 'set_state_card', { text: 'x'.repeat(3001) }), true);
     assert.equal(requests.length, count, 'the backend must not be called');
@@ -240,14 +240,14 @@ test('set_state_card: POST /api/ppm/state with the text; a card over 3000 charac
 
 test('ask_project_pm (main PM): POST /api/ppm/ask with the project and question; the reply is the answer text', async () => {
   await withServer({ ANVIL_PM_PROJECTS: '1' }, MAIN_TOKEN, async (client) => {
-    const r = await callOn(client, 'ask_project_pm', { project: 'demo-city', question: 'What is open?' });
+    const r = await callOn(client, 'ask_project_pm', { project: 'harbor-demo', question: 'What is open?' });
     assert.equal(r.isError, false);
     assert.equal(r.text, 'Two agents are running. You asked: What is open?');
     const req = last();
     assert.equal(req.method, 'POST');
     assert.equal(req.path, '/api/ppm/ask');
     assert.equal(req.auth, `Bearer ${MAIN_TOKEN}`);
-    assert.deepEqual(req.body, { project: 'demo-city', question: 'What is open?' });
+    assert.deepEqual(req.body, { project: 'harbor-demo', question: 'What is open?' });
   });
 });
 
@@ -264,13 +264,13 @@ test('ask_project_pm: an error in the reply, or a refused project, comes back as
 
 test('project_state (main PM): GET /api/ppm/state with the project name URL-encoded; the card text is returned', async () => {
   await withServer({ ANVIL_PM_PROJECTS: '1' }, MAIN_TOKEN, async (client) => {
-    const r = await callOn(client, 'project_state', { project: 'Demo City' });
+    const r = await callOn(client, 'project_state', { project: 'Harbor Demo' });
     assert.equal(r.isError, false);
-    assert.equal(r.text, 'Demo City is the 3D game.\nOne agent is running.');
+    assert.equal(r.text, 'Harbor Demo is the 3D game.\nOne agent is running.');
     const req = last();
     assert.equal(req.method, 'GET');
     assert.equal(req.path, '/api/ppm/state');
-    assert.equal(req.query, '?project=Demo%20City');
+    assert.equal(req.query, '?project=Harbor%20Demo');
     assert.equal(req.auth, `Bearer ${MAIN_TOKEN}`);
     const empty = await callOn(client, 'project_state', { project: 'Empty Project' });
     assert.equal(empty.text, 'No state card yet.');

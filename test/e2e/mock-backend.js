@@ -13,6 +13,8 @@ const { WebSocketServer } = require('ws');
 const pty = require('node-pty');
 // The shared docs run the real server modules (docs.js, and the store it saves with). The wrappit stub stands in for the CLI.
 const docsModule = require('../../server/docs');
+const recordingsModule = require('../../server/recordings');
+const questionsModule = require('../../server/questions');
 const chatOwner = require('../../server/chat-owner');
 // The Studio modes run the real server module too (server/studio/routes.mjs, loaded with import()), and the view check of
 // server/presence.js for a studio view.
@@ -348,7 +350,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   let wss = null;
 
   const openTodos = (p) => (state.todos[p.path] || []).filter((x) => x.state === 'open');
-  // The Demo City pilot as the settings say it (chat-owner.js pilotFrom): null while pm.projectPms is off.
+  // The Harbor Demo pilot as the settings say it (chat-owner.js pilotFrom): null while pm.projectPms is off.
   const pilot = () => chatOwner.pilotFrom(state.settings);
   const projectView = (p) => ({ ...p, agents: state.agents.filter((a) => a.projectPath === p.path).length, todos: openTodos(p).length, chat: chatOwner.liveKey((state.projectChats || {})[p.name] || null, docs, pilot()) });
   // An agent as the backend sends it: its owner chat's name and whether the owner is confirmed (server/agents.js clone).
@@ -357,8 +359,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   const publicState = () => ({
     projects: state.projects.map(projectView), agents: state.agents.map(ownerView), pm: state.pm,
     transcript: chatWindow(), settings: state.settings, voice: state.voice, usage: state.usage,
-    extras: { local: true, claude2: true, opencode: true, wrappit: true, desktop: true },
-    unread: unreadView(), pins: pinsView(), docs: docs.list(), tabs: state.tabs,
+    unread: unreadView(), questions: questions ? questions.list() : { items: [], count: 0 }, pins: pinsView(), docs: docs.list(), tabs: state.tabs,
     ...(earlierOn ? { transcriptMore: state.transcript.length > chatWindow().length } : {}),
   });
   // The chat the page is sent: the last 300 entries, reaching back to the oldest pinned one of the last 2000 (the server does
@@ -381,7 +382,7 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     return entry;
   };
 
-  // ---- project PMs (Demo City pilot, server/ppm.js) ---------------------------------------------------
+  // ---- project PMs (Harbor Demo pilot, server/ppm.js) ---------------------------------------------------
   // What the app sees of a project PM: it starts asleep, wakes when its tab is opened (the view) or the owner writes to it, answers
   // with an echo as the main PM does, and sends its rows and reply with pm: 'ppm:<project>'. Only the projects that
   // pm.projectPmProjects lists count, and only while pm.projectPms is on.
@@ -655,6 +656,55 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
   docBus.on('doc.update', (ev) => broadcast({ type: 'doc.update', ...ev }));
   docBus.on('doc.list', (l) => broadcast({ type: 'doc.list', docs: l.docs }));
   docBus.on('focus', ({ agentId, popout, docId, page }) => broadcast({ type: 'focus', agentId, popout, docId, page }));
+  docBus.on('pm.questions', (q) => broadcast({ type: 'pm.questions', questions: q }));
+  const questions = questionsModule.create({
+    config: { home: docHome },
+    bus: docBus,
+    store,
+    log: () => {},
+  });
+  docBus.on('recording.request', (ev) => broadcast({ type: 'recording.request', ...ev }));
+  docBus.on('recording.stop', (ev) => broadcast({ type: 'recording.stop', ...ev }));
+  docBus.on('recording.state', (ev) => broadcast({ type: 'recording.state', ...ev }));
+  let recChunkFail = null;
+  const recordings = recordingsModule.create({
+    config: { home: docHome },
+    bus: docBus,
+    files: {
+      importLocal: (srcPath, opts = {}) => {
+        const buf = fs.readFileSync(srcPath);
+        const id = 'file-' + hex(6);
+        const name = safeName(opts.name || path.basename(srcPath));
+        const type = opts.type || 'video/mp4';
+        const storedPath = path.join(docHome, `${id}-${name}`);
+        fs.copyFileSync(srcPath, storedPath);
+        const f = { id, name, type, bytes: buf.length, from: 'pm', done: true, received: buf.length, buf, path: storedPath };
+        files.set(id, f);
+        return { id, name, type, bytes: buf.length };
+      },
+      read: (id) => {
+        const f = files.get(id);
+        return f ? { id: f.id, name: f.name, type: f.type, bytes: f.bytes, path: f.path || null } : null;
+      },
+    },
+    pm: {
+      addRecording: ({ file, text, durationSec, recovered }) => {
+        const entry = {
+          id: 'e-' + hex(4),
+          ts: now(),
+          role: 'pm',
+          text: String(text || 'Screen recording'),
+          files: [{ id: file.id, name: file.name, type: file.type, bytes: file.bytes }],
+          shown: true,
+          recording: { durationSec: Number(durationSec) || 0, recovered: !!recovered },
+        };
+        state.transcript.push(entry);
+        broadcast({ type: 'pm.entry', entry });
+        return entry;
+      },
+    },
+    log: () => {},
+  }, { sweepMs: 0 });
   const docs = docsModule.create({
     config: { home: docHome, env: { ANVIL_WRAPPIT_BIN: wrappitBin, ANVIL_DOCS_DIGEST_MS: '300' } },
     bus: docBus,
@@ -983,6 +1033,11 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
       seen.posts.push({ method: req.method, path: url.pathname, body: { bytes: body.buf.length } });
     } else if (req.method === 'POST' && /^\/api\/docs\/[^/]+\/video$/.test(url.pathname)) {
       // A video is the file itself, as the gateway passes it on: its bytes, and the type from its Content-Type (not JSON).
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      body = { type: String(req.headers['content-type'] || '').split(';')[0].trim(), buf: Buffer.concat(chunks) };
+      seen.posts.push({ method: req.method, path: url.pathname, body: { type: body.type, bytes: body.buf.length } });
+    } else if (req.method === 'POST' && /^\/api\/recordings\/[^/]+\/chunk$/.test(url.pathname)) {
       const chunks = [];
       for await (const c of req) chunks.push(c);
       body = { type: String(req.headers['content-type'] || '').split(';')[0].trim(), buf: Buffer.concat(chunks) };
@@ -1408,6 +1463,15 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
       }
       if (m === 'POST' && p === '/api/pm/unread/read-all') return send(200, unreadReadAll());
       if (m === 'POST' && p === '/api/pm/attention') { needsAttention(body.summary); return send(200, { ok: true }); }
+      if (m === 'GET' && p === '/api/pm/questions') return send(200, questions.list());
+      if (m === 'POST' && p === '/api/pm/questions/clear') {
+        const ids = Array.isArray(body.ids) ? body.ids : [];
+        return send(200, questions.clear(ids));
+      }
+      let qm;
+      if (m === 'POST' && (qm = /^\/api\/pm\/questions\/([^/]+)\/dismiss$/.exec(p))) {
+        return send(200, questions.dismiss(decodeURIComponent(qm[1])));
+      }
       if (m === 'GET' && p === '/api/pm/pins') return send(200, pinsView());
       // The chat from 40 entries before a message to the end (so a pin the page was not sent can be shown). 404 when the
       // message is not in the chat history at all.
@@ -1444,6 +1508,17 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
         return send(200, state.usage);
       }
       if (m === 'GET' && p === '/api/settings') return send(200, state.settings);
+      if (m === 'GET' && p === '/api/recordings') return send(200, recordings.list());
+      if (m === 'POST' && p === '/api/recordings/start') return send(200, recordings.start(body));
+      if (m === 'POST' && p === '/api/recordings/request') return send(200, recordings.request(body));
+      if (m === 'POST' && p === '/api/recordings/stop') return send(200, recordings.stop(body));
+      let recM;
+      if (m === 'POST' && (recM = /^\/api\/recordings\/([^/]+)\/chunk$/.exec(p))) {
+        if (recChunkFail) { const x = recChunkFail; recChunkFail = null; return send(x.status, { error: x.message }); }
+        return send(200, recordings.chunk(decodeURIComponent(recM[1]), body.buf, { seq: url.searchParams.get('seq') }));
+      }
+      if (m === 'POST' && (recM = /^\/api\/recordings\/([^/]+)\/finish$/.exec(p))) return send(200, await recordings.finish(decodeURIComponent(recM[1]), body));
+      if (m === 'POST' && (recM = /^\/api\/recordings\/([^/]+)\/cancel$/.exec(p))) return send(200, recordings.cancel(decodeURIComponent(recM[1])));
       if (m === 'PUT' && p === '/api/settings') {
         seen.settingsPuts.push(body);
         const refused = placesError(body.places);
@@ -1737,6 +1812,20 @@ function create({ port = 0, token = 'testtoken', setupDone = true, ownerName = O
     // Files: one chunk request that fails with a given status and message, a stored file gone (the server's cap), the
     // PM sending the owner a file (returns the PM entry), and the bytes of a stored file (null when there is none).
     failNextFileChunk: (status, message) => { fileChunkFail = { status, message }; },
+    failNextRecordingChunk: (status, message) => { recChunkFail = { status, message }; },
+    triggerRecordingRequest: (body) => recordings.request(body),
+    triggerRecordingStop: (body) => recordings.stop(body),
+    recordingsList: () => recordings.list(),
+    pushPmReply: (text, extra = {}) => {
+      const entry = { id: 'e-' + hex(4), ts: now(), role: 'pm', text: String(text || ''), ...extra };
+      state.transcript.push(entry);
+      if (unreadAdd(entry)) unreadChanged();
+      questions.addFromEntry(entry);
+      broadcast({ type: 'pm.entry', entry });
+      return entry;
+    },
+    questionsList: () => questions.list(),
+    clearQuestions: (ids) => questions.clear(ids),
     pruneFile: (id) => files.delete(id),
     pmShareFile: (opts) => pmShareFile(opts),
     // The next raw reads of a file break: each number is how many bytes get through before the connection drops (0: none).

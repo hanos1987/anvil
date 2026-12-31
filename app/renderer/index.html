@@ -25,7 +25,9 @@
   <link rel="stylesheet" href="studio-image.css">
   <link rel="stylesheet" href="studio-3d.css">
   <link rel="stylesheet" href="iterations.css">
+  <link rel="stylesheet" href="recorder.css">
   <link rel="stylesheet" href="setup.css">
+  <link rel="stylesheet" href="navigation.css">
 </head>
 <body>
   <header id="topbar">
@@ -33,8 +35,7 @@
       <button id="btn-menu" class="icon-btn" type="button" aria-controls="drawer" aria-expanded="false" title="Projects and agents" aria-label="Projects and agents"></button>
       <img id="wordmark" class="wordmark" src="wordmark.svg" alt="Anvil">
       <div id="mode-switch" class="mode-switch">
-        <div id="mode-tabs" class="mode-tabs" role="tablist" aria-label="Mode">
-          <button class="mode-tab" type="button" role="tab" data-mode="home" aria-selected="true" tabindex="0">Home</button>
+        <div id="mode-tabs" class="mode-tabs">
           <button id="studios-btn" class="studios-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="studios-menu">Studios</button>
         </div>
         <!-- The Studios group (studio.js): Web, Image, 3D and Views. Each is a .mode-tab[data-mode] in this menu. -->
@@ -49,12 +50,36 @@
       <button id="unread-pill" class="pill-btn unread-pill hidden" type="button" title="Unread messages"><span class="pill-dot" aria-hidden="true"></span><span id="unread-count"></span><span class="pill-word">unread</span><span class="pill-more">· list</span></button>
       <button id="unread-allread" class="ghost-btn hidden" type="button" aria-label="Mark all read" title="Mark all read"></button>
       <button id="pins-pill" class="pill-btn pins-pill hidden" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="pins-menu" title="Pinned messages"><svg class="pill-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 17v5"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24z"/></svg><span id="pins-count"></span><span class="pill-word">pinned</span></button>
+      <button id="rec-btn" class="rec-btn hidden" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="rec-pop" title="Record Anvil screen"><span class="rec-dot" aria-hidden="true"></span><span class="rec-label">Record</span></button>
+      <div id="rec-active" class="rec-active hidden" role="status" aria-live="polite" aria-label="Screen recording in progress"><span class="rec-active-dot" aria-hidden="true"></span><span class="rec-active-word">REC</span><span id="rec-time" class="rec-active-time">00:00 / 10:00</span><span id="rec-mic-badge" class="rec-active-mic hidden">Mic</span><span id="rec-status" class="rec-active-status hidden"></span><button id="rec-stop" class="rec-stop-btn" type="button"><span class="rec-stop-sq" aria-hidden="true"></span><span>Stop</span></button></div>
     </div>
-    <div id="usage-strip" class="usage-strip" role="status" aria-label="AI usage"></div>
+    <div id="tabbar" role="tablist" aria-label="Open tabs"></div>
+    <button id="tabs-more" class="icon-btn hidden" type="button" title="More tabs" aria-label="More tabs" aria-expanded="false" aria-controls="tabs-overflow">⋯</button>
+    <button id="btn-new-tab" class="icon-btn tab-new" type="button" title="New tab" aria-label="New tab" aria-haspopup="menu" aria-expanded="false" aria-controls="newtab-menu"></button>
+    <div class="header-status">
+      <button id="agents-working" class="agents-working" type="button" aria-expanded="false" aria-controls="agents-working-list"></button>
+      <button id="system-summary-button" class="header-control" type="button" aria-label="System" aria-controls="system-summary" aria-expanded="false"><span>System</span></button>
+      <button id="usage-strip" class="header-control" type="button" aria-label="Usage" aria-controls="usage-detail" aria-expanded="false"><span>Usage</span></button>
+    </div>
   </header>
-  <div id="usage-detail" class="usage-detail hidden"></div>
+  <div id="usage-detail" class="usage-detail hidden" role="dialog" aria-label="Usage and credits"></div>
+  <div id="system-summary" class="usage-detail hidden" role="dialog" aria-label="System"></div>
+  <div id="tabs-overflow" class="newtab-menu hidden" aria-label="More tabs"></div>
+<div id="agents-working-list" class="working-list hidden" role="list" aria-label="Agents working"></div>
+<div id="newtab-menu" class="newtab-menu hidden" role="menu" aria-label="New tab"></div>
   <div id="pins-menu" class="pins-menu hidden" role="dialog" aria-label="Pinned messages" tabindex="-1"></div>
   <div id="unread-menu" class="pins-menu unread-menu hidden" role="dialog" aria-label="Unread messages" tabindex="-1"></div>
+  <div id="rec-pop" class="rec-pop hidden" role="dialog" aria-label="Record Anvil screen">
+    <div class="rec-pop-title"><span class="rec-dot" aria-hidden="true"></span><span>Record Anvil screen</span></div>
+    <p id="rec-pop-note" class="rec-pop-note"></p>
+    <label class="rec-mic-row"><input id="rec-mic" type="checkbox"><span>Include microphone (off by default)</span></label>
+    <div id="rec-limits" class="rec-limits">Up to 10 min · 100 MB · saves as it records</div>
+    <div class="rec-pop-actions">
+      <button id="rec-cancel" class="btn small ghost" type="button">Cancel</button>
+      <button id="rec-go" class="rec-start-btn" type="button"><span class="rec-dot" style="background:#fff" aria-hidden="true"></span><span>Start recording</span></button>
+    </div>
+  </div>
+  <div id="rec-prompt" class="rec-prompt hidden" role="dialog" aria-label="Screen recording request"></div>
   <div id="app">
     <div id="drawer" class="drawer" role="dialog" aria-label="Projects and agents" aria-hidden="true">
       <div class="drawer-mode">
@@ -113,12 +138,6 @@
     </div>
 
     <main id="main">
-      <div id="tabbar" role="tablist">
-        <button id="btn-new-tab" class="icon-btn tab-new" type="button" title="New tab" aria-label="New tab" aria-haspopup="menu" aria-expanded="false" aria-controls="newtab-menu"></button>
-        <button id="agents-working" class="agents-working" type="button" aria-expanded="false" aria-controls="agents-working-list"></button>
-      </div>
-      <div id="newtab-menu" class="newtab-menu hidden" role="menu" aria-label="New tab"></div>
-      <div id="agents-working-list" class="working-list hidden" role="list" aria-label="Agents working"></div>
       <div id="views"></div>
     </main>
 
@@ -232,11 +251,13 @@
   <script src="api.js"></script>
   <script src="build-watch.js"></script>
   <script src="settings.js"></script>
+  <script src="model-picker.js"></script>
   <script src="voice.js"></script>
   <script src="viewer.js"></script>
   <script src="images.js"></script>
   <script src="files.js"></script>
   <script src="media.js"></script>
+  <script src="pm-media.js"></script>
   <script src="pm.js"></script>
   <script src="ppm.js"></script>
   <script src="unread.js"></script>
@@ -265,7 +286,9 @@
   <script src="working.js"></script>
   <script src="drawer.js"></script>
   <script src="usage.js"></script>
+  <script src="navigation.js"></script>
   <script src="desktop-switch.js"></script>
+  <script src="recorder.js"></script>
   <script src="setup.js"></script>
   <script src="app.js"></script>
 </body>

@@ -186,12 +186,38 @@
     const pm = cur.pm || {}, ag = cur.agents || {}, vo = cur.voice || {}, ui = cur.ui || {};
 
     const pmModel = select(A.PM_MODELS, pm.model, true);
+    const pmPicker = A.modelPicker.attach(pmModel, { showEffort: true });
     const pmEvents = toggle('Tell the PM when agents finish or need me', pm.autoEvents !== false);
     const digest = number(0, 120, Number.isFinite(pm.digestMinutes) ? pm.digestMinutes : 10);
     const agModel = select(A.MODELS.filter((id) => !id.startsWith('claude2/')), ag.model, true);
+    const agPicker = A.modelPicker.attach(agModel, { showEffort: true });
     const agMode = select([['headed', 'Headed (a terminal tab)'], ['headless', 'Headless (runs in the background)']], ag.defaultMode || 'headed');
     const agRoot = A.el('input', { class: 'input', type: 'text', value: ag.projectsRoot || '', placeholder: '/path/to/your/projects' });
-    // The Demo City pilot (server/ppm.js): a PM per listed project, off by default. The list is every active project plus any
+    const CARRIER_CAPS = [
+      ['claude', 'Claude', 4],
+      ['claude2', 'Claude 2', 4],
+      ['codex', 'Codex', 4],
+      ['agy', 'Gemini', 3],
+      ['muse', 'Muse', 3],
+      ['opencode', 'OpenCode', 2],
+    ];
+    const curCaps = ag.maxPerCarrier && typeof ag.maxPerCarrier === 'object' ? ag.maxPerCarrier : {};
+    const capInputs = CARRIER_CAPS.map(([key, label, def]) => {
+      const val = Number.isInteger(curCaps[key]) && curCaps[key] >= 1 && curCaps[key] <= 20 ? curCaps[key] : def;
+      const ctrl = number(1, 20, val);
+      ctrl.node.id = 'set-cap-' + key;
+      ctrl.node.setAttribute('aria-label', `${label} agents at once`);
+      return { key, label, ctrl };
+    });
+    const capsGrid = A.el('div', { class: 'field', style: { gridColumn: '1 / -1' } },
+      A.el('span', { class: 'field-label', text: 'Agents at once' }),
+      A.el('div', { class: 'cap-grid', id: 'settings-carrier-caps' },
+        ...capInputs.map(({ key, label, ctrl }) =>
+          A.el('label', { class: 'cap-item', for: 'set-cap-' + key },
+            A.el('span', { class: 'cap-label', text: label }),
+            ctrl.node))),
+      A.el('span', { class: 'field-hint', text: 'Max running agents per carrier (1 to 20). Extra starts and messages queue oldest-first until a slot frees.' }));
+    // The Harbor Demo pilot (server/ppm.js): a PM per listed project, off by default. The list is every active project plus any
     // name already listed. The model list has no opencode or agy models (the server refuses them).
     const pilotOn = toggle('Project PMs on', pm.projectPms === true, 'Each project you tick gets its own PM with its own chat. Off: nothing changes.');
     const listedNow = Array.isArray(pm.projectPmProjects) ? pm.projectPmProjects : [];
@@ -199,6 +225,7 @@
     const projectPicks = projectNames.map((name) => ({ name, box: toggle(name, listedNow.includes(name)) }));
     const docTrees = toggle('Doc chats in a project\'s doc tree go to its PM', pm.projectPmDocTrees !== false, 'Off: those doc chats stay with the main PM.');
     const ppmModel = select(A.PM_MODELS.filter(([id]) => !id.startsWith('opencode/') && !id.startsWith('agy/') && !id.startsWith('codex/') && !id.startsWith('muse/') && !id.startsWith('claude2/') && !id.startsWith('local/')), pm.projectPmModel || 'claude-sonnet-5-6', true);
+    const ppmPicker = A.modelPicker.attach(ppmModel);
     const ppmIdle = number(1, 1440, Number.isFinite(pm.projectPmIdleMinutes) ? pm.projectPmIdleMinutes : 15);
     // The local Qwen4 model: minutes with no PM turn before its card is freed (server/local-model.js).
     const localIdle = number(1, 240, pm.local && Number.isFinite(pm.local.idleMinutes) ? pm.local.idleMinutes : 20);
@@ -225,6 +252,9 @@
     const usageSent = ((A.state.usage || {}).providers || []).map((p) => p.id);
     const usageShown = A.usageShown();
     const usagePicks = A.USAGE_PROVIDERS.map(([id, label]) => ({ id, listed: !USAGE_NEEDS_KEY.includes(id) || usageSent.includes(id), box: toggle(label, usageShown.includes(id)) }));
+    const weeklyMarks = [['codex','Codex'], ['gemini','Gemini']].map(([id, name]) => ({
+      id, name, control: number(0, 100, Number(ui.weeklyUsageAlerts?.[id] ?? 0)),
+    }));
 
     // Mic list: labels only appear once the page has had mic permission, so ask quietly if needed.
     (async () => {
@@ -304,7 +334,7 @@
     const body = A.el('div', { class: 'modal-body settings-body' },
       A.el('div', { class: 'settings-scroll' },
         section('Project Manager',
-          A.field('PM model', pmModel, 'Applies after the PM restarts (it does that by itself).'), pmEvents.row,
+          A.field('PM model', pmPicker.node, 'Applies after the PM restarts (it does that by itself).'), pmEvents.row,
           A.field('Agent update digest (minutes)', digest.node, 'Routine agent check-ins are batched; 0 sends every one at once.'),
           A.extras.local && A.field('Local model sleeps after idle (minutes)', localIdle.node, 'Qwen4 on the local card stops after this long with no PM turn and gives its GPU back to the jobs it paused.')),
         section('Project PMs',
@@ -315,12 +345,13 @@
             ...(projectPicks.length ? projectPicks.map((p) => p.box.row) : [A.el('span', { class: 'field-hint', text: 'No projects yet.' })]),
             A.el('span', { class: 'field-hint', text: 'Changes show after Save.' })),
           docTrees.row,
-          A.field('Project PM model', ppmModel, 'Used when a project PM starts.'),
+          A.field('Project PM model', ppmPicker.node, 'Used when a project PM starts.'),
           A.field('Sleep after idle (minutes)', ppmIdle.node, 'A project PM sleeps after this long with nothing to do, and wakes when it has work.'),
           pm.driving === true && A.field('Driving mode speaks', drivingPms, 'Only the main PM, or every PM. Project PMs report to the main PM when driving.')),
         section('Agents',
-          A.field('Default model', agModel), A.field('Default mode', agMode),
-          A.field('New projects go in', agRoot)),
+          A.field('Default model', agPicker.node), A.field('Default mode', agMode),
+          A.field('New projects go in', agRoot),
+          capsGrid),
         section('Voice',
           speak.row, autoSend.row,
           A.field('Voice (speaker 0 to 10)', speaker.node), A.field('Speaking speed', speed.node),
@@ -335,9 +366,10 @@
           A.field('Offer to archive projects idle for (days)', archiveDays.node, 'Shows an Archive? button on projects nobody has worked on for this long.'),
           // Not A.field: its label would wrap the switches, and a label cannot hold other labels.
           A.el('div', { class: 'field', style: { gridColumn: '1 / -1' } },
-            A.el('span', { class: 'field-label', text: 'Usage strip shows' }),
+            A.el('span', { class: 'field-label', text: 'Usage button alerts' }),
             ...usagePicks.filter((p) => p.listed).map((p) => p.box.row),
-            A.el('span', { class: 'field-hint', text: 'Untick the ones you do not use. Changes show after Save. With none ticked, the usual ones show.' }))),
+            A.el('span', { class: 'field-hint', text: 'The panel lists all tracked usage. Choose which providers can highlight its button.' })),
+          ...weeklyMarks.map(({ name, control }) => A.field(name + ' weekly usage alert (%)', control.node, '0 turns the alert off.'))),
         placesSection,
         firstRunSection,
         about),
@@ -348,12 +380,17 @@
     save.addEventListener('click', async () => {
       const patch = {
         pm: {
-          model: pmModel.value, autoEvents: pmEvents.get(), digestMinutes: digest.get(),
+          model: pmModel.value, ...(pmModel.value !== pm.model || A.modelPicker.saved(pmModel.value) ? { effort: A.modelPicker.variant(pmModel.value) ? '' : A.modelPicker.saved(pmModel.value) } : {}), autoEvents: pmEvents.get(), digestMinutes: digest.get(),
           projectPms: pilotOn.get(), projectPmProjects: projectPicks.filter((p) => p.box.get()).map((p) => p.name),
           projectPmDocTrees: docTrees.get(), projectPmModel: ppmModel.value, projectPmIdleMinutes: ppmIdle.get(), drivingVoice: drivingPms.value,
           ...(A.extras.local ? { local: { idleMinutes: localIdle.get() } } : {}),
         },
-        agents: { model: agModel.value, defaultMode: agMode.value, projectsRoot: agRoot.value.trim() || ag.projectsRoot },
+        agents: {
+          model: agModel.value,
+          defaultMode: agMode.value,
+          projectsRoot: agRoot.value.trim() || ag.projectsRoot,
+          maxPerCarrier: Object.fromEntries(capInputs.map(({ key, ctrl }) => [key, Math.min(20, Math.max(1, Math.round(ctrl.get())))])),
+        },
         voice: {
           speak: speak.get(), autoSend: autoSend.get(), speaker: speaker.get(), speed: speed.get(),
           vadThreshold: vad.get(), minSilenceMs: silence.get(), pttKey: pttKey.get(), toggleShortcut: toggleKey.get(),
@@ -362,6 +399,7 @@
           theme: themeSel.value, fontSize: fontUi.get(), terminalFontSize: fontTerm.get(), archiveAfterDays: archiveDays.get(),
           linkOpen: linkSel.value,
           usageProviders: usagePicks.some((p) => p.listed && p.box.get()) ? usagePicks.filter((p) => p.box.get()).map((p) => p.id) : [],
+          weeklyUsageAlerts: Object.fromEntries(weeklyMarks.map(({ id, control }) => [id, Math.round(control.get()) || null])),
         },
         places: placesFromForm(),
       };

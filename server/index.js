@@ -18,6 +18,7 @@ const { cleanEffort, effortFor } = require('./effort');
 const { tagFor } = require('./place');
 const { isHomeLan } = require('./stream');
 const { snapshotCopy } = require('./agents');
+const carrierUsage = require('./carrier-usage');
 
 const VERSION = require('../package.json').version;
 // The build the page checks against (server/build-id.js): a page that loaded before an update shows a reload banner.
@@ -50,6 +51,9 @@ const FOLDER_RAW_RE = /^\/api\/docs\/([^/]+)\/folders\/([^/]+)\/raw$/;
 // A Studio media upload (POST /api/studio/upload?name=) is the raw file, up to 50 MB (server/studio/routes.mjs checks it too).
 const STUDIO_UPLOAD_PATH = '/api/studio/upload';
 const STUDIO_UPLOAD_BYTES = 50 * 1024 * 1024;
+// Screen recording chunks (POST /api/recordings/:id/chunk): small raw binary pieces sent while recording so proxy upload caps never trip.
+const RECORDING_CHUNK_RE = /^\/api\/recordings\/[^/]+\/chunk$/;
+const RECORDING_CHUNK_BYTES = 4 * 1024 * 1024;
 // Image mode: a layer's PNG (GET, streamed, immutable) by its 24-hex name, and a page's answer or commit (POST, up to 64 MB of PNGs
 // as base64 in JSON; the web gateway has the same cap).
 const STUDIO_IMG_RE = /^\/api\/studio\/img\/([a-f0-9]{24}\.png)$/;
@@ -69,6 +73,8 @@ const PPM_ROUTES = [
   ['POST', /^\/api\/pm\/show_image$/],
   ['POST', /^\/api\/pm\/send_file$/],
   ['POST', /^\/api\/pm\/attention$/],
+  ['POST', /^\/api\/pm\/attention\/clear$/],
+  ['POST', /^\/api\/pm\/questions\/clear$/],
   ['POST', /^\/api\/pm\/pin$/],
   ['GET', /^\/api\/agents$/],
   ['POST', /^\/api\/agents$/],
@@ -179,6 +185,9 @@ function pmMissing() {
       throw Object.assign(new Error('the Project Manager is not running'), { status: 503 });
     },
     needsAttention: async () => {
+      throw new Error('the Project Manager is not running');
+    },
+    clearQuestions: async () => {
       throw new Error('the Project Manager is not running');
     },
     pinMessage: async () => {
@@ -338,6 +347,11 @@ async function start(overrides = {}) {
   ctx.files = require('./files').create(ctx);
   // Unread markers for the PM's replies. The list is saved in the PM folder, so it survives a restart.
   ctx.unread = require('./unread').create(ctx);
+  // Open questions asked by the PM (server/questions.js): saved in <home>/pm/questions.json, survive restarts & devices.
+  ctx.questions = require('./questions').create(ctx);
+  ctx.recordings = require('./recordings').create(ctx, overrides.recordings);
+  const systemSummary = overrides.systemSummary || require('./system/summary').create();
+  ctx.projectBars = require('./project-bars').create(config.home, () => ctx.projects.list());
   // Pinned messages (the owner's and the PM's). The list is saved in the PM folder, like the unread list.
   ctx.pins = require('./pins').create(ctx);
   // Secret boxes: the owner pastes a secret straight into a file, and the PM is told only that it was saved (server/secretbox.js).
@@ -416,10 +430,12 @@ async function start(overrides = {}) {
     return {
       projects: ctx.projects.list(),
       agents: ctx.agents.list().map((a) => snapshotCopy(a)),
+      carrierQueue: ctx.agents.carrierQueue ? ctx.agents.carrierQueue() : [],
       pm: ctx.pm.status(),
       transcript: tail.entries,
       transcriptMore: tail.more,
       unread: ctx.unread.list(),
+      questions: ctx.questions.list(),
       pins: ctx.pins.list(),
       settings: ctx.settings.get(),
       // The optional parts this machine has; the page hides what belongs to a missing one.
@@ -609,15 +625,17 @@ async function start(overrides = {}) {
     { method: 'GET', re: /^\/api\/agents$/, fn: (m, b, q) => ctx.agents.list({ project: q.get('project') || undefined }) },
     // One agent in full: its task and last message are not cut, as the snapshot's copies may be (snapshotCopy).
     { method: 'GET', re: /^\/api\/agents\/([^/]+)$/, fn: (m) => ctx.agents.get(param(m)) },
-    { method: 'POST', re: /^\/api\/agents$/, fn: (m, b) => ctx.agents.start(b) },
+    { method: 'POST', re: /^\/api\/agents$/, fn: (m, b) => {
+      const safe = b && typeof b === 'object' ? { ...b } : {};
+      delete safe.internal;
+      delete safe._fromQueue;
+      delete safe.workDir;
+      return ctx.agents.start(safe);
+    } },
     {
       method: 'POST',
       re: /^\/api\/agents\/([^/]+)\/send$/,
-      fn: async (m, b) => {
-        const id = param(m);
-        await ctx.agents.send(id, b.text);
-        return ctx.agents.get(id);
-      },
+      fn: async (m, b) => ctx.agents.send(param(m), b.text),
     },
     // Changes a running agent's effort without losing its conversation (agents.js setEffort). the owner's and the PM's tokens both
     // reach it, as they reach /send.
@@ -626,6 +644,19 @@ async function start(overrides = {}) {
     // tab). Its old rows stay where they were (agents.js setChat). Returns the agent.
     { method: 'POST', re: /^\/api\/agents\/([^/]+)\/chat$/, fn: (m, b) => ctx.agents.setChat(param(m), b.chat) },
     { method: 'POST', re: /^\/api\/agents\/([^/]+)\/stop$/, fn: (m) => ctx.agents.stop(param(m)) },
+    { method: 'POST', re: /^\/api\/agents\/([^/]+)\/resume$/, fn: (m, b) => ctx.agents.resume(param(m), b || {}) },
+    { method: 'GET', re: /^\/api\/carriers\/limits$/, fn: () => ({ ...ctx.agents.carrierLimits(), usage: carrierUsage.accounts(ctx.usage.snapshot()) }) },
+    { method: 'POST', re: /^\/api\/carriers\/([^/]+)\/resume$/, fn: (m, b) => ctx.agents.resumeCarrier(param(m), b || {}) },
+    { method: 'DELETE', re: /^\/api\/carriers\/queue\/([^/]+)$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.agents.cancelQueued(param(m))) },
+    { method: 'POST', re: /^\/api\/carriers\/queue\/([^/]+)\/cancel$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.agents.cancelQueued(param(m))) },
+    // Screen recordings (server/recordings.js): only the owner may start, upload, finish or cancel; the main PM may list, ask (shows a one-click prompt) or stop.
+    { method: 'GET', re: /^\/api\/recordings$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.recordings.list()) },
+    { method: 'POST', re: /^\/api\/recordings\/start$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.recordings.start(b)) },
+    { method: 'POST', re: /^\/api\/recordings\/([^/]+)\/chunk$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.recordings.chunk(param(m), b.buf, { seq: q.get('seq') })) },
+    { method: 'POST', re: /^\/api\/recordings\/([^/]+)\/finish$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.recordings.finish(param(m), b)) },
+    { method: 'POST', re: /^\/api\/recordings\/([^/]+)\/cancel$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.recordings.cancel(param(m))) },
+    { method: 'POST', re: /^\/api\/recordings\/request$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.recordings.request(b)) },
+    { method: 'POST', re: /^\/api\/recordings\/stop$/, fn: (m, b, q, tag, req) => (requireOwnerOrPm(req), ctx.recordings.stop(b)) },
     { method: 'POST', re: /^\/api\/agents\/([^/]+)\/promote$/, fn: (m) => ctx.agents.promote(param(m)) },
     { method: 'POST', re: /^\/api\/agents\/([^/]+)\/show$/, fn: (m, b) => ctx.agents.show(param(m), { popout: !!b.popout }) },
     // Puts a shared doc's tab in front of the owner. clients is how many screens are connected now (0: it opens when he next opens Anvil).
@@ -705,6 +736,25 @@ async function start(overrides = {}) {
     { method: 'POST', re: /^\/api\/pm\/unread\/read-all$/, fn: () => ctx.unread.markAllRead() },
     // The PM's needs_attention note: { summary }. Flags the entry for the owner.
     { method: 'POST', re: /^\/api\/pm\/attention$/, fn: (m, b, q, tag, req) => pmOf(req).needsAttention(b.summary) },
+    { method: 'GET', re: /^\/api\/system\/summary$/, headers: NO_STORE,
+      fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), systemSummary()) },
+    { method: 'GET', re: /^\/api\/project-bars$/, headers: NO_STORE,
+      fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.projectBars.list()) },
+    { method: 'POST', re: /^\/api\/project-bars$/, headers: NO_STORE,
+      fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.projectBars.change(b)) },
+    { method: 'GET', re: /^\/api\/pm\/questions$/, fn: () => ctx.questions.list() },
+    {
+      method: 'POST',
+      re: /^\/api\/pm\/questions\/clear$/,
+      fn: (m, b, q, tag, req) => {
+        const ids = b.ids === undefined ? [] : b.ids;
+        if (!Array.isArray(ids) || ids.length > 200 || !ids.every((id) => typeof id === 'string' && id !== '')) {
+          throw fail(400, 'ids must be a list of up to 200 ids');
+        }
+        return pmOf(req).clearQuestions(ids);
+      },
+    },
+    { method: 'POST', re: /^\/api\/pm\/questions\/([^/]+)\/dismiss$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.questions.dismiss(param(m))) },
     // Secret boxes (server/secretbox.js). The PM opens a box and waits for the owner to save or cancel it; only the PM may open or wait,
     // only the owner may save or cancel (requireRole). The content goes straight to the file and is never in a reply.
     { method: 'POST', re: /^\/api\/pm\/secret$/, fn: (m, b, q, tag, req) => (requireRole(req, 'pm'), ctx.secretbox.open(b)) },
@@ -756,6 +806,7 @@ async function start(overrides = {}) {
     { method: 'POST', re: /^\/api\/pm\/pin$/, fn: (m, b, q, tag, req) => pmOf(req).pinMessage(b.summary, b.text) },
     // Whether a site lets itself be shown in a frame: { embeddable, reason? }. The web tab asks before it opens a site.
     { method: 'GET', re: /^\/api\/web\/embeddable$/, fn: (m, b, q, tag, req) => ctx.stream.embeddable(q.get('url') || '', { lan: isHomeLan(req), quick: q.get('quick') === '1' }) },
+    { method: 'GET', re: /^\/api\/pm\/media$/, fn: (m, b, q, tag, req) => (requireRole(req, 'owner'), ctx.pm.recentMedia(q.get('limit'))) },
     { method: 'GET', re: /^\/api\/usage$/, fn: () => ctx.usage.snapshot() },
     { method: 'POST', re: /^\/api\/usage\/refresh$/, fn: () => ctx.usage.refresh() },
     { method: 'GET', re: /^\/api\/settings$/, fn: () => ctx.settings.get() },
@@ -1032,6 +1083,9 @@ async function start(overrides = {}) {
     } else if (req.method === 'POST' && p === STUDIO_UPLOAD_PATH) {
       // A Studio upload is the file itself, as Studio sends it.
       body = { buf: await readRawBody(req, STUDIO_UPLOAD_BYTES) };
+    } else if (req.method === 'POST' && RECORDING_CHUNK_RE.test(p)) {
+      // One piece of an active screen recording: raw binary bytes, capped at 4 MB.
+      body = { type: mediaTypeOf(req.headers['content-type']), buf: await readRawBody(req, RECORDING_CHUNK_BYTES) };
     } else if (req.method !== 'GET') {
       let limit = BODY_BYTES;
       if (req.method === 'POST' && STUDIO_IMAGE_BODY_PATHS.includes(p)) limit = STUDIO_IMAGE_BYTES;
@@ -1147,6 +1201,7 @@ async function start(overrides = {}) {
   // Bus events -> control websocket messages.
   bus.on('agent.update', (agent) => broadcast({ type: 'agent.update', agent }));
   bus.on('agent.removed', ({ id }) => broadcast({ type: 'agent.removed', id }));
+  bus.on('agents.queue', (queue) => broadcast({ type: 'agents.queue', queue }));
   // A stopped agent's tab closes; a done or failed one keeps its tab. Removing an agent stops it first, so the tab goes then too.
   bus.on('agent.update', (agent) => { if (agent.status === 'stopped') dropAgentTab(agent.id); });
   bus.on('agent.removed', ({ id }) => dropAgentTab(id));
@@ -1154,6 +1209,7 @@ async function start(overrides = {}) {
   bus.on('pm.status', (status) => broadcast({ type: 'pm.status', status }));
   bus.on('pm.entry', (entry) => broadcast({ type: 'pm.entry', entry }));
   bus.on('pm.unread', (unread) => broadcast({ type: 'pm.unread', unread }));
+  bus.on('pm.questions', (questions) => broadcast({ type: 'pm.questions', questions }));
   bus.on('pm.pins', (pins) => broadcast({ type: 'pm.pins', pins }));
   // Secret boxes: a box opened, and a box closed (saved, cancelled or expired). Neither carries the content.
   bus.on('secret.open', (ev) => broadcast({ type: 'secret.open', box: ev.box }));
@@ -1173,6 +1229,10 @@ async function start(overrides = {}) {
   // An agent's terminal (agentId, popout) or a shared doc's tab (docId, page) to bring to the front.
   bus.on('focus', ({ agentId, popout, docId, page }) => broadcast({ type: 'focus', agentId, popout, docId, page }));
   bus.on('toast', ({ level, text }) => broadcast({ type: 'toast', level, text }));
+  // Screen recordings (server/recordings.js): a PM prompt to start, a stop request, or a finished/active state update.
+  bus.on('recording.request', (ev) => broadcast({ type: 'recording.request', ...ev }));
+  bus.on('recording.stop', (ev) => broadcast({ type: 'recording.stop', ...ev }));
+  bus.on('recording.state', (ev) => broadcast({ type: 'recording.state', ...ev }));
   bus.on('usage', (usage) => broadcast({ type: 'usage', usage }));
   // The guest review numbers ({ pending, unseen, docs }) changed: the owner's app shows the badge on the doc's Share button and tab.
   bus.on('guest.notes', (attention) => broadcast({ type: 'guest.notes', ...attention }));
@@ -1232,6 +1292,12 @@ async function start(overrides = {}) {
   // start does anything: a record that has the chat field is left alone.
   ctx.agents.migrateChats(ctx.pm.transcript(Infinity));
   ctx.pm.start();
+  const weeklyAlert = carrierUsage.monitor({
+    home: config.home, settings: () => ctx.settings.get(),
+    send: message => ctx.pm.injectEvent('[Anvil event] ' + message), log,
+  });
+  bus.on('usage', weeklyAlert);
+  weeklyAlert(ctx.usage.snapshot());
   // A local model unit that survived a restart is adopted; jobs left paused by a crash are resumed (server/local-model.js).
   ctx.localModel.recover().catch((err) => log(`local model recover failed: ${err.message}`));
 
@@ -1241,6 +1307,7 @@ async function start(overrides = {}) {
     clients.clear();
     for (const wss of [controlWss, audioWss, termWss, streamWss]) wss.close();
     if (ctx.agents.close) ctx.agents.close();
+    bus.off('usage', weeklyAlert);
     ctx.usage.stop();
     // Clears the local model's timers only: the unit and any paused jobs survive a restart (server/local-model.js).
     ctx.localModel.stop();
@@ -1252,6 +1319,7 @@ async function start(overrides = {}) {
     ctx.desktop.shutdown();
     await ctx.guest.close();
     await ctx.projects.close();
+    if (ctx.recordings) ctx.recordings.close();
     const pmChildren = await pmPids();
     if (ctx.ppm) ctx.ppm.shutdown();
     if (ctx.pm.shutdown) await ctx.pm.shutdown();

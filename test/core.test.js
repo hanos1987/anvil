@@ -473,8 +473,10 @@ test('trust: the watcher answers the trust question, then the session starts', a
     return a && a.sessionId && a.status === 'waiting' ? a : null;
   }, 15000);
   assert.equal(ready.attention, '');
-  const read = await api('GET', `/api/agents/${id}/read`);
-  assert.match(read.body.screen, /fake-claude ready/);
+  await waitFor('the trusted session draws its ready prompt', async () => {
+    const read = await api('GET', '/api/agents/' + id + '/read');
+    return /fake-claude ready/.test(read.body.screen || '');
+  });
   assert.ok(tmuxHas(`anvil-${id}`));
   await api('POST', `/api/agents/${id}/stop`);
   await waitFor('trusty tmux gone', () => !tmuxHas(`anvil-${id}`), 5000);

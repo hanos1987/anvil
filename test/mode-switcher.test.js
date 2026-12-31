@@ -1,5 +1,5 @@
 'use strict';
-// The mode switcher (index.html, studio.js): the bar reads Home · Studios, the Studios group holds Web, Image, 3D and Views, the
+// The mode switcher (index.html, studio.js): the bar has Project Manager tabs and a Studios button, the Studios group holds Web, Image, 3D and Views, the
 // phone's select has the same modes, and the switcher runs on a linkedom page: the menu opens, a pick closes it and shows the
 // mode's name on the Studios button, and Views goes when the server has no viewer.
 // The page is only parsed and run here (no browser): studio.js runs against stubs of the parts it calls (A.$, A.tabs, A.docChat).
@@ -21,19 +21,15 @@ function modesOf(src) {
   return [...block.matchAll(/\{ id: '([^']+)', name: '([^']+)' \}/g)].map((m) => ({ id: m[1], name: m[2] }));
 }
 
-test('the bar reads Home, Studios, in that order', () => {
+test('the header has an open-tabs list and a separate Studios menu button', () => {
   const { document } = parseHTML(html);
-  const bar = document.querySelector('#mode-tabs');
-  assert.equal(bar.getAttribute('role'), 'tablist');
-  const kids = [...bar.children];
-  assert.equal(kids.length, 2);
-  assert.equal(kids[0].dataset.mode, 'home');
-  assert.equal(kids[1].id, 'studios-btn');
-  assert.equal(kids[1].textContent.trim(), 'Studios');
-  assert.equal(kids[1].getAttribute('aria-haspopup'), 'menu');
-  assert.equal(kids[1].getAttribute('aria-expanded'), 'false');
-  assert.equal(kids[1].getAttribute('aria-controls'), 'studios-menu');
-  assert.ok(!kids[1].classList.contains('mode-tab'), 'the Studios button is not a mode tab itself');
+  assert.equal(document.querySelector('#topbar #tabbar').getAttribute('role'), 'tablist');
+  const button = document.querySelector('#topbar #mode-tabs button');
+  assert.equal(button.id, 'studios-btn');
+  assert.equal(button.textContent.trim(), 'Studios');
+  assert.equal(button.getAttribute('aria-haspopup'), 'menu');
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(button.getAttribute('aria-controls'), 'studios-menu');
 });
 
 test('the Studios menu holds exactly Web, Image, 3D and Views, each a .mode-tab[data-mode]', () => {
@@ -46,7 +42,7 @@ test('the Studios menu holds exactly Web, Image, 3D and Views, each a .mode-tab[
   assert.deepEqual(items.map((i) => i.textContent.trim()), ['Web', 'Image', '3D', 'Views']);
   for (const i of items) assert.equal(i.getAttribute('role'), 'menuitemradio');
   // No mode tab sits outside the bar or the menu.
-  assert.equal(document.querySelectorAll('.mode-tab[data-mode]').length, 1 + GROUP.length);
+  assert.equal(document.querySelectorAll('.mode-tab[data-mode]').length, GROUP.length);
 });
 
 test('the phone select has Home and a Studios optgroup with the rest', () => {
@@ -181,16 +177,11 @@ test('Views leaves the menu when the server has no Iteration Viewer, and is not 
   assert.equal(A.studio.mode, 'home');
 });
 
-test('the arrow keys move along the bar (Home picks, Studios only takes the focus), and Down opens the Studios menu', async () => {
+test('Down opens the Studios menu and Escape closes it', async () => {
   const { A, document } = runSwitcher({ viewerOk: true });
   await tick();
-  const home = document.querySelector('#mode-tabs .mode-tab[data-mode="home"]');
   const key = (el, k) => { const e = new Ev('keydown', { bubbles: true }); e.key = k; el.dispatchEvent(e); };
-  key(home, 'ArrowRight');
-  assert.equal(A.studio.mode, 'home', 'the Studios button only takes the focus');
-  A.studio.setMode('web');
-  key(document.getElementById('studios-btn'), 'ArrowLeft');
-  assert.equal(A.studio.mode, 'home', 'ArrowLeft picks Home');
+  assert.equal(A.studio.mode, 'home');
   key(document.getElementById('studios-btn'), 'ArrowDown');
   assert.ok(!document.getElementById('studios-menu').classList.contains('hidden'), 'Down opens the menu');
   key(document.getElementById('studios-menu'), 'Escape');

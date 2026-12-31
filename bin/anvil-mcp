@@ -205,8 +205,8 @@ function configureToolList(mcp, lite) {
 }
 
 /** A string of at most max characters as .length counts them, so an emoji is two (zod 4's max alone counts it as one). */
-function capped(max) {
-  return z.string().max(max, { abort: true }).refine((s) => s.length <= max, `String must contain at most ${max} character(s)`);
+function capped(max, min = 0) {
+  return z.string().min(min).max(max, { abort: true }).refine((s) => s.length <= max, `String must contain at most ${max} character(s)`);
 }
 
 const server = new McpServer({ name: 'anvil', version: '0.1.0' });
@@ -248,7 +248,7 @@ const PROJECT_PM = process.env.ANVIL_PM_ROLE === 'project';
 const PROJECTS_ON = process.env.ANVIL_PM_PROJECTS === '1';
 const PROJECT_TOOLS = new Set([
   'start_agent', 'stop_agent', 'send_to_agent', 'list_agents', 'read_agent', 'set_agent_effort', 'set_agent_chat',
-  'show_image', 'send_file', 'needs_attention', 'pin_message', 'report_up', 'set_state_card',
+  'show_image', 'send_file', 'needs_attention', 'clear_questions', 'pin_message', 'report_up', 'set_state_card',
 ]);
 const PROJECT_ONLY = new Set(['report_up', 'set_state_card']);
 const MAIN_ONLY = new Set(['ask_project_pm', 'project_state']);
@@ -485,6 +485,10 @@ tool(
     if (chat !== undefined) body.chat = chat;
     if (effort !== undefined) body.effort = effort;
     const a = await api('POST', '/api/agents', body);
+    if (a && a.queued) {
+      const ahead = Number.isInteger(a.ahead) ? a.ahead : 0;
+      return `Queued, ${ahead} ahead (${a.queueId}: start ${a.name} in ${a.projectName} on ${a.carrier} when a slot frees).`;
+    }
     const level = effort === undefined ? '' : ` Effort: ${effort}.`;
     // The backend says when it moved the agent to another carrier (the one asked for is out of usage).
     const note = a.modelNote ? `\nNote: ${a.modelNote}` : '';
@@ -494,13 +498,17 @@ tool(
 
 tool(
   'send_to_agent',
-  'Send a follow-up message or an answer to a running agent.',
+  'Send a follow-up message or an answer to a running agent. If the carrier is at its cap, the message is queued oldest-first (except short answers to a permission prompt or question, which always go through at once).',
   {
     agent: z.string().describe('Agent name or id'),
     message: z.string().describe('What to tell the agent'),
   },
   async ({ agent, message }) => {
     const a = await api('POST', `/api/agents/${enc(agent)}/send`, { text: message });
+    if (a && a.queued && a.queueId) {
+      const ahead = Number.isInteger(a.ahead) ? a.ahead : 0;
+      return `Queued, ${ahead} ahead (${a.queueId}: message to ${a.name} when a ${a.carrier} slot frees).`;
+    }
     return `Sent to ${a.name}. Status: ${a.status}.`;
   },
 );
@@ -526,6 +534,89 @@ tool(
   async ({ agent }) => {
     const a = await api('POST', `/api/agents/${enc(agent)}/stop`);
     return `Stopped ${a.name}. Status: ${a.status}.`;
+  },
+);
+
+tool(
+  'carrier_limits',
+  'Show per-account quota percentages, reset times and reading age, active carrier usage limits, running agent counts vs per-carrier caps, paused jobs, queued starts/messages waiting on a cap slot, and owner-approved fallback models. Pass cancel_id to cancel one queued item.',
+  {
+    cancel_id: z.string().optional().describe('Optional queued item id (e.g. cq-1234abcd) to cancel'),
+  },
+  async ({ cancel_id } = {}) => {
+    if (cancel_id) {
+      await api('DELETE', `/api/carriers/queue/${enc(cancel_id)}`);
+      return `Cancelled queued item ${cancel_id}.`;
+    }
+    const d = await api('GET', '/api/carriers/limits');
+    const lines = [];
+    if (Array.isArray(d.usage)) {
+      const summaries = require('../server/carrier-usage').format(d.usage);
+      lines.push('Account usage:', ...summaries);
+    }
+    const caps = Object.entries(d.caps || {}).map(([c, cap]) => `${c}: ${(d.counts && d.counts[c]) || 0}/${cap === null ? '∞' : cap}`);
+    lines.push(`Running / caps: ${caps.join(', ')}`);
+    const lims = Object.entries(d.limits || {});
+    lines.push(lims.length ? `Limited carriers: ${lims.map(([c, l]) => `${c} until ${new Date(l.resetAt).toLocaleTimeString()} (${l.reason})`).join('; ')}` : 'Limited carriers: none');
+    lines.push(d.paused && d.paused.length ? `Paused jobs: ${d.paused.map((p) => `${p.name} [${p.id}] (${p.carrier})`).join(', ')}` : 'Paused jobs: none');
+    const q = Array.isArray(d.queue) ? d.queue : [];
+    if (!q.length) {
+      lines.push('Queued: none');
+    } else {
+      lines.push(`Queued (${q.length}):`);
+      for (const it of q) {
+        const who = it.kind === 'send' ? `send to ${it.agentName || it.agentId}` : `start ${it.name || it.projectName}`;
+        lines.push(`- [${it.id}] (${it.carrier}, #${it.ahead + 1}) ${who}: ${firstLine(it.preview || '', 100)}`);
+      }
+    }
+    return lines.join('\n');
+  },
+);
+
+tool(
+  'resume_agent',
+  `Resume an agent paused by a usage limit (either on its own carrier after reset or on a model ${ownerName()} has okayed).`,
+  {
+    agent: z.string().describe('Agent name or id'),
+    model: z.string().optional().describe(`Optional model ${ownerName()} has okayed to resume the job on`),
+  },
+  async ({ agent, model }) => {
+    const body = model ? { model } : {};
+    const a = await api('POST', `/api/agents/${enc(agent)}/resume`, body);
+    return `Resumed ${a.name} on ${a.model}. Status: ${a.status}.`;
+  },
+);
+
+
+
+
+
+tool(
+  'request_screen_recording',
+  `Ask ${ownerName()} to start recording the Anvil screen. Shows a clear one-click prompt in Anvil; never starts recording by itself (the person must click and approve what is shared).`,
+  {
+    reason: z.string().max(300).optional().describe('Short plain reason shown on the prompt (e.g. "Record the grid drawing in Image mode")'),
+    caption: z.string().max(300).optional().describe('Optional caption saved with the finished clip'),
+  },
+  async ({ reason, caption }) => {
+    const body = {};
+    if (reason) body.reason = reason;
+    if (caption) body.caption = caption;
+    await api('POST', '/api/recordings/request', body);
+    return `Asked ${ownerName()} to start a screen recording${reason ? ` (${reason})` : ''}. Waiting for them to click Start and approve sharing.`;
+  },
+);
+
+tool(
+  'stop_screen_recording',
+  'Stop an active Anvil screen recording and save the finished clip to the chat and Recent media pane.',
+  {
+    reason: z.string().max(200).optional().describe('Optional short note for why the recording is stopping'),
+  },
+  async ({ reason }) => {
+    const res = await api('POST', '/api/recordings/stop', reason ? { reason } : {});
+    if (res && res.active) return 'Sent stop signal to the active screen recording; the clip will appear in chat and Recent media once saved.';
+    return 'Sent stop signal (no active screen recording was running on the server).';
   },
 );
 
@@ -595,6 +686,18 @@ tool(
   },
 );
 
+
+tool(
+  'clear_questions',
+  `Clear the red outline on open questions ${ownerName()} has answered, by the ids in the [Open questions ...] note. The text stays; only the red outline goes. Never clear an unanswered question. No ids: lists the open ones.`,
+  { ids: z.array(z.string()).max(200).optional().describe('Ids of the answered questions') },
+  async ({ ids }) => {
+    const { cleared, open } = await api('POST', '/api/pm/questions/clear', ids === undefined ? {} : { ids });
+    const left = open.length ? `Still open: ${open.map((q) => `${q.id} "${q.plain || q.text}"`).join('; ')}` : 'No open questions.';
+    return ids && ids.length ? `Cleared ${cleared.length}. ${left}` : left;
+  },
+);
+
 tool(
   'pin_message',
   `Pin your reply in this turn to the top of ${ownerName()}'s chat, so he can find it again from the Pinned pill (for example when he asks you to keep instructions, a decision or a link). summary: one short line naming what is pinned. text (optional): the full content when it is too long to say; it is shown and pinned in ${ownerName()}'s chat as its own message and never spoken.`,
@@ -631,7 +734,7 @@ tool(
   `Open a secret box on ${ownerName()}'s screen: a box where he pastes a secret (an API key, a token, a password, a private key) and it is written straight into a file. The text never shows on screen and never reaches you. Use it for ANY secret; never ask ${ownerName()} to paste one in chat. Tell ${ownerName()} in one line what the box is for before you call it. This waits until ${ownerName()} saves or cancels (up to 10 minutes). It returns only whether it was saved, the byte count, a short fingerprint and the backup path, never the content.`,
   {
     path: z.string().describe('Absolute path of the file to write. It must be under /root, /home or /etc, and its folder must exist.'),
-    label: capped(120).min(1).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
+    label: capped(120, 1).describe(`What the secret is, in a few words, for ${ownerName()} to read, e.g. "my-app origin private key"`),
     mode: z.string().optional().describe('Octal file mode, default 600'),
     owner: z.string().optional().describe('"user" or "user:group" to own the file, e.g. "nobody"'),
   },
@@ -655,7 +758,7 @@ tool(
   `Hand ${ownerName()} a key or token he can copy: a card in his chat with a Copy button, which puts the value on his clipboard. The value never reaches you and never shows in chat. Use it instead of reading a secret file or pasting a key. Tell ${ownerName()} in one line what it is before you call it. It returns only the byte count and a short fingerprint, never the content.`,
   {
     path: z.string().describe('Absolute path of the file. It must be a file secret_box wrote, or be inside the configured secrets folder. At most 64 KB.'),
-    label: capped(120).min(1).describe(`What the key is, in a few words, for ${ownerName()} to read, e.g. "my-app deploy token"`),
+    label: capped(120, 1).describe(`What the key is, in a few words, for ${ownerName()} to read, e.g. "my-app deploy token"`),
     doc: z.string().optional().describe('The chat to show it in: a doc id or title, or "pm" for the PM tab. Default: the chat this turn is for'),
   },
   async ({ path: file, label, doc }) => {
@@ -737,7 +840,7 @@ if (HAS_DESKTOP) {
     'desktop_type',
     `Type text into the focused window on ${ownerName()}'s desktop. For a password field, set password to true and owner_said to ${ownerName()}'s own words from this task that ask for it. A password is never logged.`,
     {
-      text: capped(2000).min(1).describe('The text to type'),
+      text: capped(2000, 1).describe('The text to type'),
       password: z.boolean().optional().describe('true only when typing a password'),
       owner_said: z.string().optional().describe(`${ownerName()}'s own words, quoted, that ask for the password (needed with password)`),
       [LEGACY_SAID_KEY]: z.string().optional().describe('The same as owner_said (the older name, still accepted).'),
